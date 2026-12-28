@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { Design } from '../Design.tsx';
-import { ActionMenu, Badge, Button, DisclosureCard, EmptyState, FilterButton, FilterChip, IconTile, MenuDivider, MenuItem, Meter, SearchBar, Segmented, StatusStrip, TabBar, ToggleChip, UndoBanner } from './index.ts';
+import { ActionMenu, Badge, Button, DisclosureCard, EmptyState, FilterButton, FilterChip, IconTile, MenuDivider, MenuItem, Meter, SearchBar, Segmented, StatusStrip, Switch, TabBar, ToggleChip, UndoBanner } from './index.ts';
 
 afterEach(() => {
   delete document.documentElement.dataset.theme;
@@ -61,6 +61,29 @@ describe('ui primitives', () => {
     expect(screen.getByRole('button', { name: 'Undo' })).toHaveFocus();
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
     expect(onUndo).toHaveBeenCalledTimes(1);
+  });
+
+  test('Segmented forwards disabled to option buttons and Switch expands mobile touch hit target', () => {
+    const onSeg = vi.fn();
+    const onSwitch = vi.fn();
+    render(
+      <>
+        <Segmented label="Locked mode" value="auto" options={[['auto', 'Auto'], ['ask', 'Ask']]} disabled onChange={onSeg} />
+        <Switch label="Enable alerts" checked={false} onChange={onSwitch} />
+      </>,
+    );
+    const autoBtn = screen.getByRole('button', { name: 'Auto' });
+    const askBtn = screen.getByRole('button', { name: 'Ask' });
+    expect(autoBtn).toBeDisabled();
+    expect(askBtn).toBeDisabled();
+    fireEvent.click(askBtn);
+    expect(onSeg).not.toHaveBeenCalled();
+
+    const toggle = screen.getByRole('switch', { name: 'Enable alerts' });
+    expect(toggle.className).toContain('after:-inset-2.5');
+    expect(toggle.className).toContain('sm:after:inset-0');
+    fireEvent.click(toggle);
+    expect(onSwitch).toHaveBeenCalledWith(true);
   });
 
   test('TabBar supports keyboard navigation and FilterButton / FilterChip manage filter state', () => {

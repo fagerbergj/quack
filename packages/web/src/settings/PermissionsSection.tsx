@@ -28,8 +28,8 @@ export function PermissionsModePicker({ value, label, title = 'Approval mode', d
         label={label}
         value={value}
         options={MODE_OPTIONS}
-        onChange={(next) => { if (!disabled) onChange(next); }}
-        className={disabled ? 'pointer-events-none opacity-60' : ''}
+        disabled={disabled}
+        onChange={onChange}
       />
     </div>
   );

@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { sessionDirName } from '@quack/distributor/containers';
-import { badRequest, isPlainObject, notFound, safeDecode, serviceHttp, unprocessable, type AppContext } from '@quack/sdk';
+import { badRequest, defaultProviderApi, isPlainObject, notFound, safeDecode, serviceHttp, unprocessable, type AppContext, type ProviderApi } from '@quack/sdk';
 import type { EvalStore } from './store.ts';
 import type { EnvironmentProfile, EvalSubject, EvalTrack, ModelRate } from './types.ts';
 
@@ -44,14 +44,15 @@ export function deploymentRateOf(ctx: AppContext, provider: string, modelId: str
   };
 }
 
-export type ProviderMap = Record<string, { api?: string; models?: Record<string, { api?: string; contextWindow?: number }> }>;
+export type ProviderMap = Record<string, { api?: string; apis?: ProviderApi[]; models?: Record<string, { api?: string; contextWindow?: number }> }>;
 
 export function formatDeploymentModels(ctx: AppContext, store: EvalStore, providers: ProviderMap) {
   const rates = new Map(store.listRates().map((r) => [`${r.provider}/${r.modelId}`, r]));
   const models: Array<{ provider: string; modelId: string; api?: string; contextWindow?: number; rate?: ModelRate }> = [];
   for (const [provider, cfg] of Object.entries(providers)) {
+    const providerApi = cfg.apis?.length ? defaultProviderApi(cfg.apis, cfg.api) : cfg.api;
     for (const [modelId, meta] of Object.entries(cfg.models ?? {})) {
-      const api = meta?.api ?? cfg.api;
+      const api = meta?.api ?? providerApi;
       models.push({ provider, modelId, ...(api && { api }), ...(meta?.contextWindow && { contextWindow: meta.contextWindow }), rate: rates.get(`${provider}/${modelId}`) ?? deploymentRateOf(ctx, provider, modelId) });
     }
   }

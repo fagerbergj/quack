@@ -46,7 +46,17 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
     },
     'GET /apps/eval/suites': { suites: [mkSuite('s-ui', 'UI & Mockups', { datasetId: 'ds-ui' })] },
     'GET /apps/eval/datasets': { datasets: [mkDataset('ds-ui', 'ui-ds', { latestVersion: 2 })] },
-    'GET /apps/eval/models': { models: [{ provider: 'local', modelId: 'sonnet', contextWindow: 262144 }, { provider: 'local', modelId: 'gpt', contextWindow: 262144 }, { provider: 'local', modelId: 'clef', api: 'systemone', contextWindow: 16384 }], rates: [] },
+    'GET /apps/eval/models': {
+      models: [
+        { provider: 'local', modelId: 'sonnet', contextWindow: 262144 },
+        { provider: 'local', modelId: 'gpt', contextWindow: 262144 },
+        { provider: 'local', modelId: 'clef', api: 'systemone', contextWindow: 16384 },
+        { provider: 'local', modelId: 'decider-oa', api: 'openai-decisions', contextWindow: 16384 },
+        { provider: 'local', modelId: 'decider-llama', api: 'llama-cpp-classify', contextWindow: 16384 },
+        { provider: 'local', modelId: 'decider-pi', api: 'pi-decision', contextWindow: 16384 },
+      ],
+      rates: [],
+    },
     'GET /agents': { agents: [] },
     'GET /workflows': { workflows: [] },
     'GET /apps/eval/arena/progress': UI_PAIR.progress,
@@ -102,6 +112,11 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
     expect(screen.getByText(/stale or missing suite runs/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Re-run baseline' }));
     const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('local/sonnet')).toBeInTheDocument();
+    expect(within(dialog).getByText('local/gpt')).toBeInTheDocument();
+    for (const excluded of ['local/clef', 'local/decider-oa', 'local/decider-llama', 'local/decider-pi']) {
+      expect(within(dialog).queryByText(excluded)).toBeNull();
+    }
     expect(within(dialog).getByText(/1 run to start/i)).toBeInTheDocument();
     expect(within(dialog).getByText(/1 up to date skipped/i)).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Start baseline run' }));

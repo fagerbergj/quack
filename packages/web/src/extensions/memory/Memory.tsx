@@ -11,6 +11,7 @@ type DateRangeState = { preset: DatePreset; after: string; before: string };
 type DateBounds = { after?: string; before?: string; invalid: boolean };
 
 const SESSION_LIMIT = 50;
+const MULTI_SCOPE_SESSION_LIMIT = 200;
 const MULTI_SCOPE_SEARCH_LIMIT = 25;
 const POLL_MS = 2_500;
 const DAY_MS = 86_400_000;
@@ -48,7 +49,7 @@ function dateChipLabel(date: DateRangeState): string | undefined {
   return date.before ? `Date: Until ${date.before}` : undefined;
 }
 
-function useMemoryArchive(sourceKind: SourceKind | undefined, showExcluded: boolean) {
+function useMemoryArchive(sourceKind: SourceKind | undefined, limit: number, showExcluded: boolean) {
   const [stats, setStats] = useState<MemoryStats>();
   const [sessions, setSessions] = useState<ArchivedSession[]>();
   const [loadError, setLoadError] = useState('');
@@ -57,12 +58,12 @@ function useMemoryArchive(sourceKind: SourceKind | undefined, showExcluded: bool
 
   useEffect(() => {
     let alive = true;
-    Promise.all([getMemoryStats(), listArchivedSessions({ sourceKind, limit: SESSION_LIMIT, includeExcluded: showExcluded })]).then(
+    Promise.all([getMemoryStats(), listArchivedSessions({ sourceKind, limit, includeExcluded: showExcluded })]).then(
       ([nextStats, nextSessions]) => { if (alive) { setStats(nextStats); setSessions(nextSessions); setLoadError(''); } },
       (err: unknown) => { if (alive) setLoadError(errMsg(err)); },
     );
     return () => { alive = false; };
-  }, [sourceKind, showExcluded, tick]);
+  }, [sourceKind, limit, showExcluded, tick]);
 
   usePoll(Boolean(stats?.backfill.running), () =>
     getMemoryStats().then((next) => { setStats(next); if (!next.backfill.running) reload(); }, () => undefined),
@@ -262,7 +263,8 @@ export function Memory(_props: { rows: Row[] | undefined }) {
   const [actionError, setActionError] = useState('');
 
   const bounds = resolveDateBounds(date);
-  const { stats, setStats, sessions, loadError, reload } = useMemoryArchive(singleSourceKind(scopes), showExcluded);
+  const sessionLimit = scopes.size > 1 ? MULTI_SCOPE_SESSION_LIMIT : SESSION_LIMIT;
+  const { stats, setStats, sessions, loadError, reload } = useMemoryArchive(singleSourceKind(scopes), sessionLimit, showExcluded);
   const search = useArchiveSearch(setActionError);
   const { backfilling, undoTarget, setUndoTarget, handleBackfill, handleExclude, handleRestore } = useMemoryActions(setStats, reload, setActionError);
   const visibleSessions = filterSessions(sessions, scopes, bounds);

@@ -1,9 +1,9 @@
 import { useState, type ReactNode } from 'react';
 import { ActionMenu, IconTile, type BadgeTone, type MeterTone } from '../../ui/index.ts';
 
-const OK_STATES = new Set(['ok', 'running', 'healthy', 'complete', 'completed', 'up']);
-const WARN_STATES = new Set(['starting', 'restarting', 'paused', 'deploying', 'pending', 'in_progress', 'degraded', 'unknown', 'removing']);
-const BAD_STATES = new Set(['unhealthy', 'not_ok', 'down', 'exited', 'dead', 'error', 'failed', 'stopped']);
+const OK_STATES = new Set(['ok', 'online', 'running', 'healthy', 'complete', 'completed', 'up']);
+export const WARN_STATES = new Set(['starting', 'restarting', 'paused', 'deploying', 'pending', 'in_progress', 'degraded', 'unknown', 'removing']);
+const BAD_STATES = new Set(['unhealthy', 'not_ok', 'notok', 'offline', 'down', 'exited', 'dead', 'error', 'failed', 'stopped']);
 const HEX_ID_RE = /^[0-9a-f]{20,}$/i;
 
 export function stateTone(state: string, health?: string): BadgeTone {

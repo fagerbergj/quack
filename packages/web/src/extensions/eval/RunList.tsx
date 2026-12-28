@@ -18,13 +18,13 @@ type LaunchFields = {
 function buildSubject(track: EvalTrack, fields: LaunchFields) {
   if (track === 'agent') {
     const m = fields.model.trim() ? splitModel(fields.model) : undefined;
-    if (fields.model.trim() && !m) return { error: 'Model override must be provider/model, e.g. local/qwen.' };
+    if (fields.model.trim() && !m) return { error: 'Model override must be in provider/model format.' };
     return { subject: { track: 'agent', agent: fields.agent, ...(m && { model: m }), ...(fields.promptOverride.trim() && { promptOverride: fields.promptOverride }) } };
   }
   const jm = splitModel(fields.judgeModel);
-  if (!jm) return { error: 'Judge model must be provider/model, e.g. local/qwen.' };
+  if (!jm) return { error: 'Judge model must be in provider/model format.' };
   const dm = fields.decisionModel.trim() ? splitModel(fields.decisionModel) : null;
-  if (fields.decisionModel.trim() && !dm) return { error: 'Decision model must be provider/model, e.g. clef/clef.' };
+  if (fields.decisionModel.trim() && !dm) return { error: 'Decision model must be in provider/model format.' };
   const rubric = fields.rubricName.trim();
   return { subject: { track: 'judge', artifactKind: fields.artifactKind, ...(rubric && { rubricName: rubric }), judgeModel: jm, decisionModel: dm, reuse: fields.reuse, decisionOnly: fields.decisionOnly } };
 }

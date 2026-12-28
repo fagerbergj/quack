@@ -1,3 +1,4 @@
+import { isDecisionApi } from '@quack/sdk/config-schema';
 import { useState } from 'react';
 import { Dialog } from '../../Dialog.tsx';
 import { errMsg, plural } from '../../format.ts';
@@ -8,7 +9,7 @@ import {
 } from './api.ts';
 
 const isCandidateModel = (m: DeploymentModelRow) =>
-  m.provider !== 'clef' && m.api !== 'systemone' && !/^(clef\b|.*(embed|asr|diariz|whisper|transcrib))/i.test(m.modelId);
+  m.provider !== 'clef' && !(m.api && isDecisionApi(m.api)) && !/^(clef\b|.*(embed|asr|diariz|whisper|transcrib))/i.test(m.modelId);
 
 const suiteLatestVersion = (suite: EvalSuite, datasets: Dataset[]) =>
   Math.max(1, datasets.find((d) => d.id === suite.datasetId)?.latestVersion ?? (typeof suite.datasetVersion === 'number' ? suite.datasetVersion : 1));

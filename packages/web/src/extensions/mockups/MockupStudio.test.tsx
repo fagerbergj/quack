@@ -38,6 +38,7 @@ function renderStudio(over: { artifacts?: SealedArtifact[]; approvals?: Approval
 }
 
 afterEach(() => {
+  delete document.documentElement.dataset.theme;
   sessionStorage.clear();
   location.hash = '';
   vi.restoreAllMocks();
@@ -183,5 +184,51 @@ describe('Mockup Studio extension', () => {
     expect(decided).not.toHaveBeenCalled();
 
     expect(mockupRows([mkRow({ key: 'mockups:old', agent: 'quack', title: '', state: 'archived' })], new Map())).toEqual([]);
+  });
+
+  test('MockupStudio respects explicit document data-theme before falling back to prefers-color-scheme', () => {
+    const origMatchMedia = window.matchMedia;
+    vi.stubGlobal('matchMedia', vi.fn((query: string) => ({
+      matches: query === '(prefers-color-scheme: dark)',
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    })));
+    try {
+      document.documentElement.dataset.theme = 'light';
+      const first = render(
+        <MockupStudio
+          sessionKey="mockups:m-light"
+          artifacts={[ARTIFACT_V1]}
+          approvals={[]}
+          running={false}
+          decided={vi.fn()}
+          questions={[]}
+          activity=""
+          stand={() => ({ mark: 'draft', status: 'Draft', state: 'draft' })}
+        />,
+      );
+      expect(screen.getByRole('button', { name: 'Switch to dark theme' })).toBeInTheDocument();
+      expect((screen.getByTitle('Settings Redesign') as HTMLIFrameElement).srcdoc).toContain('data-theme="light"');
+      first.unmount();
+
+      delete document.documentElement.dataset.theme;
+      render(
+        <MockupStudio
+          sessionKey="mockups:m-os-dark"
+          artifacts={[ARTIFACT_V1]}
+          approvals={[]}
+          running={false}
+          decided={vi.fn()}
+          questions={[]}
+          activity=""
+          stand={() => ({ mark: 'draft', status: 'Draft', state: 'draft' })}
+        />,
+      );
+      expect(screen.getByRole('button', { name: 'Switch to light theme' })).toBeInTheDocument();
+      expect((screen.getByTitle('Settings Redesign') as HTMLIFrameElement).srcdoc).toContain('data-theme="dark"');
+    } finally {
+      vi.stubGlobal('matchMedia', origMatchMedia);
+    }
   });
 });

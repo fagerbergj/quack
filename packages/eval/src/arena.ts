@@ -337,7 +337,8 @@ function sleeperDecisionKey(text: string): string | undefined {
   if (obj.kind === 'waivers') {
     const first = (Array.isArray(obj.candidates) ? obj.candidates[0] : Array.isArray(obj.claims) ? obj.claims[0] : undefined) as Record<string, unknown> | undefined;
     const key = Array.isArray(obj.candidates) ? 'player' : Array.isArray(obj.claims) ? 'add' : undefined;
-    if (key) return asText((first?.[key] as Record<string, unknown> | undefined)?.name).toLowerCase();
+    const name = key ? asText((first?.[key] as Record<string, unknown> | undefined)?.name).toLowerCase() : '';
+    return name || undefined;
   }
   return undefined;
 }

@@ -261,6 +261,7 @@ describe('HomelabPage', () => {
     const mediaList = await screen.findByRole('list', { name: 'media containers' });
     const plexRow = within(mediaList).getAllByRole('listitem')[0]!;
     expect(within(plexRow).getByText('plex')).toBeInTheDocument();
+    expect(within(plexRow).getByText('4.2%')).toBeInTheDocument();
     expect(within(plexRow).getByText('1.4GiB')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Stopped' }));
@@ -330,5 +331,52 @@ describe('HomelabPage', () => {
     expect(screen.getByText('photos/immich-server')).toBeInTheDocument();
     expect(screen.getByText('Next: Back up Immich DB first')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Notes' })).toHaveAttribute('href', 'https://github.com/Sonarr/Sonarr/releases/tag/v4.0.11');
+  });
+
+  it('maps transitional stack states to warning marks, uses neutral dot for unknown servers, and preserves updates badge with no servers', async () => {
+    const baseStack = SAMPLE_OVERVIEW.stacks[1]!;
+    mockHomelabApi({
+      ...SAMPLE_OVERVIEW,
+      servers: [
+        { ...SAMPLE_OVERVIEW.servers[0]!, id: 'srv_ok', name: 'srv-ok', state: 'Ok' },
+        { ...SAMPLE_OVERVIEW.servers[0]!, id: 'srv_unk', name: 'srv-unknown', state: 'unknown' },
+        { ...SAMPLE_OVERVIEW.servers[0]!, id: 'srv_off', name: 'srv-offline', state: 'NotOk' },
+      ],
+      stacks: [
+        { ...baseStack, id: 'stk_dep', name: 'deploying-stack', state: 'deploying', updatesAvailable: 0 },
+        { ...baseStack, id: 'stk_deg', name: 'degraded-stack', state: 'degraded', updatesAvailable: 0 },
+        { ...baseStack, id: 'stk_unk', name: 'unknown-stack', state: 'unknown', updatesAvailable: 0 },
+        { ...baseStack, id: 'stk_bad', name: 'failed-stack', state: 'failed', updatesAvailable: 0 },
+      ],
+    });
+    const view = render(<HomelabPage />);
+    const summary = await screen.findByRole('region', { name: 'Server summary' });
+    const dotFor = (name: string) => within(summary).getByText(name).previousElementSibling as HTMLElement;
+    expect(dotFor('srv-ok').className).toContain('bg-success');
+    expect(dotFor('srv-unknown').className).toContain('bg-muted');
+    expect(dotFor('srv-unknown').className).not.toContain('bg-danger');
+    expect(dotFor('srv-offline').className).toContain('bg-danger');
+
+    const stacksList = screen.getByRole('list', { name: 'Homelab stacks' });
+    for (const [label, glyph, cls] of [
+      ['deploying', '!', 'bg-warning-bg'],
+      ['degraded', '!', 'bg-warning-bg'],
+      ['unknown', '!', 'bg-warning-bg'],
+      ['failed', '✗', 'bg-danger-bg'],
+    ] as const) {
+      const mark = within(stacksList).getByRole('img', { name: label });
+      expect(mark).toHaveTextContent(glyph);
+      expect(mark.className).toContain(cls);
+    }
+
+    view.unmount();
+    mockHomelabApi({
+      ...SAMPLE_OVERVIEW,
+      servers: [],
+      counts: { ...SAMPLE_OVERVIEW.counts, stacksUnhealthy: 0, containersUnhealthy: 0, updatesAvailable: 2 },
+    });
+    render(<HomelabPage />);
+    const emptyServerSummary = await screen.findByRole('region', { name: 'Server summary' });
+    expect(within(emptyServerSummary).getByText('2 updates')).toBeInTheDocument();
   });
 });

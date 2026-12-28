@@ -94,6 +94,10 @@ function assertConfigIfMatch(req: IncomingMessage, opts: ConfigRoutesOptions): v
   }
 }
 
+function setConfigEtag(res: ServerResponse, opts: ConfigRoutesOptions): void {
+  res.setHeader('etag', weakEtag(opts.store.getSnapshot(opts.getLoaded())));
+}
+
 async function withRollback(rollback: () => void, fn: () => Promise<void>): Promise<void> {
   try { await fn(); } catch (err) { rollback(); throw err; }
 }
@@ -112,6 +116,7 @@ async function handleProviderRoute(url: URL, method: string, req: IncomingMessag
     assertConfigIfMatch(req, opts);
     const provider = opts.store.upsertProvider(id, body as ProviderUpsertInput);
     await opts.onProviderChange?.(id);
+    setConfigEtag(res, opts);
     return http.send(res, 200, { provider }), true;
   }
   if (method === 'DELETE') {
@@ -178,6 +183,7 @@ async function handleExtensionRoute(pathname: string, method: string, req: Incom
   const prev = opts.store.snapshotExtensionConfig(name);
   const updated = opts.store.setExtensionConfig(name, body as ExtensionConfigPatch, opts.getLoaded());
   await withRollback(() => opts.store.restoreExtensionConfig(name, prev), async () => { await opts.onExtensionChange?.(name); });
+  setConfigEtag(res, opts);
   return http.send(res, 200, { extension: updated.view }), true;
 }
 
@@ -207,6 +213,7 @@ async function handleStaticConfigRoute(pathname: string, method: string, req: In
     assertConfigIfMatch(req, opts);
     const general = opts.store.setGeneral(body as GeneralPatch);
     await opts.onGeneralChange?.(general);
+    setConfigEtag(res, opts);
     return http.send(res, 200, { general }), true;
   }
   if (pathname === '/config/rotate-key') return need('POST') ? handleRotateKey(req, res, opts, idempotency) : true;

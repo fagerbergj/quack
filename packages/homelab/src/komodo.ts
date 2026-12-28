@@ -71,6 +71,14 @@ function isCompleteUpdateStatus(status: string): boolean {
   return status.trim().toLowerCase() === 'complete';
 }
 
+function isTransientUpdateError(err: unknown): boolean {
+  if (!(err instanceof HttpError)) return true;
+  if (err.status >= 400 && err.status < 500) return err.status === 408 || err.status === 429;
+  const upstream = typeof err.extra?.upstreamStatus === 'number' ? err.extra.upstreamStatus : undefined;
+  if (upstream !== undefined && upstream >= 400 && upstream < 500) return upstream === 408 || upstream === 429;
+  return err.status >= 500;
+}
+
 const CONTAINER_ACTIONS: Record<ContainerAction, string> = {
   start: 'StartContainer',
   stop: 'StopContainer',
@@ -323,14 +331,23 @@ export function createKomodoClient(opts: KomodoClientOptions): KomodoClient {
     const sleep = waitOpts.sleep ?? baseSleep;
     const start = clock();
     let sleptMs = 0;
-    let latest = waitOpts.initial ?? await getUpdate(id);
-    while (!isCompleteUpdateStatus(latest.status)) {
+    const pause = async (): Promise<boolean> => {
       const remaining = timeoutMs - Math.max(clock() - start, sleptMs);
-      if (remaining <= 0) return { ...latest, timedOut: true };
+      if (remaining <= 0) return false;
       const delay = Math.min(pollMs, remaining);
       await sleep(delay);
       sleptMs += delay;
-      latest = await getUpdate(id);
+      return true;
+    };
+    let latest: HomelabActionResult | undefined = waitOpts.initial;
+    while (!latest || !isCompleteUpdateStatus(latest.status)) {
+      if (latest && !(await pause())) return { ...latest, timedOut: true };
+      try {
+        latest = await getUpdate(id);
+      } catch (err) {
+        if (!isTransientUpdateError(err)) throw err;
+        if (!latest && !(await pause())) throw err;
+      }
     }
     return latest;
   }

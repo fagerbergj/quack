@@ -26,9 +26,12 @@ export type NewsRunnerDeps = {
   dispatchRun?: DispatchRunFn;
   emit?: (event: DomainEvent) => void;
   now: () => number;
+  staleRunMs?: number;
 };
 
 const TERMINAL_RUN_STATUSES = new Set<RunStatus>(['completed', 'partially_completed', 'failed']);
+const DEFAULT_STALE_RUN_MS = 30 * 60_000;
+const STALE_RUN_ERROR: SourceError = { code: 'run_abandoned', message: 'Run expired before publishing; claimed candidates were released.' };
 const DEFAULT_SKIP_RATIONALE = 'Did not meet report signal bar.';
 const SUMMARY_PREVIEW_LIMIT = 600;
 
@@ -194,10 +197,20 @@ function collectDiscoveredRecords(
 /** Coordinates source probing, agentic candidate polling, report publishing, and session run dispatch. */
 export function createNewsRunner(deps: NewsRunnerDeps) {
   const { db, adapterOpts, emit, now } = deps;
+  const staleRunMs = Math.max(0, deps.staleRunMs ?? DEFAULT_STALE_RUN_MS);
   const inFlight = new Set<Promise<unknown>>();
   const principalChains = new Map<string, Promise<unknown>>();
   const iso = () => new Date(now()).toISOString();
   const emitEvent = (type: string, data: Record<string, unknown>) => emit?.({ id: `news:${randomUUID().slice(0, 12)}`, type, at: now(), data });
+
+  function reclaimStaleRuns(principal: string, excludeRunId?: string): void {
+    const nowMs = now();
+    const nowIso = new Date(nowMs).toISOString();
+    const staleBeforeIso = new Date(nowMs - staleRunMs).toISOString();
+    for (const runId of db.releaseStaleRuns(principal, staleBeforeIso, nowIso, STALE_RUN_ERROR, excludeRunId)) {
+      emitEvent('news.run.failed', { runId, errorCode: STALE_RUN_ERROR.code, completedAt: nowIso });
+    }
+  }
 
   function serialized<T>(principal: string, fn: () => Promise<T>): Promise<T> {
     const prev = principalChains.get(principal) ?? Promise.resolve();
@@ -296,6 +309,7 @@ export function createNewsRunner(deps: NewsRunnerDeps) {
     opts: { runId?: string; sourceIds?: string[]; forceAllSources?: boolean; triggeredBy?: RunTrigger; automationId?: string | null } = {},
   ): Promise<PollCandidatesResult> {
     return serialized(principal, async () => {
+      reclaimStaleRuns(principal, opts.runId);
       const { run, sources, scopedIds, alreadyPolled } = resolvePollRun(principal, opts);
       if (alreadyPolled) return buildPollResponse(principal, run, db.listClaimedCandidates(principal, run.id));
       db.updateRun(principal, run.id, { status: 'running', phase: 'polling', startedAt: run.startedAt ?? iso() });
@@ -420,6 +434,7 @@ export function createNewsRunner(deps: NewsRunnerDeps) {
     principal: string,
     opts: { triggeredBy: RunTrigger; automationId?: string | null; sourceIds?: string[]; forceAllSources?: boolean; note?: string | null },
   ): Run {
+    reclaimStaleRuns(principal);
     const active = db.listAllActiveSources(principal);
     const sources = selectSources(active, opts, now());
     const run = db.createRun(principal, {

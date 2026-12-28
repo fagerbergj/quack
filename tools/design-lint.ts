@@ -30,7 +30,7 @@ function scanLine(rel: string, line: string, lineNo: number, file: string, out: 
   if (BLUE_FOCUS.test(line)) out.push({ file, line: lineNo, message: 'blue focus ring utility (use .focus-ring / accent-ink)' });
   if (LEGACY_CARD.test(line)) out.push({ file, line: lineNo, message: 'legacy rounded-xl shadow-card surface (use Card/ListCard/DisclosureCard or rounded-[22px])' });
   if (RAW_SEARCH_INPUT.test(line) && !SEARCH_PRIMITIVES.has(rel)) {
-    out.push({ file, line: lineNo, message: 'raw type="search" input (use SearchBar or SearchFilter from src/ui/)' });
+    out.push({ file, line: lineNo, message: 'raw type="search" input (use SearchBar from src/ui/ or SearchFilter)' });
   }
   if (RAW_CHECKBOX_RADIO.test(line) && !CHECKBOX_PRIMITIVES.has(rel)) {
     out.push({ file, line: lineNo, message: 'raw checkbox/radio input (use Switch, SwitchRow, ToggleChip, Segmented, or TriStateCheckbox from src/ui/)' });
@@ -59,20 +59,25 @@ export function lintWebDesignFile(repoPath: string, text: string): DesignFinding
   return findings;
 }
 
+const lineAt = (text: string, index: number): number => (index < 0 ? 1 : text.slice(0, index).split('\n').length);
+
 /** Validates .focus-ring in packages/web/src/index.css stays gated on :focus-visible with Mallard accent-ink. */
 export function lintWebDesignCss(css: string, file = `${WEB_PREFIX}index.css`): DesignFinding[] {
   const findings: DesignFinding[] = [];
-  const rule = css.match(/\.focus-ring[^{]+\{[^}]+\}/)?.[0] ?? '';
-  if (!rule.includes(':focus-visible')) findings.push({ file, line: 1, message: '.focus-ring must gate on :focus-visible' });
-  if (rule.includes(':focus-within')) findings.push({ file, line: 1, message: '.focus-ring must not use :focus-within (fires on pointer tap)' });
+  const match = /\.focus-ring[^{]+\{[^}]+\}/.exec(css);
+  const rule = match?.[0] ?? '';
+  const focusLine = match ? lineAt(css, match.index) : 1;
+  if (!rule.includes(':focus-visible')) findings.push({ file, line: focusLine, message: '.focus-ring must gate on :focus-visible' });
+  if (rule.includes(':focus-within')) findings.push({ file, line: focusLine, message: '.focus-ring must not use :focus-within (fires on pointer tap)' });
   if (!rule.includes(':has(input:focus-visible, textarea:focus-visible)')) {
-    findings.push({ file, line: 1, message: '.focus-ring must keep keyboard :has(input:focus-visible, textarea:focus-visible) support' });
+    findings.push({ file, line: focusLine, message: '.focus-ring must keep keyboard :has(input:focus-visible, textarea:focus-visible) support' });
   }
   if (!rule.includes('var(--color-accent-ink)') || rule.includes('var(--color-link)')) {
-    findings.push({ file, line: 1, message: '.focus-ring must use var(--color-accent-ink), not var(--color-link)' });
+    findings.push({ file, line: focusLine, message: '.focus-ring must use var(--color-accent-ink), not var(--color-link)' });
   }
-  if (css.includes('outline: 2px solid var(--color-link)')) {
-    findings.push({ file, line: 1, message: 'global focus outline must not use var(--color-link)' });
+  const globalOutlineIdx = css.indexOf('outline: 2px solid var(--color-link)');
+  if (globalOutlineIdx >= 0) {
+    findings.push({ file, line: lineAt(css, globalOutlineIdx), message: 'global focus outline must not use var(--color-link)' });
   }
   return findings;
 }

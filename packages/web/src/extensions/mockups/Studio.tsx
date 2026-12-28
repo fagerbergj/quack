@@ -23,9 +23,12 @@ const MOON_PATH = 'M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z';
 
 const titleOf = (html: string | undefined, fallback = 'UI mockup') => (html && TITLE_RE.exec(html)?.[1]?.replace(/\s+/g, ' ').trim()) || fallback;
 const defaultViewport = (): ViewportMode => (typeof window !== 'undefined' && window.innerWidth > 0 && window.innerWidth < 640 ? 'mobile' : 'desktop');
-const defaultTheme = (): ThemeMode =>
-  (typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark') || (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches)
+function defaultTheme(): ThemeMode {
+  const explicit = typeof document !== 'undefined' ? document.documentElement.dataset.theme : undefined;
+  if (explicit === 'dark' || explicit === 'light') return explicit;
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: dark)').matches
     ? 'dark' : 'light';
+}
 
 const ToolIcon = ({ d }: { d: string }) => (
   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>

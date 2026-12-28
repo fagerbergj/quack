@@ -216,8 +216,8 @@ export function validateRunCreate(raw: Record<string, unknown>): { value?: RunCr
     } else sourceIds = raw.sourceIds.map((x) => x.trim());
   }
   if (raw.forceAllSources !== undefined && typeof raw.forceAllSources !== 'boolean') errors.push({ field: 'forceAllSources', message: 'must be a boolean', code: 'invalid_type' });
-  checkOptText(raw.note, 'note', 500, errors);
-  return errors.length ? { errors } : { errors: [], value: { sourceIds, forceAllSources: Boolean(raw.forceAllSources), note: (raw.note as string | null) ?? null } };
+  const note = checkOptText(raw.note, 'note', 500, errors);
+  return errors.length ? { errors } : { errors: [], value: { sourceIds, forceAllSources: Boolean(raw.forceAllSources), note } };
 }
 
 export function validateItemUpdate(raw: Record<string, unknown>): { value?: ItemUpdate; errors: FieldError[] } {

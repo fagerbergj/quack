@@ -49,9 +49,15 @@ const titleFor = (s: AutomationItem, rows: Row[] | undefined, naming: SessionNam
 function agenda(items: AutomationItem[], rows: Row[] | undefined, now: Date, naming: SessionNaming): Group[] {
   const tomorrow = new Date(now);
   tomorrow.setDate(now.getDate() + 1);
-  const at = (s: AutomationItem) => (s.nextRun ? Date.parse(s.nextRun) : Infinity);
+  const rank = (s: AutomationItem) => (s.nextRun ? 0 : s.enabled === false ? 2 : 1);
+  const compare = (a: AutomationItem, b: AutomationItem) => {
+    const diff = rank(a) - rank(b);
+    if (diff !== 0) return diff;
+    const [ta, tb] = [a.nextRun ? Date.parse(a.nextRun) : 0, b.nextRun ? Date.parse(b.nextRun) : 0];
+    return ta === tb ? 0 : ta < tb ? -1 : 1;
+  };
   const groups: Group[] = [];
-  for (const s of items.toSorted((a, b) => (at(a) === at(b) ? 0 : at(a) < at(b) ? -1 : 1))) {
+  for (const s of items.toSorted(compare)) {
     const next = s.nextRun ? new Date(s.nextRun) : undefined;
     const day = next ? DAY.format(next) : s.enabled === false ? 'Paused' : 'No upcoming run';
     const time = next ? CLOCK.format(next) : '';

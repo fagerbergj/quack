@@ -12,6 +12,9 @@ import { CleanupModal } from './CleanupModal.tsx';
 
 type ToastItem = { id: number; title: string; body?: string };
 
+const MAX_INIT_RETRIES = 5;
+const INIT_RETRY_BASE_MS = 1000;
+
 const STATUS_STYLE: Record<OverallStatus, { label: string; text: string; dot: string }> = {
   unhealthy: { label: 'Unhealthy', text: 'text-danger', dot: 'bg-danger' },
   degraded: { label: 'Degraded', text: 'text-warning', dot: 'bg-warning' },
@@ -198,6 +201,9 @@ function ToastStack({ toasts, onDismiss }: { toasts: ToastItem[]; onDismiss: (id
 export function DoctorPage() {
   const [snapshot, setSnapshot] = useState<HealthSnapshot | null>(null);
   const [initializing, setInitializing] = useState(true);
+  const [initRetry, setInitRetry] = useState(0);
+  const initAttemptsRef = useRef(0);
+  const hasSnapshotRef = useRef(false);
   const [error, setError] = useState('');
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [activeCheckupId, setActiveCheckupId] = useState<string | null>(null);
@@ -223,33 +229,49 @@ export function DoctorPage() {
 
   const applyStatusLoad = useCallback((res: Awaited<ReturnType<typeof getDoctorStatus>>) => {
     if (res.state === 'ok') {
+      hasSnapshotRef.current = true;
+      initAttemptsRef.current = 0;
+      setInitRetry(0);
       setSnapshot(res.snapshot); setInitializing(false);
       setActiveRunId(res.snapshot.activeRun?.id ?? null);
       setActiveCheckupId(res.snapshot.activeCheckup?.id ?? null);
       setActiveCleanup(res.snapshot.activeCleanup ?? null);
-    } else setInitializing(true);
-    setError('');
+      setError('');
+      return;
+    }
+    if (hasSnapshotRef.current) return;
+    initAttemptsRef.current += 1;
+    if (initAttemptsRef.current <= MAX_INIT_RETRIES) {
+      setInitializing(true);
+      setInitRetry(initAttemptsRef.current);
+      setError('');
+    } else {
+      setInitializing(false);
+      setInitRetry(0);
+      setError('Doctor is still starting up. Try running checks again shortly.');
+    }
   }, []);
 
   const refreshStatus = useCallback(async () => {
     try { const res = await getDoctorStatus(); if (mountedRef.current) applyStatusLoad(res); }
-    catch (err) { if (mountedRef.current) { setInitializing(false); setError(errMsg(err)); } }
+    catch (err) { if (mountedRef.current) { setInitializing(false); setInitRetry(0); setError(errMsg(err)); } }
   }, [applyStatusLoad]);
 
   useEffect(() => {
     mountedRef.current = true;
+    initAttemptsRef.current = 0;
     void getDoctorStatus().then(
       (res) => { if (mountedRef.current) applyStatusLoad(res); },
-      (err) => { if (mountedRef.current) { setInitializing(false); setError(errMsg(err)); } },
+      (err) => { if (mountedRef.current) { setInitializing(false); setInitRetry(0); setError(errMsg(err)); } },
     );
     return () => { mountedRef.current = false; };
   }, [applyStatusLoad]);
 
   useEffect(() => {
-    if (!initializing || snapshot) return;
-    const timer = window.setTimeout(() => void refreshStatus(), 1500);
+    if (!initializing || snapshot || initRetry === 0) return;
+    const timer = window.setTimeout(() => void refreshStatus(), INIT_RETRY_BASE_MS * initRetry);
     return () => window.clearTimeout(timer);
-  }, [initializing, snapshot, refreshStatus]);
+  }, [initializing, snapshot, initRetry, refreshStatus]);
 
   const clearRun = useCallback(() => setActiveRunId(null), []);
   const clearCheckup = useCallback(() => setActiveCheckupId(null), []);

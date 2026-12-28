@@ -150,7 +150,7 @@ export function createNewsRouter(deps: NewsRouterDeps) {
       const value = requireValid(validateRunCreate(body));
       const unknown = (value.sourceIds ?? []).filter((sid) => !db.getSource(principal, sid));
       if (unknown.length) throw validationErr(unknown.map((sid) => ({ field: 'sourceIds', message: `unknown sourceId "${sid}"`, code: 'unknown_source' })));
-      const run = runner.startRun(principal, { triggeredBy: 'manual', sourceIds: value.sourceIds, forceAllSources: value.forceAllSources });
+      const run = runner.startRun(principal, { triggeredBy: 'manual', sourceIds: value.sourceIds, forceAllSources: value.forceAllSources, note: value.note });
       return { status: 202, body: run, headers: { location: `/v1/runs/${encodeURIComponent(run.id)}` } };
     });
   }

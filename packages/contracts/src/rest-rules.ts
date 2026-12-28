@@ -68,6 +68,7 @@ const SCHEMA_MAPS = ['properties', '$defs', 'definitions', 'patternProperties', 
 const SCHEMA_SINGLE = ['items', 'additionalProperties', 'unevaluatedProperties', 'unevaluatedItems', 'contains', 'not', 'if', 'then', 'else', 'propertyNames', 'contentSchema'] as const;
 const SCHEMA_LISTS = ['allOf', 'anyOf', 'oneOf', 'prefixItems'] as const;
 const BRANCH_LISTS = ['allOf', 'anyOf', 'oneOf'] as const;
+const BRANCH_SINGLE = [THEN, 'else'] as const;
 // Matches multi-word PascalCase component identifiers while excluding single-word and uppercase-prefix HTTP headers like ETag.
 const PASCAL_HEADER = /^[A-Z][a-z]+(?:[A-Z][a-z0-9]+)+$/;
 
@@ -76,12 +77,22 @@ function eachEntry(map: unknown, fn: (key: string, value: unknown) => void): voi
   for (const [k, v] of Object.entries(map)) fn(k, v);
 }
 
+function decodePointerSegment(part: string): string | undefined {
+  try {
+    return decodeURIComponent(part).replaceAll('~1', '/').replaceAll('~0', '~');
+  } catch {
+    return undefined;
+  }
+}
+
 function resolveLocalRef(doc: Obj, ref: string): Obj | undefined {
   if (!ref.startsWith('#/')) return undefined;
   let cur: unknown = doc;
   for (const part of ref.slice(2).split('/')) {
     if (!isObj(cur)) return undefined;
-    cur = cur[part.replaceAll('~1', '/').replaceAll('~0', '~')];
+    const seg = decodePointerSegment(part);
+    if (seg === undefined) return undefined;
+    cur = cur[seg];
   }
   return isObj(cur) ? cur : undefined;
 }
@@ -92,6 +103,7 @@ function collectBranchProps(node: unknown, doc: Obj, out: Set<string>, seen: Set
   if (typeof node.$ref === 'string') collectBranchProps(resolveLocalRef(doc, node.$ref), doc, out, seen);
   eachEntry(node.properties, (k) => out.add(k));
   if (Array.isArray(node.required)) for (const k of node.required) if (typeof k === 'string') out.add(k);
+  for (const key of BRANCH_SINGLE) collectBranchProps(node[key], doc, out, seen);
   for (const key of BRANCH_LISTS) {
     if (Array.isArray(node[key])) for (const sub of node[key]) collectBranchProps(sub, doc, out, seen);
   }
@@ -118,10 +130,11 @@ function checkSchema(s: Obj, at: string, ctx: WalkCtx): void {
   if (ctx.is31 && typeof s.nullable === 'boolean') {
     ctx.out.push({ code: 'quack-oas31-no-nullable', message: 'OpenAPI 3.1 removes the "nullable" keyword; use type: ["<type>", "null"] or oneOf with { type: "null" }.', path: `${at}/nullable` });
   }
-  if (Array.isArray(s.type) && s.type.includes('null') && Array.isArray(s.enum) && !s.enum.includes(null)) {
+  const allowsNull = s.type === 'null' || (Array.isArray(s.type) && s.type.includes('null'));
+  if (allowsNull && Array.isArray(s.enum) && !s.enum.includes(null)) {
     ctx.out.push({ code: 'quack-nullable-enum-includes-null', message: 'Schema type includes "null" but enum does not include null; add null to enum so null values validate.', path: `${at}/enum` });
   }
-  if (Array.isArray(s.allOf) && s.allOf.length > 0 && s.additionalProperties === false) {
+  if (ctx.is31 && Array.isArray(s.allOf) && s.allOf.length > 0 && s.additionalProperties === false) {
     const uncovered = uncoveredAllOfProps(s, ctx.doc);
     if (uncovered.length > 0) {
       const sample = uncovered.length > 3 ? `${uncovered.slice(0, 3).join(', ')}, ...` : uncovered.join(', ');

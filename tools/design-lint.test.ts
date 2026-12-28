@@ -27,7 +27,7 @@ test('lintWebDesignFile catches raw colors, stock palettes, duplicate constants,
   );
   assert.equal(drift.length, 6);
   assert.ok(drift.some((f) => f.message.includes('rounded-xl shadow-card')));
-  assert.ok(drift.some((f) => f.message.includes('type="search"')));
+  assert.ok(drift.some((f) => f.message.includes('SearchBar from src/ui/ or SearchFilter')));
   assert.ok(drift.some((f) => f.message.includes('checkbox/radio')));
   assert.ok(drift.some((f) => f.message.includes('bg-white')));
   assert.ok(drift.some((f) => f.message.includes('blue focus ring')));
@@ -71,11 +71,23 @@ test('lintWebDesignFile allows Mallard tokens, rounded-[22px] cards, type="searc
   );
 });
 
-test('lintWebDesignCss enforces :focus-visible and accent-ink on .focus-ring', () => {
+test('lintWebDesignCss enforces :focus-visible and accent-ink on .focus-ring with accurate line numbers', () => {
   const valid = '.focus-ring:focus-visible, .focus-ring:has(input:focus-visible, textarea:focus-visible) { outline: 2px solid var(--color-accent-ink); }';
   assert.deepEqual(lintWebDesignCss(valid), []);
 
-  const broken = '.focus-ring:focus-within { outline: 2px solid var(--color-link); }';
+  const broken = [
+    ':root { color-scheme: light; }',
+    'body { margin: 0; }',
+    '',
+    '.focus-ring:focus-within { outline: 2px solid var(--color-link); }',
+    '',
+    'a:focus { outline: 2px solid var(--color-link); }',
+  ].join('\n');
   const findings = lintWebDesignCss(broken);
-  assert.ok(findings.length >= 3);
+  assert.ok(findings.length >= 4);
+  const focusFindings = findings.filter((f) => f.message.startsWith('.focus-ring'));
+  assert.ok(focusFindings.length >= 3);
+  assert.ok(focusFindings.every((f) => f.line === 4));
+  const globalOutline = findings.find((f) => f.message.includes('global focus outline'));
+  assert.equal(globalOutline?.line, 4);
 });

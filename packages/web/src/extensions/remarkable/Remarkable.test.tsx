@@ -219,7 +219,7 @@ test('desktop 2-pane folder tree sidebar lists All notebooks and nested folders 
 
   const personalBtn = within(nav).getByRole('button', { name: /Personal/ });
   expect(personalBtn).toHaveTextContent('2');
-  expect(within(personalBtn).getByLabelText('1 changed').className).toContain('bg-warning');
+  expect(within(personalBtn).getByRole('img', { name: '1 changed' }).className).toContain('bg-warning');
 
   const dndBtn = within(nav).getByRole('button', { name: /DND/ });
   fireEvent.click(dndBtn);
@@ -233,4 +233,27 @@ test('desktop 2-pane folder tree sidebar lists All notebooks and nested folders 
   fireEvent.click(allBtn);
   expect(allBtn).toHaveAttribute('aria-current', 'page');
   expect(screen.getByText('Campaign Notes')).toBeInTheDocument();
+});
+
+test('navigating into a folder after a stale subfolder disappears uses the resolved path instead of stale pathIds', async () => {
+  let currentTree = [
+    dir('f', 'Personal', [
+      dir('gone', 'Deleted', [nb('n1', 'Old note', 'current')]),
+      dir('keep', 'Keep', [nb('n2', 'Kept note', 'current')]),
+    ]),
+  ];
+  vi.stubGlobal('fetch', vi.fn(async () => jsonRes({ tree: currentTree })));
+
+  render(<Remarkable rows={undefined} />);
+  const contents = await screen.findByRole('region', { name: 'Folder contents' });
+  fireEvent.click(within(contents).getByRole('button', { name: /Personal/ }));
+  fireEvent.click(within(contents).getByRole('button', { name: /Deleted/ }));
+  expect(screen.getByLabelText('Select Old note')).toBeInTheDocument();
+
+  currentTree = [dir('f', 'Personal', [dir('keep', 'Keep', [nb('n2', 'Kept note', 'current')])])];
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+  await waitFor(() => expect(within(contents).getByRole('button', { name: /Keep/ })).toBeInTheDocument());
+
+  fireEvent.click(within(contents).getByRole('button', { name: /Keep/ }));
+  expect(screen.getByLabelText('Select Kept note')).toBeInTheDocument();
 });

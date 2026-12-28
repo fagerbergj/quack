@@ -381,6 +381,49 @@ describe('SettingsPage', () => {
     expect(nav).toHaveTextContent('Settings/Extensions/exa');
     expect(screen.getByText('Advanced').closest('details')).toHaveAttribute('open');
   });
+
+  it('shows external env/file key health on collapsed provider rows and wraps failed test diagnostics below StatusStrip', async () => {
+    const snap = makeSnapshot({
+      providers: [
+        {
+          id: 'cloud', name: 'Cloud API', baseUrl: 'https://api.cloud.test/v1', api: 'openai-completions',
+          models: { 'gpt-4o': {} }, hide: [],
+          apiKey: { source: 'env', key: 'CLOUD_API_KEY', resolved: true, updatedAt: '2026-01-01T00:00:00Z' }, updatedAt: '2026-01-01T00:00:00Z',
+        },
+        {
+          id: 'vault', name: 'Vault API', baseUrl: 'https://api.vault.test/v1', api: 'openai-completions',
+          models: {}, hide: [],
+          apiKey: { source: 'file', key: '/run/secrets/vault', resolved: false, updatedAt: '2026-01-01T00:00:00Z' }, updatedAt: '2026-01-01T00:00:00Z',
+        },
+      ],
+    });
+    const longDiag = 'HTTP 401 Unauthorized from https://api.cloud.test/v1/models — verify CLOUD_API_KEY includes model read permissions';
+    const fetchMock = mockSettingsFetch(snap);
+    const origImpl = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) => {
+      if (callUrl(input).endsWith('config/providers/test') && init?.method === 'POST') {
+        return jsonRes({ ok: false, latencyMs: 88, detail: longDiag, models: [] });
+      }
+      return origImpl(input, init);
+    });
+
+    render(<SettingsPage initialHash="#/settings/models" />);
+    const cloudRow = (await screen.findByText('Cloud API')).closest('li')!;
+    expect(within(cloudRow).getByText('Env: CLOUD_API_KEY')).toBeInTheDocument();
+    expect(within(cloudRow).getByRole('img', { name: 'Env: CLOUD_API_KEY (resolved)' })).toBeInTheDocument();
+
+    const vaultRow = screen.getByText('Vault API').closest('li')!;
+    expect(within(vaultRow).getByText('File: /run/secrets/vault')).toBeInTheDocument();
+    expect(within(vaultRow).getByRole('img', { name: 'File: /run/secrets/vault (missing)' })).toBeInTheDocument();
+
+    fireEvent.click(within(cloudRow).getByRole('button', { name: /^Cloud API/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Test connection' }));
+    const status = await screen.findByRole('status');
+    expect(status).toHaveTextContent('Connection failed');
+    expect(status).not.toHaveTextContent(longDiag);
+    const detail = screen.getByText(longDiag);
+    expect(detail.tagName).toBe('P');
+  });
 });
 
 describe('OnboardingWizard', () => {

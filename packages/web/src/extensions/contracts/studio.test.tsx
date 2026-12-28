@@ -365,6 +365,7 @@ test('a TypeScript contract marks each change on the diagram and in the spec, a 
   const pane = await proposeTwo(shapes1, shapes2);
   expect(lines(await changesList())).toEqual(['A: description changed', 'A.n: type changedBreaks a caller', 'New field A.m', 'New type B']);
   const diagram = await within(pane).findByRole('region', { name: 'Class diagram' });
+  expect(diagram).toHaveAccessibleDescription(/Hover a box to inspect; click to centre\./);
   expect(await within(diagram).findByRole('button', { name: 'A, 3 changes, 1 breaks a caller, go to its declaration' })).toBeInTheDocument();
   expect(within(diagram).getByRole('button', { name: 'Centre the diagram on B, 1 change' })).toBeInTheDocument();
   expect(within(diagram).getByText('breaks a caller'), 'the legend names both marks').toBeInTheDocument();
@@ -380,8 +381,10 @@ test('a TypeScript contract marks each change on the diagram and in the spec, a 
 });
 
 test('a first tap on a box selects it and says what it is; Show in spec finds and highlights it, and a second tap centres there', async () => {
+  stubViewport(false);
   const pane = await proposeTwo(shapes1, shapes2);
   const diagram = await within(pane).findByRole('region', { name: 'Class diagram' });
+  expect(diagram).toHaveAccessibleDescription(/Tap a box to inspect; tap again to centre\./);
   const b = await within(diagram).findByRole('button', { name: 'Centre the diagram on B, 1 change' });
   fireEvent.pointerDown(b, { pointerType: 'touch' });
   fireEvent.click(b);

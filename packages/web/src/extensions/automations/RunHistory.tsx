@@ -140,6 +140,13 @@ export function RunHistory({ items, rows, nowMs }: { items: AutomationItem[]; ro
     return () => { reqIdRef.current += 1; };
   }, [fetchPage]);
 
+  const selectStatus = (next: string) => {
+    if (next === status) return;
+    setLoadingMore(false);
+    setNextPageToken(undefined);
+    setStatus(next);
+  };
+
   const dayGroups = useMemo(() => (runs ? groupRunsByDay(runs, nowMs) : []), [runs, nowMs]);
   const activeLabel = STATUS_OPTIONS.find(([v]) => v === status)?.[1];
 
@@ -149,13 +156,13 @@ export function RunHistory({ items, rows, nowMs }: { items: AutomationItem[]; ro
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-[12.5px] font-semibold tracking-wider text-muted uppercase">Recent runs</span>
-            {!filterOpen && status && activeLabel && <FilterChip label={`Status: ${activeLabel}`} onRemove={() => (setLoadingMore(false), setStatus(''))} />}
+            {!filterOpen && status && activeLabel && <FilterChip label={`Status: ${activeLabel}`} onRemove={() => selectStatus('')} />}
           </div>
           <FilterButton open={filterOpen} activeCount={status ? 1 : 0} onToggle={() => setFilterOpen((o) => !o)} label="Filter runs" />
         </div>
         {filterOpen && (
           <div role="group" aria-label="Run status filter" className="flex flex-wrap items-center gap-1.5">
-            {STATUS_OPTIONS.map(([val, label]) => <ToggleChip key={val || 'all'} active={status === val} onToggle={() => (setLoadingMore(false), setStatus(val))}>{label}</ToggleChip>)}
+            {STATUS_OPTIONS.map(([val, label]) => <ToggleChip key={val || 'all'} active={status === val} onToggle={() => selectStatus(val)}>{label}</ToggleChip>)}
           </div>
         )}
       </div>

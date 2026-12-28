@@ -322,7 +322,16 @@ export function ComparisonView({ report, datasetId, baselines = [], models = [],
         </div>
 
         {report.warnings.length > 0 && (
-          <StatusStrip tone="warning" message={report.warnings.map((w) => w.message).join(' — ')} />
+          <div className="flex flex-col gap-1.5">
+            {report.warnings.map((w, i) => (
+              <StatusStrip
+                key={`${w.code}:${i}`}
+                tone="warning"
+                className="[&_span.truncate]:overflow-visible [&_span.truncate]:whitespace-normal"
+                message={<span title={w.message}>{w.message}</span>}
+              />
+            ))}
+          </div>
         )}
 
         <ComparisonMetrics report={report} />

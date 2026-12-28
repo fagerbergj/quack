@@ -487,4 +487,9 @@ test('resolvedExtensionEnv forwards Docker session-container config and provider
   assert.equal(exaEnv.QUACK_DATA_VOLUME, undefined);
   assert.equal(exaEnv.QUACK_DOCKER_HOST, undefined);
   assert.equal(exaEnv[providerApiKeyEnvName('local')], undefined);
+
+  // Empty or whitespace-only QUACK_GIT_SHA is omitted so consumers' `?? 'dev'` fallback works.
+  assert.equal(store.resolvedExtensionEnv('eval', { ...baseEnv, QUACK_GIT_SHA: '' }).QUACK_GIT_SHA, undefined);
+  assert.equal(store.resolvedExtensionEnv('eval', { ...baseEnv, QUACK_GIT_SHA: '   ' }).QUACK_GIT_SHA, undefined);
+  assert.equal(store.resolvedExtensionEnv('eval', { ...baseEnv, QUACK_GIT_SHA: '  deadbeef  ' }).QUACK_GIT_SHA, 'deadbeef');
 });

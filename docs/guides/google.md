@@ -5,9 +5,9 @@ This guide explains how to configure the multi-account `@quack/google` extension
 ## Security model
 
 - **Credential isolation** - OAuth client secrets and refresh tokens stay inside the distributor process and SQLite store (`google.db`). Sandboxed session containers reach Gmail and Calendar only through `/apps/google/*` and never read raw tokens.
-- **Approval-gated consequential mutations** - Destructive or external mutations (`gmail_create_filter`, `gmail_delete_filter`, `gmail_trash`, `gmail_unsubscribe`, and all Calendar create/update/delete tools) pause for human approval showing the resolved target account email and human-readable summary/previews before executing. Reversible Gmail organization tools (`gmail_create_label`, `gmail_modify_labels`, `gmail_create_draft`) run without pausing.
+- **Approval-gated consequential mutations** - Destructive or external mutations (`gmail_create_filter`, `gmail_delete_filter`, `gmail_trash`, `gmail_unsubscribe`, and all Calendar create/update/respond/delete tools) pause for human approval showing the resolved target account email and human-readable summary/previews before executing. Reversible Gmail organization tools (`gmail_create_label`, `gmail_modify_labels`, `gmail_create_draft`) run without pausing.
 - **Read-only automated briefings & person-clicked dashboard actions** - Scheduled daily briefings on `quack` (`skills/daily-briefing/SKILL.md`) never call Gmail or Calendar mutation tools directly; they attach interactive A2UI buttons. Direct human-clicked dashboard triage routes (`POST /apps/google/gmail/modify` and `POST /apps/google/gmail/trash`) are exposed as UI page routes protected by the same reverse-proxy / forward-auth boundary as `#/google` (matching `@quack/automations`).
-- **No outbound email, permanent delete, or RSVP tools** - `@quack/google` never sends email on your behalf (drafts only via `gmail_create_draft`), withholds permanent message deletion, and withholds external calendar RSVP/attendee invitations (`sendUpdates=none` on calendar create, update, and delete).
+- **No outbound email or permanent delete** - `@quack/google` never sends email on your behalf (drafts only via `gmail_create_draft`), withholds permanent message deletion, and withholds external calendar invitations on create, update, and delete (`sendUpdates=none`). Attendee RSVPs are supported behind approval via `calendar_respond_event` (defaults to `sendUpdates=all`).
 - **Prompt-injection fencing** - Email search snippets and full message bodies are wrapped in untrusted-content markers so the model treats external email text as data.
 
 ## Prerequisites
@@ -113,6 +113,7 @@ The single unified agent (`agents/quack`) includes `@quack/google` as a deferred
 | `gmail_unsubscribe` | Yes | Sends an RFC 8058 one-click unsubscribe POST for a message whose headers advertise one-click unsubscribe (falls back to returning manual links/mailto). |
 | `calendar_create_event` | Yes | Creates a personal calendar event (`sendUpdates=none`). |
 | `calendar_update_event` | Yes | Updates fields on an existing calendar event (`sendUpdates=none`). |
+| `calendar_respond_event` | Yes | RSVPs to a calendar invite as an attendee (`accepted`, `declined`, or `tentative`) with an optional comment; defaults to `sendUpdates=all` (override with `externalOnly` or `none`, unlike create/update/delete which use `sendUpdates=none`). |
 | `calendar_delete_event` | Yes | Deletes a calendar event (`sendUpdates=none`). |
 
 ## Verification

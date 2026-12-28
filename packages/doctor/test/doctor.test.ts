@@ -10,7 +10,7 @@ import { ALL_CHECK_IDS } from '../src/checks.ts';
 import { openDoctorDb } from '../src/db.ts';
 import { manifest } from '../src/manifest.ts';
 import { doctorReportKind } from '../src/report.ts';
-import { nodeStorageFs, scanStorage, sessionDirHash, type DirEntry, type StorageFs } from '../src/storage.ts';
+import { isStorageScanTimeout, nodeStorageFs, runDuBatch, scanStorage, sessionDirHash, type DirEntry, type StorageFs } from '../src/storage.ts';
 import type { Checkup, CleanupJob, CleanupPreview, DismissSignalResult, HealthSnapshot, RetestResult, Run, Signal, SignalList } from '../src/types.ts';
 
 type VirtualDir = { kind: 'dir'; mtimeMs: number; children: Map<string, VirtualNode> };
@@ -724,4 +724,56 @@ test('durable cleanup jobs expose activeCleanup on /status, reject concurrent co
   await h2.app.waitIdle();
   const resumed = (await h2.api.get<CleanupJob>('/cleanups/jobs/clnj_resumed')).json;
   assert.deepEqual([resumed.status, resumed.completedTargets, resumed.reclaimedBytes, memFs.exists('/data/eval-sessions/run-2/blob.bin')], ['completed', 2, 12_000_000, false]);
+});
+
+test('runtime.docker settles immediately on mid-body response stream errors', async () => {
+  const gate = await listenServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json', 'content-length': '1000' });
+    res.write('[{"Id":"c1"');
+    res.socket?.destroy();
+  });
+  cleanups.push(gate.close);
+
+  const h = buildTestHarness({ env: { QUACK_SESSION_DRIVER: 'docker', QUACK_DOCKER_HOST: `tcp://127.0.0.1:${gate.port}` } });
+  const res = await h.api.post<RetestResult>('/checks/runtime.docker/retest');
+  assert.deepEqual([res.status, res.json.check.status], [200, 'failing']);
+});
+
+test('runDuBatch preserves completed lines on timeout and scanStorage bounds concurrent stat fan-out', async () => {
+  const killedErr = Object.assign(new Error('killed'), { killed: true });
+  const partial = await runDuBatch(['/data/a', '/data/b', '/data/c'], (_file, _args, _opts, cb) => {
+    cb(killedErr, '1024\t/data/a\n2048\t/data/b\n999\t/data/trunc');
+  });
+  assert.deepEqual([...partial.entries()], [['/data/a', 1024], ['/data/b', 2048]]);
+
+  await assert.rejects(
+    runDuBatch(['/data/a'], (_file, _args, _opts, cb) => cb(killedErr, 'partial-without-newline')),
+    (err) => isStorageScanTimeout(err),
+  );
+
+  const nowMs = Date.parse('2026-12-24T12:00:00Z');
+  const oldMs = nowMs - 15 * 86_400_000;
+  const files: Record<string, { size: number; mtimeMs: number }> = {};
+  for (let d = 0; d < 20; d++) {
+    const dirHash = sessionDirHash(`stale-fanout:${d}`);
+    for (let f = 0; f < 30; f++) {
+      files[`/data/${dirHash}/file-${f}.txt`] = { size: 10, mtimeMs: oldMs };
+    }
+  }
+  const memFs = createMemoryFs(files);
+  let activeStats = 0;
+  let peakStats = 0;
+  const instrumentedFs: StorageFs = {
+    ...memFs.fs,
+    stat: async (p) => {
+      activeStats++;
+      peakStats = Math.max(peakStats, activeStats);
+      await new Promise((r) => setImmediate(r));
+      try { return await memFs.fs.stat(p); }
+      finally { activeStats--; }
+    },
+    measureDirs: async (paths) => new Map(paths.map((p) => [p, 300])),
+  };
+  await scanStorage({ dataDir: '/data', fs: instrumentedFs, activeSessionKeys: [], staleDays: 7, nowMs });
+  assert.ok(peakStats > 0 && peakStats <= 32, `expected bounded stat concurrency <= 32, got ${peakStats}`);
 });

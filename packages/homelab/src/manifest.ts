@@ -55,7 +55,7 @@ export const manifest: ExtensionManifest = {
   triggerActions: [
     {
       name: 'check_updates',
-      description: 'Check all Komodo stacks for container image updates (triggers Komodo auto-updates for safe stacks)',
+      description: 'Dry-check all Komodo stacks for container image updates without triggering deploys',
     },
     {
       name: 'backup_db',

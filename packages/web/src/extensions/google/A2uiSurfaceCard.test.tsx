@@ -165,6 +165,25 @@ describe('A2uiSurfaceCard', () => {
     expect(alerts[0]).toHaveTextContent('Gmail temporarily unavailable');
   });
 
+  test('shows failed email trash errors inside EmailTrashDialog and clears them on cancel', async () => {
+    routes['POST /apps/google/gmail/trash'] = new Fail(503, { detail: 'Trash service offline' });
+    render(<A2uiSurfaceCard bare artifact={surfaceArtifact('Trash Error', QUACK_A2UI_CATALOG_ID, [
+      { id: 'root', component: 'EmailRow', sender: 'Alerts', subject: 'Disk warning', account: 'me@gmail.com', threadId: 'th-7' },
+    ])} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Actions for Disk warning' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Trash' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm trash' }));
+
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Trash service offline');
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   test('rejects unsupported button actions without starting a session', async () => {
     render(<A2uiSurfaceCard artifact={surfaceArtifact('Action guard', basicCatalog.id, [
       { id: 'root', component: 'Button', child: 'lbl', action: { event: { name: 'rogue_action', context: { sessionKey: 'other:1' } } } },

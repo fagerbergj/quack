@@ -118,6 +118,7 @@ describe('NewsPage', () => {
     render(<NewsPage />);
 
     await waitFor(() => expect(screen.getByText('Engine 2.4.1 — faster runtime')).toBeInTheDocument());
+    expect(screen.getByRole('tablist', { name: 'News sections' })).toBeInTheDocument();
     expect(screen.getByText('Codeberg +1')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Filtered out/i })).not.toBeInTheDocument();
 

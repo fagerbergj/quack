@@ -23,6 +23,7 @@ function setup(opts: {
   dispatchRun?: DispatchRunFn;
   automations?: Array<{ id: string; label?: string; action?: string; sessionKey?: string; nextRun?: string | null }>;
   principalOf?: (req: { headers: Record<string, string | string[] | undefined> }) => string | undefined;
+  staleRunMs?: number;
 } = {}) {
   const dir = dirs.make('quack-news-test-');
   let clock = Date.parse('2026-12-24T07:00:00Z');
@@ -45,6 +46,7 @@ function setup(opts: {
       sourceFetch: opts.sourceFetch ?? (async () => new Response('<rss><channel></channel></rss>', { status: 200 })),
       dispatchRun: opts.dispatchRun,
       principalOf: opts.principalOf,
+      staleRunMs: opts.staleRunMs,
       now: () => (clock += 1000),
     },
   );
@@ -63,7 +65,7 @@ function setup(opts: {
     return { text, isError, parsed };
   }
 
-  return { app, api, callMcp, events, sessionSubmissions };
+  return { app, api, callMcp, events, sessionSubmissions, advanceClock: (ms: number) => { clock += ms; } };
 }
 
 test('sources CRUD, draft test, SSRF/422 validation, Idempotency-Key replay & 409 conflict, and principal isolation', async () => {
@@ -298,4 +300,44 @@ test('Authentik-forwarded requests succeed without QUACK_PROXY_SECRET in extensi
   assert.equal((await api.get('/v1/summary', authentikHeaders)).status, 200);
   const listRes = await api.get<{ items: Source[] }>('/v1/sources', authentikHeaders);
   assert.deepEqual([listRes.status, listRes.json.items.length, listRes.json.items[0]!.id], [200, 1, created.json.id]);
+});
+
+test('POST /v1/runs forwards note into the dispatched session prompt', async () => {
+  const { app, api, sessionSubmissions } = setup();
+  await api.post('/v1/sources', { kind: 'rss', name: 'Notes Feed', config: { url: 'https://example.com/notes.xml' } });
+  const res = await api.post<Run>('/v1/runs', { forceAllSources: true, note: '  Focus on ROCm kernels  ' });
+  assert.equal(res.status, 202);
+  await app.waitIdle();
+  assert.equal(sessionSubmissions.length, 1);
+  assert.match(String(sessionSubmissions[0]!.body.input), /Focus note: Focus on ROCm kernels/);
+});
+
+test('stale non-terminal run claims are released when a new poll starts after staleRunMs', async () => {
+  const rss = '<rss><channel><item><guid>c1</guid><title>Crashed Turn Item</title><link>https://example.com/c1</link><pubDate>Thu, 24 Dec 2026 06:00:00 GMT</pubDate></item></channel></rss>';
+  const { api, callMcp, events, advanceClock } = setup({
+    sourceFetch: async () => new Response(rss, { status: 200 }),
+    staleRunMs: 60_000,
+  });
+  await api.post('/v1/sources', { kind: 'rss', name: 'Crash Feed', config: { url: 'https://example.com/crash.xml' } });
+
+  // First run claims the candidate and simulates a session crash by never calling news_publish_report.
+  const crashedPoll = await callMcp<PollCandidatesResult>('news_poll_candidates', { force_all_sources: true });
+  assert.deepEqual([crashedPoll.isError, crashedPoll.parsed!.groups.length], [false, 1]);
+
+  // Before staleRunMs elapses, a concurrent poll does not steal the active run's claims.
+  const freshPoll = await callMcp<PollCandidatesResult>('news_poll_candidates', { force_all_sources: true });
+  assert.deepEqual([freshPoll.isError, freshPoll.parsed!.groups.length], [false, 0]);
+  await callMcp('news_publish_report', { run_id: freshPoll.parsed!.runId, quiet: true });
+
+  // After staleRunMs elapses, the next poll marks the crashed run failed and reclaims its orphaned candidate.
+  advanceClock(65_000);
+  const recoveryPoll = await callMcp<PollCandidatesResult>('news_poll_candidates', { force_all_sources: true });
+  assert.deepEqual([recoveryPoll.isError, recoveryPoll.parsed!.groups.length, recoveryPoll.parsed!.groups[0]!.title], [false, 1, 'Crashed Turn Item']);
+
+  const abandoned = (await api.get<Run>(`/v1/runs/${crashedPoll.parsed!.runId}`)).json;
+  assert.deepEqual([abandoned.status, abandoned.error?.code], ['failed', 'run_abandoned']);
+  assert.ok(events.some((e) => e.type === 'news.run.failed' && e.data.runId === abandoned.id && e.data.errorCode === 'run_abandoned'));
+
+  const latePub = await callMcp('news_publish_report', { run_id: abandoned.id, quiet: true });
+  assert.equal(latePub.isError, true);
 });

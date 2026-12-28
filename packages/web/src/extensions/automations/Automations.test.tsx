@@ -678,3 +678,52 @@ test('initially paused state shows reason in banner and header Resume automation
   await vi.waitFor(() => expect(screen.queryByRole('status')).toBeNull());
   expect(posts).toEqual(['apps/automations/resume']);
 });
+
+test('agenda keeps Paused and No upcoming run items grouped cleanly without interleaving duplicate sections', async () => {
+  const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+  stub(() => jsonRes({
+    automations: [
+      s('p1', { cron: '0 8 * * *', times: undefined, enabled: false, nextRun: null }),
+      s('n1', { nextRun: null, enabled: true }),
+      s('p2', { cron: '0 22 * * *', times: undefined, enabled: false, nextRun: null }),
+      s('n2', { nextRun: null, enabled: true }),
+    ],
+  }));
+  render(<Automations rows={undefined} />);
+  const pausedRegions = await screen.findAllByRole('region', { name: 'Paused' });
+  const noRunRegions = screen.getAllByRole('region', { name: 'No upcoming run' });
+  expect(pausedRegions).toHaveLength(1);
+  expect(noRunRegions).toHaveLength(1);
+  expect(within(pausedRegions[0]!).getAllByRole('link').map((l) => l.textContent)).toEqual(['p1', 'p2']);
+  expect(within(noRunRegions[0]!).getAllByRole('link').map((l) => l.textContent)).toEqual(['n1', 'n2']);
+  expect(errSpy).not.toHaveBeenCalled();
+  errSpy.mockRestore();
+});
+
+test('RunHistory clears nextPageToken immediately when status filter changes so Load more cannot reuse the old cursor', async () => {
+  let resolveDropped!: (res: Response) => void;
+  const runUrls: string[] = [];
+  vi.stubGlobal('fetch', vi.fn((url: string) => {
+    if (url.startsWith('apps/automations/runs')) {
+      runUrls.push(url);
+      const params = new URL(url, 'http://x').searchParams;
+      if (params.get('status') === 'dropped') return new Promise<Response>((resolve) => { resolveDropped = resolve; });
+      return Promise.resolve(jsonRes({ runs: [{ automationId: 'morning', occurrence: 'f-1', status: 'fired', at: '2026-11-24T09:00:01Z', detail: 'all page one' }], nextPageToken: 'tok-all-2' }));
+    }
+    return Promise.resolve(jsonRes({ automations: [s('morning', { cron: '0 9 * * *', times: undefined })] }));
+  }));
+  render(<Automations rows={undefined} />);
+  fireEvent.click(within(await screen.findByRole('tablist', { name: 'Automations view' })).getByRole('tab', { name: 'History' }));
+  const history = await screen.findByRole('region', { name: 'Run history' });
+  expect(await within(history).findByRole('button', { name: 'Load more' })).toBeInTheDocument();
+
+  fireEvent.click(within(history).getByRole('button', { name: 'Filter runs' }));
+  fireEvent.click(within(history).getByRole('button', { name: 'Dropped' }));
+  expect(within(history).queryByRole('button', { name: 'Load more' })).toBeNull();
+
+  await act(async () => {
+    resolveDropped(jsonRes({ runs: [{ automationId: 'morning', occurrence: 'd-1', status: 'dropped', at: '2026-11-24T08:00:01Z', detail: 'dropped row' }] }));
+  });
+  expect(await within(history).findByText('dropped row')).toBeInTheDocument();
+  expect(runUrls.some((u) => u.includes('pageToken=tok-all-2'))).toBe(false);
+});

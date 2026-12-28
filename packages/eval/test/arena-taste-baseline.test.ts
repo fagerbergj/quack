@@ -654,3 +654,104 @@ test('Arena unwraps delivered artifact envelopes and formats GitHub review deliv
   assert.match(srcText, /[AB]-v2/);
   assert.doesNotMatch(srcText, /[AB]-v1/);
 });
+
+test('renderA2uiPreviewHtml renders updateComponents trees with Callout/EventRow children, Details open, and template ChildList', async () => {
+  const { renderA2uiPreviewHtml } = await import('../src/modality.ts');
+  const payload = JSON.stringify({
+    title: 'Morning Briefing',
+    surfaceId: 'dashboard',
+    messages: [
+      {
+        version: '1.0',
+        updateComponents: {
+          surfaceId: 'dashboard',
+          components: [
+            { id: 'root', component: 'Column', children: ['stats', 'alert', 'tabs', 'notes', 'empty_list'] },
+            { id: 'stats', component: 'Grid', columns: 3, children: ['st1'] },
+            { id: 'st1', component: 'StatTile', label: 'Today', value: '2', detail: '1 conflict' },
+            { id: 'alert', component: 'Callout', title: 'Schedule conflict', body: 'Check overlap.', tone: 'warning', child: 'alert_btn' },
+            { id: 'alert_btn', component: 'Button', child: 'alert_lbl' },
+            { id: 'alert_lbl', component: 'Text', text: 'Inspect conflict' },
+            { id: 'tabs', component: 'Tabs', tabs: [{ title: 'Agenda', child: 'ev_list' }] },
+            { id: 'ev_list', component: 'List', children: { path: '/events', componentId: 'ev_tmpl' } },
+            { id: 'ev_tmpl', component: 'EventRow', day: { '@path': 'day' }, time: { '@path': 'time' }, title: { '@path': 'title' }, location: 'Room 4', child: 'ev_btn' },
+            { id: 'ev_btn', component: 'Button', label: 'RSVP' },
+            { id: 'notes', component: 'Details', summary: 'Open Notes', open: true, child: 'notes_body' },
+            { id: 'notes_body', component: 'Text', text: 'Visible when open' },
+            { id: 'empty_list', component: 'List', children: { path: '/missing', componentId: 'ev_tmpl' } },
+          ],
+        },
+      },
+      {
+        version: '1.0',
+        updateDataModel: {
+          surfaceId: 'dashboard',
+          path: '/',
+          value: { events: [{ day: 'Mon', time: '9:00 AM', title: 'Standup' }, { day: 'Mon', time: '2:00 PM', title: 'Design Review' }] },
+        },
+      },
+    ],
+  });
+
+  const html = renderA2uiPreviewHtml(payload, 'light');
+  assert.match(html, /a2ui-grid-3/);
+  assert.match(html, /Inspect conflict/);
+  assert.match(html, /<details open class="a2ui-card">/);
+  assert.match(html, /Visible when open/);
+  assert.match(html, /Standup/);
+  assert.match(html, /Design Review/);
+  assert.match(html, /RSVP/);
+  assert.match(html, /Template items \(\/missing\)/);
+});
+
+test('GET /models respects provider apis and active model filtering excludes all canonical decision APIs', async () => {
+  const app = h.app({
+    deployment: {
+      providers: {
+        mixed: { apis: ['openai-completions', 'openai-decisions'], models: { 'chat-v1': {}, 'decider-v1': { api: 'pi-decision' } } },
+        clsOnly: { apis: ['llama-cpp-classify'], models: { 'ranker-v1': {} } },
+        decOnly: { apis: ['openai-decisions'], models: { 'judge-v1': {} } },
+        legacy: { api: 'systemone', models: { 'sys1-v1': {} } },
+      },
+    } as never,
+  }, {
+    executeTrial: async () => ({ passed: true, metrics: ARENA_METRICS }),
+  });
+
+  const modelsRes = await evalReq<{ models: Array<{ provider: string; modelId: string; api?: string }> }>(app, 'GET', '/models');
+  const byKey = new Map(modelsRes.data.models.map((m) => [`${m.provider}/${m.modelId}`, m.api]));
+  assert.deepEqual(
+    [byKey.get('mixed/chat-v1'), byKey.get('mixed/decider-v1'), byKey.get('clsOnly/ranker-v1'), byKey.get('decOnly/judge-v1'), byKey.get('legacy/sys1-v1')],
+    ['openai-completions', 'pi-decision', 'llama-cpp-classify', 'openai-decisions', 'systemone'],
+  );
+
+  const { suite } = await seedDatasetAndSuite(app, 'decision-filter-ds', ['c1']);
+  const ref = await evalReq<BaselineRefreshJob>(app, 'POST', '/baseline/refresh', { suiteIds: [suite.id] });
+  assert.deepEqual(ref.data.modelKeys, ['mixed/chat-v1']);
+  await app.waitIdle();
+});
+
+test('Arena does not treat two empty waiver cards as agreeing decisions', async () => {
+  const outputs = new Map<string, string>();
+  const app = h.app({ deployment: { providers: { local: { models: { 'm-a': {}, 'm-b': {} } } } } as never }, {
+    executeTrial: async (run, trial) => {
+      const key = `eval:${run.id}:${trial.caseId}:0`;
+      const isA = run.name === 'run-a';
+      const summary = isA
+        ? 'Hold FAAB this week and keep current bench depth intact.'
+        : 'Wait until waivers clear before spending budget on depth stashes.';
+      outputs.set(
+        key,
+        trial.caseId === 'CASE-AAA-EMPTY-WAIVERS'
+          ? JSON.stringify({ kind: 'waivers', summary, candidates: [] })
+          : JSON.stringify({ kind: 'waivers', summary, candidates: [{ rank: 1, player: { name: 'Rico Dowdle' } }] }),
+      );
+      return { sessionKey: key, passed: true, assertions: { delivered: true, codeScores: {}, finalScore: 0.9, regraded: false }, metrics: ARENA_METRICS };
+    },
+    readAbOutput: async (key) => outputs.get(key),
+  });
+
+  const ds = await seedAgentDataset(app, 'empty-waiver-ds', ['CASE-AAA-EMPTY-WAIVERS', 'CASE-ZZZ-AGREEING-WAIVERS']);
+  await runPair(app, ds.id, [{ name: 'run-a', modelId: 'm-a' }, { name: 'run-b', modelId: 'm-b' }], { datasetVersion: 1 });
+  assert.equal((await evalReq<BlindPair>(app, 'POST', '/arena/next', { datasetId: ds.id })).data.caseId, 'CASE-ZZZ-AGREEING-WAIVERS');
+});
