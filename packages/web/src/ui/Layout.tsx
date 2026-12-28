@@ -134,7 +134,7 @@ export function StatusStrip({ tone = 'warning', message, actionLabel, actionDisa
           type="button"
           disabled={actionDisabled}
           onClick={onAction}
-          className="focus-ring flex-none cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-link hover:underline disabled:opacity-50"
+          className="focus-ring flex-none cursor-pointer border-0 bg-transparent px-1 py-2 text-xs font-semibold text-link hover:underline disabled:opacity-50 sm:p-0"
         >
           {actionLabel}
         </button>

@@ -1,9 +1,13 @@
 import { createComponentImplementation, type ReactCatalogComponent } from '@a2ui/react';
 import type { CatalogApi } from '@a2ui/web_core';
 import { useContext, useState, type ReactNode } from 'react';
+import { ConfirmDialog } from '../../Dialog.tsx';
 import { errMsg } from '../../format.ts';
 import { Markdown } from '../../Markdown.tsx';
-import { Badge, Button, type BadgeTone } from '../../ui/index.ts';
+import {
+  ActionMenu, Alert, Badge, Button, Card, DisclosureCard, IconTile, MenuDivider, MenuItem, StatusMark,
+  type BadgeTone,
+} from '../../ui/index.ts';
 import { A2uiActionContext } from './a2uiActions.ts';
 
 type Tone = 'neutral' | 'accent' | 'info' | 'success' | 'warning' | 'danger';
@@ -15,13 +19,8 @@ const TONE_BG: Record<Tone, string> = {
   neutral: 'bg-line-strong', accent: 'bg-accent', info: 'bg-info', success: 'bg-success', warning: 'bg-warning', danger: 'bg-danger',
 };
 const EVENT_DAY_CLS: Partial<Record<Tone, string>> = { accent: 'text-accent-ink', warning: 'text-warning', danger: 'text-danger' };
-const CALLOUT_STYLES: Record<CalloutTone, { wrap: string; icon: string; path: string }> = {
-  info: { wrap: 'border-info/30 bg-info-bg/50', icon: 'text-info', path: 'M12 16v-4m0-4h.01M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z' },
-  success: { wrap: 'border-success/30 bg-success-bg/50', icon: 'text-success', path: 'M9 12l2 2 4-4m6 2a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z' },
-  warning: { wrap: 'border-warning/30 bg-warning-bg/60', icon: 'text-warning', path: 'M12 9v4m0 4h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z' },
-  danger: { wrap: 'border-danger/30 bg-danger-bg/60', icon: 'text-danger', path: 'M12 9v4m0 4h.01M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z' },
-};
 const GRID_COLS: Record<number, string> = { 2: 'grid-cols-1 sm:grid-cols-2', 3: 'grid-cols-1 sm:grid-cols-3', 4: 'grid-cols-2 sm:grid-cols-4' };
+const CALLOUT_CLAMP_CHARS = 160;
 
 const strProp = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
 const asTone = (v: unknown): Tone => (v === 'accent' || v === 'info' || v === 'success' || v === 'warning' || v === 'danger' ? v : 'neutral');
@@ -29,6 +28,8 @@ const asBadgeTone = (v: unknown): BadgeTone => (v === 'merged' ? 'merged' : asTo
 const asCalloutTone = (v: unknown): CalloutTone => (v === 'success' || v === 'warning' || v === 'danger' ? v : 'info');
 const allowedEmailActions = (raw: unknown): EmailAction[] =>
   Array.isArray(raw) ? raw.filter((a): a is EmailAction => a === 'archive' || a === 'mark_read' || a === 'trash') : ['archive', 'mark_read', 'trash'];
+const isLongCalloutBody = (body: string) =>
+  body.length > CALLOUT_CLAMP_CHARS || body.includes('\n') || /[.!?]\s+\S/.test(body);
 
 function initialsOf(sender: string): string {
   const parts = sender.replace(/<[^>]*>/g, '').trim().split(/\s+/).filter(Boolean);
@@ -44,45 +45,87 @@ const SvgIcon = ({ path, className = 'text-ink-2' }: { path: string; className?:
 
 type RenderChildren = (children: unknown, buildChild: (id: string, basePath?: string) => ReactNode) => ReactNode;
 
-function EmailRowHeader({ sender, badge, tone, isRead, account, time }: {
-  sender: string; badge: string; tone: BadgeTone; isRead: boolean; account: string; time: string;
-}) {
+function CalloutView({ title, body, tone, child }: { title: string; body: string; tone: CalloutTone; child: ReactNode }) {
+  const [expanded, setExpanded] = useState(false);
+  const long = isLongCalloutBody(body);
   return (
-    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-        <span className="truncate text-[13px] font-semibold text-ink">{sender}</span>
-        {badge && <Badge tone={tone}>{badge}</Badge>}
-        {isRead && <Badge tone="success">Read</Badge>}
-      </div>
-      {(time || account) && (
-        <div className="flex flex-none items-center gap-1.5">
-          {account && <span className="rounded-full bg-soft px-2 py-0.5 text-[11px] text-muted">{account}</span>}
-          {time && <span className="text-[11px] text-muted tabular-nums">{time}</span>}
+    <div className="flex flex-col gap-1.5 rounded-2xl border border-line bg-soft px-3.5 py-2.5">
+      <div className="flex items-start gap-2.5">
+        <span aria-hidden="true" className={`mt-1.5 h-2 w-2 flex-none rounded-full ${TONE_BG[tone]}`} />
+        <div className="flex min-w-0 flex-1 flex-col">
+          <p className="m-0 text-[13px] font-semibold text-ink">{title}</p>
+          {body && (
+            <div className={`mt-0.5 text-xs leading-snug text-ink-2 [&_p]:m-0 ${long && !expanded ? 'line-clamp-2' : ''}`}>
+              <Markdown text={body} />
+            </div>
+          )}
+          {long && (
+            <button
+              type="button"
+              aria-expanded={expanded}
+              onClick={() => setExpanded((v) => !v)}
+              className="focus-ring mt-1 cursor-pointer self-start border-0 bg-transparent p-0 text-xs font-semibold text-link hover:underline"
+            >
+              {expanded ? 'Less' : 'More'}
+            </button>
+          )}
         </div>
-      )}
+      </div>
+      {child && <div className="pl-4.5">{child}</div>}
     </div>
   );
 }
 
-function EmailRowActions({ allowed, busy, triage, confirmTrash, replyPrompt, replyLabel, sentReply, onReply, onArchive, onMarkRead, onTrash, setConfirmTrash }: {
-  allowed: EmailAction[]; busy: string | null; triage: TriageState; confirmTrash: boolean;
-  replyPrompt: string; replyLabel: string; sentReply: boolean;
-  onReply: () => void; onArchive: () => void; onMarkRead: () => void; onTrash: () => void; setConfirmTrash: (v: boolean) => void;
+function EmailTriageMenu({ label, allowed, triage, busy, onArchive, onMarkRead, onRequestTrash }: {
+  label: string; allowed: EmailAction[]; triage: TriageState; busy: string | null;
+  onArchive: () => void; onMarkRead: () => void; onRequestTrash: () => void;
+}) {
+  const canArchive = allowed.includes('archive');
+  const canMarkRead = allowed.includes('mark_read') && triage !== 'read';
+  const canTrash = allowed.includes('trash');
+  if (!canArchive && !canMarkRead && !canTrash) return null;
+  return (
+    <ActionMenu label={label}>
+      {canArchive && <MenuItem disabled={busy !== null} onSelect={onArchive}>{busy === 'archive' ? 'Archiving…' : 'Archive'}</MenuItem>}
+      {canMarkRead && <MenuItem disabled={busy !== null} onSelect={onMarkRead}>{busy === 'read' ? 'Marking…' : 'Mark read'}</MenuItem>}
+      {canTrash && (canArchive || canMarkRead) && <MenuDivider />}
+      {canTrash && <MenuItem tone="danger" disabled={busy !== null} onSelect={onRequestTrash}>Trash</MenuItem>}
+    </ActionMenu>
+  );
+}
+
+function EmailRowCollapsed({ sender, subject, triage }: { sender: string; subject: string; triage: 'archived' | 'trashed' }) {
+  const label = triage === 'archived' ? 'Archived' : 'Trashed';
+  return (
+    <div className="flex items-center justify-between gap-3 rounded-2xl border border-line bg-soft/70 px-3.5 py-2.5 text-xs text-ink-2">
+      <span className="min-w-0 truncate line-through"><strong className="font-medium text-ink">{sender}</strong> — {subject}</span>
+      <span className="flex flex-none items-center gap-1.5 text-muted">
+        <StatusMark mark="ok" label={label} />
+        <span>{label}</span>
+      </span>
+    </div>
+  );
+}
+
+function EmailRowMeta({ time, account }: { time: string; account: string }) {
+  if (time) return <span title={account || undefined} className="text-[11px] text-muted tabular-nums">{time}</span>;
+  if (account) return <span className="hidden max-w-36 truncate text-[11px] text-muted sm:inline" title={account}>{account}</span>;
+  return null;
+}
+
+function EmailTrashDialog({ sender, subject, busy, onCancel, onConfirm }: {
+  sender: string; subject: string; busy: boolean; onCancel: () => void; onConfirm: () => void;
 }) {
   return (
-    <div className="flex flex-wrap items-center gap-1 pl-11">
-      {replyPrompt && <Button size="sm" variant="secondary" disabled={busy !== null} onClick={onReply}>{busy === 'reply' ? 'Sending…' : sentReply ? 'Sent to Home' : replyLabel}</Button>}
-      {allowed.includes('archive') && <Button size="sm" variant="secondary" disabled={busy !== null} onClick={onArchive}>{busy === 'archive' ? 'Archiving…' : 'Archive'}</Button>}
-      {allowed.includes('mark_read') && triage !== 'read' && <Button size="sm" variant="ghost" disabled={busy !== null} onClick={onMarkRead}>{busy === 'read' ? 'Marking…' : 'Mark read'}</Button>}
-      {allowed.includes('trash') && (!confirmTrash ? (
-        <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => setConfirmTrash(true)} className="text-muted hover:text-ink">Trash</Button>
-      ) : (
-        <>
-          <Button size="sm" variant="danger" disabled={busy !== null} onClick={onTrash}>{busy === 'trash' ? 'Trashing…' : 'Confirm trash'}</Button>
-          <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => setConfirmTrash(false)}>Cancel</Button>
-        </>
-      ))}
-    </div>
+    <ConfirmDialog
+      title="Move email to Trash?"
+      message={subject ? `"${subject}" from ${sender} will be moved to Trash.` : `This message from ${sender} will be moved to Trash.`}
+      confirmLabel={busy ? 'Trashing…' : 'Confirm trash'}
+      danger
+      busy={busy}
+      onCancel={() => { if (!busy) onCancel(); }}
+      onConfirm={onConfirm}
+    />
   );
 }
 
@@ -99,7 +142,10 @@ function EmailRowView({ props }: { props: Record<string, unknown> }) {
   const summary = strProp(props.summary);
   const account = strProp(props.account);
   const threadId = strProp(props.threadId);
+  const badge = strProp(props.badge);
+  const tone = asTone(props.tone);
   const replyPrompt = strProp(props.replyPrompt);
+  const replyLabel = strProp(props.replyLabel) || 'Draft reply';
 
   const run = async (key: string, actionName: string, ctx: Record<string, unknown>, nextState?: TriageState) => {
     setErr('');
@@ -113,37 +159,53 @@ function EmailRowView({ props }: { props: Record<string, unknown> }) {
   };
 
   if (triage === 'archived' || triage === 'trashed') {
-    return (
-      <div className="flex items-center justify-between gap-3 rounded-xl border border-line bg-soft/70 px-3.5 py-2.5 text-xs text-ink-2">
-        <span className="min-w-0 truncate line-through"><strong className="font-medium text-ink">{sender}</strong> — {subject}</span>
-        <Badge tone={triage === 'archived' ? 'success' : 'neutral'}>{triage === 'archived' ? 'Archived' : 'Trashed'}</Badge>
-      </div>
-    );
+    return <EmailRowCollapsed sender={sender} subject={subject} triage={triage} />;
   }
 
   return (
-    <article className={`flex flex-col gap-2.5 rounded-[22px] border border-line bg-surface p-4 shadow-card transition ${triage === 'read' ? 'opacity-75' : ''}`}>
+    <Card as="article" className={`flex flex-col gap-2 transition ${triage === 'read' ? 'opacity-75' : ''}`}>
       <div className="flex items-start gap-3">
-        <span aria-hidden="true" className="mt-0.5 flex h-8 w-8 flex-none items-center justify-center rounded-full border border-line bg-soft text-[11px] font-semibold tracking-tight text-ink-2">
-          {initialsOf(sender)}
-        </span>
+        <IconTile tone={tone} className="text-[11px] font-semibold tracking-tight">{initialsOf(sender)}</IconTile>
         <div className="min-w-0 flex-1">
-          <EmailRowHeader sender={sender} badge={strProp(props.badge)} tone={asTone(props.tone)} isRead={triage === 'read'} account={account} time={strProp(props.time)} />
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="truncate text-[13px] font-semibold text-ink">{sender}</span>
+            {badge && <Badge tone={tone}>{badge}</Badge>}
+            {triage === 'read' && <StatusMark mark="ok" label="Read" />}
+          </div>
           <p className="m-0 mt-0.5 text-sm font-medium text-ink">{subject}</p>
           {summary && <p className="m-0 mt-1 text-[13px] leading-snug text-ink-2">{summary}</p>}
         </div>
+        <div className="flex flex-none items-center gap-1">
+          <EmailRowMeta time={strProp(props.time)} account={account} />
+          <EmailTriageMenu
+            label={`Actions for ${subject || sender}`}
+            allowed={allowedEmailActions(props.actions)}
+            triage={triage}
+            busy={busy}
+            onArchive={() => void run('archive', 'gmail_archive', { account, threadId }, 'archived')}
+            onMarkRead={() => void run('read', 'gmail_mark_read', { account, threadId }, 'read')}
+            onRequestTrash={() => setConfirmTrash(true)}
+          />
+        </div>
       </div>
-      <EmailRowActions
-        allowed={allowedEmailActions(props.actions)} busy={busy} triage={triage} confirmTrash={confirmTrash}
-        replyPrompt={replyPrompt} replyLabel={strProp(props.replyLabel) || 'Draft reply'} sentReply={sentReply}
-        onReply={() => void run('reply', 'ask_quack', { prompt: replyPrompt })}
-        onArchive={() => void run('archive', 'gmail_archive', { account, threadId }, 'archived')}
-        onMarkRead={() => void run('read', 'gmail_mark_read', { account, threadId }, 'read')}
-        onTrash={() => void run('trash', 'gmail_trash', { account, threadId }, 'trashed')}
-        setConfirmTrash={setConfirmTrash}
-      />
-      {err && <p role="alert" className="m-0 pl-11 text-xs text-danger">{err}</p>}
-    </article>
+      {replyPrompt && (
+        <div className="flex items-center">
+          <Button size="sm" variant="secondary" disabled={busy !== null} onClick={() => void run('reply', 'ask_quack', { prompt: replyPrompt })}>
+            {busy === 'reply' ? 'Sending…' : sentReply ? 'Sent to Home' : replyLabel}
+          </Button>
+        </div>
+      )}
+      {err && <Alert tone="danger" className="py-1.5 text-xs">{err}</Alert>}
+      {confirmTrash && (
+        <EmailTrashDialog
+          sender={sender}
+          subject={subject}
+          busy={busy === 'trash'}
+          onCancel={() => setConfirmTrash(false)}
+          onConfirm={() => void run('trash', 'gmail_trash', { account, threadId }, 'trashed')}
+        />
+      )}
+    </Card>
   );
 }
 
@@ -165,14 +227,14 @@ export function buildQuackDashboardComponents(schemaCatalog: CatalogApi, renderC
       const p = props as Record<string, unknown>;
       const detail = strProp(p.detail);
       return (
-        <div className="flex min-w-0 flex-col gap-0.5 rounded-[22px] border border-line bg-surface px-4 py-3 shadow-card">
+        <Card padding="none" className="flex min-w-0 flex-col gap-0.5 px-4 py-3">
           <div className="flex items-center gap-1.5">
             <span aria-hidden="true" className={`h-1.5 w-1.5 flex-none rounded-full ${TONE_BG[asTone(p.tone)]}`} />
             <span className="truncate text-[11px] font-semibold tracking-wider text-muted uppercase">{strProp(p.label)}</span>
           </div>
           <div className="truncate text-[20px] leading-tight font-bold tracking-[-0.02em] text-ink tabular-nums">{strProp(p.value)}</div>
           {detail && <div className="truncate text-xs text-ink-2" title={detail}>{detail}</div>}
-        </div>
+        </Card>
       );
     }),
     createComponentImplementation(apiOf('Badge'), ({ props }) => {
@@ -181,20 +243,14 @@ export function buildQuackDashboardComponents(schemaCatalog: CatalogApi, renderC
     }),
     createComponentImplementation(apiOf('Callout'), ({ props, buildChild }) => {
       const p = props as Record<string, unknown>;
-      const style = CALLOUT_STYLES[asCalloutTone(p.tone)];
-      const body = strProp(p.body);
       const childId = strProp(p.child);
       return (
-        <div className={`flex flex-col gap-2 rounded-2xl border px-3.5 py-3 ${style.wrap}`}>
-          <div className="flex items-start gap-2.5">
-            <span className="mt-0.5"><SvgIcon path={style.path} className={style.icon} /></span>
-            <div className="min-w-0 flex-1">
-              <p className="m-0 text-[13px] font-semibold text-ink">{strProp(p.title)}</p>
-              {body && <div className="mt-0.5 text-[13px] text-ink-2 [&_p]:m-0"><Markdown text={body} /></div>}
-            </div>
-          </div>
-          {childId && <div className="pl-6">{buildChild(childId)}</div>}
-        </div>
+        <CalloutView
+          title={strProp(p.title)}
+          body={strProp(p.body)}
+          tone={asCalloutTone(p.tone)}
+          child={childId ? buildChild(childId) : null}
+        />
       );
     }),
     createComponentImplementation(apiOf('EventRow'), ({ props, buildChild }) => {
@@ -206,7 +262,7 @@ export function buildQuackDashboardComponents(schemaCatalog: CatalogApi, renderC
       const badge = strProp(p.badge);
       const childId = strProp(p.child);
       return (
-        <article className="flex flex-col gap-2 rounded-[22px] border border-line bg-surface p-4 shadow-card sm:flex-row sm:items-start sm:gap-3.5">
+        <Card as="article" className="flex flex-col gap-2 sm:flex-row sm:items-start sm:gap-3.5">
           <div className="flex items-baseline justify-between gap-2 sm:w-28 sm:flex-none sm:flex-col sm:gap-0.5">
             <span className={`text-xs font-semibold tracking-tight ${EVENT_DAY_CLS[tone] ?? 'text-ink'}`}>{strProp(p.day)}</span>
             <span className="text-xs text-muted tabular-nums">{strProp(p.time)}</span>
@@ -224,10 +280,10 @@ export function buildQuackDashboardComponents(schemaCatalog: CatalogApi, renderC
               </p>
             )}
             {meta && <p className="m-0 text-xs text-muted">{meta}</p>}
-            {note && <p className="m-0 mt-0.5 rounded-lg bg-soft px-2.5 py-1.5 text-xs text-ink-2">{note}</p>}
+            {note && <p className="m-0 text-xs text-ink-2">{note}</p>}
             {childId && <div className="mt-1">{buildChild(childId)}</div>}
           </div>
-        </article>
+        </Card>
       );
     }),
     createComponentImplementation(apiOf('EmailRow'), ({ props }) => <EmailRowView props={props as Record<string, unknown>} />),
@@ -235,15 +291,9 @@ export function buildQuackDashboardComponents(schemaCatalog: CatalogApi, renderC
       const p = props as Record<string, unknown>;
       const childId = strProp(p.child);
       return (
-        <details open={Boolean(p.open)} className="group rounded-xl border border-line bg-soft/60 px-3.5 py-2.5">
-          <summary className="focus-ring flex cursor-pointer list-none items-center justify-between gap-2 text-xs font-medium text-ink-2 [&::-webkit-details-marker]:hidden">
-            <span>{strProp(p.summary)}</span>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="flex-none text-muted transition group-open:rotate-180">
-              <path d="m6 9 6 6 6-6" />
-            </svg>
-          </summary>
-          <div className="mt-2.5 border-t border-line pt-2.5">{childId ? buildChild(childId) : null}</div>
-        </details>
+        <DisclosureCard title={strProp(p.summary)} defaultOpen={Boolean(p.open)}>
+          {childId ? buildChild(childId) : null}
+        </DisclosureCard>
       );
     }),
   ];

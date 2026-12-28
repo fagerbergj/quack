@@ -2,7 +2,7 @@ import { A2uiSurface, type ReactCatalogComponent } from '@a2ui/react';
 import { MessageProcessor, type ActionListener, type SurfaceModel } from '@a2ui/web_core';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { SealedArtifact } from '../../api.ts';
-import { Card } from '../../ui/index.ts';
+import { Alert, Card, StatusStrip } from '../../ui/index.ts';
 import { A2uiActionContext, dispatchA2uiAction } from './a2uiActions.ts';
 import { parseA2uiArtifact } from './a2ui.ts';
 import { quackA2uiCatalog, quackDashboardCatalog } from './a2uiCatalog.tsx';
@@ -68,11 +68,7 @@ export function A2uiSurfaceCard({
   useEffect(() => () => built.processor?.dispose(), [built.processor]);
 
   if (built.error || !built.surface || !parsed) {
-    return (
-      <Card>
-        <p role="alert" className="m-0 text-sm text-danger">{built.error ?? 'Could not render A2UI surface.'}</p>
-      </Card>
-    );
+    return <Alert tone="danger">{built.error ?? 'Could not render A2UI surface.'}</Alert>;
   }
 
   const header = (
@@ -90,8 +86,8 @@ export function A2uiSurfaceCard({
   const body = (
     <A2uiActionContext value={runAction}>
       {header}
-      {statusMsg && <p role="status" className="m-0 rounded-lg bg-success-bg/60 px-3 py-1.5 text-xs text-success">{statusMsg}</p>}
-      {actionError && <p role="alert" className="m-0 text-xs text-danger">{actionError}</p>}
+      {statusMsg && <StatusStrip tone="success" message={statusMsg} />}
+      {actionError && <Alert tone="danger">{actionError}</Alert>}
       <div className="min-w-0">
         <A2uiSurface surface={built.surface} />
       </div>

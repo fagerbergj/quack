@@ -1,12 +1,12 @@
 import { useState } from 'react';
 import { errMsg } from '../format.ts';
-import { Alert, Badge, Button, Card, Field, ListCard } from '../ui/index.ts';
+import { Alert, BackLink, Button, Card, Field, ListCard, StatusMark } from '../ui/index.ts';
 import {
   completeOnboarding, patchGeneral, testProvider, upsertProvider,
   type ConfigSnapshot, type ExtensionConfigView, type ProviderApi, type ProviderTestResult, type SecretWrite,
 } from './api.ts';
 import { ExtensionConfigForm } from './ExtensionsSection.tsx';
-import { PermissionsRadioGroup } from './PermissionsSection.tsx';
+import { PermissionsModePicker } from './PermissionsSection.tsx';
 import {
   buildProviderTestPayload, mergeDiscoveredModels, ProtocolChips, ProviderIdentityFields,
   ProviderPresetChips, ProviderTestBanner, resolvedApis, toggleProtocolList, type ProviderPreset,
@@ -40,28 +40,39 @@ function Step2Model({ models, selectedModel, busy, onSelect, onBack, onNext }: {
   selectedModel: string; busy: boolean; onSelect: (m: string) => void; onBack: () => void; onNext: () => void;
 }) {
   return (
-    <Card className="flex flex-col gap-3.5">
-      <p className="m-0 text-[13.5px] text-ink-2">Choose the default model for new sessions. You can change this anytime.</p>
+    <div className="flex flex-col gap-3.5">
       {models.length > 0 ? (
-        <div role="radiogroup" aria-label="Default model" className="flex flex-col gap-1.5">
-          {models.map((m) => (
-            <label key={m.fullId} className={`flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-xl border px-3 py-2 transition ${selectedModel === m.fullId ? 'border-accent bg-soft/75' : 'border-line bg-surface hover:bg-soft/50'}`}>
-              <span className="flex min-w-0 items-center gap-2.5">
-                <input type="radio" name="onboarding-model" value={m.fullId} checked={selectedModel === m.fullId} onChange={() => onSelect(m.fullId)} className="size-4 flex-none accent-accent" />
-                <span className="truncate font-mono text-[13px] text-ink">{m.fullId}</span>
-              </span>
-              <span className="flex flex-none items-center gap-1.5">
-                {m.contextWindow && <Badge tone="neutral">{Math.round(m.contextWindow / 1000)}k ctx</Badge>}
-                {m.toolsSupported === false && <Badge tone="warning">No tools</Badge>}
-              </span>
-            </label>
-          ))}
-        </div>
+        <ListCard aria-label="Default model">
+          {models.map((m) => {
+            const selected = selectedModel === m.fullId;
+            const meta = m.toolsSupported === false
+              ? 'No tool support'
+              : m.contextWindow ? `${Math.round(m.contextWindow / 1000)}k context` : '';
+            return (
+              <li key={m.fullId}>
+                <button
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => onSelect(m.fullId)}
+                  className={`focus-ring flex min-h-11 w-full cursor-pointer items-center justify-between gap-3 border-0 px-4 py-3 text-left transition ${selected ? 'bg-soft' : 'bg-transparent hover:bg-soft/60'}`}
+                >
+                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span className="truncate font-mono text-[13.5px] font-semibold text-ink">{m.fullId}</span>
+                    {meta && <span className={`truncate text-xs ${m.toolsSupported === false ? 'text-warning' : 'text-muted'}`}>{meta}</span>}
+                  </span>
+                  {selected && <StatusMark mark="ok" label="Selected" />}
+                </button>
+              </li>
+            );
+          })}
+        </ListCard>
       ) : (
-        <Field label="Default model" value={selectedModel} placeholder="provider/model" onChange={(e) => onSelect(e.target.value)} className="w-full font-mono" />
+        <Card>
+          <Field label="Default model" value={selectedModel} placeholder="provider/model" onChange={(e) => onSelect(e.target.value)} className="w-full font-mono" />
+        </Card>
       )}
       <StepFooter busy={busy} nextDisabled={!selectedModel.trim()} nextLabel={busy ? 'Saving…' : 'Next'} onBack={onBack} onNext={onNext} />
-    </Card>
+    </div>
   );
 }
 
@@ -73,7 +84,6 @@ function Step4Extensions({ extensions, skippedExts, onSkip, onUnskip, onSnapshot
   const [openExt, setOpenExt] = useState<string | null>(null);
   return (
     <div className="flex flex-col gap-3.5">
-      <p className="m-0 text-[13.5px] text-ink-2">Optional: configure extensions now, or skip any and set them up later in Settings.</p>
       {extensions.length === 0 ? (
         <Card><p className="m-0 text-sm text-muted">No extensions require additional configuration.</p></Card>
       ) : (
@@ -85,12 +95,17 @@ function Step4Extensions({ extensions, skippedExts, onSkip, onUnskip, onSnapshot
               <li key={ext.name} className="flex flex-col gap-3 px-4 py-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-[13.5px] font-semibold text-ink">{ext.name}</span>
-                      {isSkipped && <Badge tone="neutral">Skipped</Badge>}
-                      {!isSkipped && ext.missingRequired.length === 0 && <Badge tone="success">Configured</Badge>}
+                    <div className="flex items-center gap-2">
+                      <span className="truncate font-mono text-[13.5px] font-semibold text-ink">{ext.name}</span>
+                      {isSkipped ? (
+                        <span className="text-xs text-muted">Skipped</span>
+                      ) : ext.missingRequired.length === 0 ? (
+                        <StatusMark mark="ok" label="Configured" />
+                      ) : (
+                        <StatusMark mark="need" label="Needs setup" />
+                      )}
                     </div>
-                    {ext.description && <p className="m-0 mt-0.5 text-xs text-ink-2">{ext.description}</p>}
+                    {ext.description && <p className="m-0 mt-0.5 truncate text-xs text-muted">{ext.description}</p>}
                   </div>
                   <div className="flex items-center gap-1.5">
                     <Button size="sm" variant="secondary" onClick={() => { onUnskip(ext.name); setOpenExt(isOpen ? null : ext.name); }}>{isOpen ? 'Close' : 'Configure'}</Button>
@@ -112,18 +127,27 @@ function Step5Ready({ providerLabel, baseUrl, defaultModel, permissions, skipped
   providerLabel: string; baseUrl: string; defaultModel: string; permissions: 'auto' | 'ask';
   skippedExts: readonly string[]; busy: boolean; onBack: () => void; onFinish: () => void;
 }) {
+  const rows: ReadonlyArray<{ label: string; value: string; mono?: boolean }> = [
+    { label: 'Model provider', value: providerLabel },
+    { label: 'Endpoint', value: baseUrl, mono: true },
+    { label: 'Default model', value: defaultModel || 'Not set', mono: Boolean(defaultModel) },
+    { label: 'Permissions', value: permissions === 'auto' ? 'Auto' : 'Ask' },
+    { label: 'Skipped extensions', value: skippedExts.length > 0 ? skippedExts.join(', ') : 'None' },
+  ];
   return (
-    <Card className="flex flex-col gap-4">
-      <p className="m-0 text-[13.5px] text-ink-2">Everything is set. Review your configuration below and open Quack.</p>
-      <dl className="m-0 grid grid-cols-1 gap-2.5 rounded-xl border border-line bg-soft/40 p-3.5 text-xs sm:grid-cols-2">
-        <div><dt className="font-semibold text-muted uppercase">Model provider</dt><dd className="m-0 mt-0.5 text-ink">{providerLabel} <span className="font-mono text-muted">({baseUrl})</span></dd></div>
-        <div><dt className="font-semibold text-muted uppercase">Default model</dt><dd className="m-0 mt-0.5 font-mono text-ink">{defaultModel || 'Not set'}</dd></div>
-        <div><dt className="font-semibold text-muted uppercase">Permissions</dt><dd className="m-0 mt-0.5 text-ink">{permissions === 'auto' ? 'Auto (Default)' : 'Ask'}</dd></div>
-        <div><dt className="font-semibold text-muted uppercase">Skipped extensions</dt><dd className="m-0 mt-0.5 text-ink">{skippedExts.length > 0 ? skippedExts.join(', ') : 'None'}</dd></div>
-      </dl>
-      <p className="m-0 text-xs text-muted">Doctor tracks any skipped or unconfigured extensions so you can enable them whenever you are ready.</p>
+    <div className="flex flex-col gap-4">
+      <Card padding="none">
+        <dl className="m-0 divide-y divide-line">
+          {rows.map((r) => (
+            <div key={r.label} className="flex flex-wrap items-baseline justify-between gap-2 px-4 py-3">
+              <dt className="text-xs font-medium text-muted">{r.label}</dt>
+              <dd className={`m-0 min-w-0 text-right text-ink [overflow-wrap:anywhere] ${r.mono ? 'font-mono text-xs' : 'text-[13.5px] font-medium'}`}>{r.value}</dd>
+            </div>
+          ))}
+        </dl>
+      </Card>
       <StepFooter busy={busy} nextLabel={busy ? 'Opening…' : 'Open Quack'} onBack={onBack} onNext={onFinish} />
-    </Card>
+    </div>
   );
 }
 
@@ -134,18 +158,16 @@ const initialProviderDraft = (snapshot: ConfigSnapshot): ProviderDraft => {
 
 function WizardHeader({ step, onCancel }: { step: Step; onCancel?: () => void }) {
   return (
-    <>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <p className="m-0 text-xs font-semibold tracking-wider text-muted uppercase">Step {step} of {STEPS.length}</p>
-          <h1 className="m-0 mt-0.5 text-[22px] font-bold tracking-[-0.02em] text-ink">{STEPS[step - 1]!.title}</h1>
-        </div>
-        {onCancel && <Button size="sm" variant="ghost" onClick={onCancel}>Back to settings</Button>}
+    <div className="flex flex-col gap-2">
+      {onCancel && <BackLink label="Settings" onClick={onCancel} />}
+      <div>
+        <p className="m-0 text-xs font-semibold tracking-wider text-muted uppercase">Step {step} of {STEPS.length}</p>
+        <h1 className="m-0 mt-0.5 text-[22px] font-bold tracking-[-0.02em] text-ink">{STEPS[step - 1]!.title}</h1>
       </div>
-      <ol className="m-0 flex list-none items-center gap-1.5 p-0" aria-label="Setup progress">
+      <ol className="m-0 mt-1 flex list-none items-center gap-1.5 p-0" aria-label="Setup progress">
         {STEPS.map((s) => <li key={s.step} className={`h-1.5 flex-1 rounded-full transition-colors ${s.step <= step ? 'bg-accent' : 'bg-line'}`} aria-current={s.step === step ? 'step' : undefined} />)}
       </ol>
-    </>
+    </div>
   );
 }
 
@@ -156,16 +178,15 @@ function Step1Provider({ draft, savedApiKey, testResult, testing, busy, onDraft,
 }) {
   return (
     <Card className="flex flex-col gap-3.5">
-      <p className="m-0 text-[13.5px] text-ink-2">Connect at least one model provider and test the connection before continuing.</p>
       <ProviderPresetChips baseUrl={draft.baseUrl} api={draft.apis[0] ?? 'openai-completions'} onSelect={onPreset} />
       <ProviderIdentityFields id={draft.id} name={draft.name} baseUrl={draft.baseUrl} idPlaceholder="local" onChange={(patch) => onDraft(patch, patch.id !== undefined || patch.baseUrl !== undefined)} />
       <ProtocolChips apis={draft.apis} onToggle={(proto) => onDraft({ apis: toggleProtocolList(draft.apis, proto) }, true)} />
       <SecretInput label="API key" current={savedApiKey} description="Optional for local endpoints." onChange={(write) => onDraft({ apiKeyDraft: write }, true)} />
+      {testResult && <ProviderTestBanner result={testResult} />}
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
         <Button size="md" variant="secondary" disabled={testing || !draft.baseUrl.trim()} onClick={onTest}>{testing ? 'Testing…' : 'Test connection'}</Button>
         <Button size="md" variant="primary" disabled={busy || !testResult?.ok} onClick={onNext}>{busy ? 'Saving…' : 'Next'}</Button>
       </div>
-      {testResult && <ProviderTestBanner result={testResult} />}
     </Card>
   );
 }
@@ -253,8 +274,7 @@ export function OnboardingWizard({ snapshot, onSnapshot, onComplete, onCancel }:
       )}
       {step === 3 && (
         <Card className="flex flex-col gap-3.5">
-          <p className="m-0 text-[13.5px] text-ink-2">Decide how Quack handles approvals when an agent runs tools on your behalf.</p>
-          <PermissionsRadioGroup value={permissions} name="onboarding-permissions" label="Permissions mode" onChange={setPermissions} />
+          <PermissionsModePicker value={permissions} label="Permissions mode" onChange={setPermissions} />
           <StepFooter busy={busy} nextLabel={busy ? 'Saving…' : 'Next'} onBack={() => setStep(2)} onNext={() => void runStepSave(() => patchGeneral({ defaultPermissions: permissions }), 4)} />
         </Card>
       )}

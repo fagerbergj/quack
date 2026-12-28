@@ -7,9 +7,10 @@ import { PermissionsPicker } from './PermissionsPicker.tsx';
 import { composeDraft, usePaste } from './paste.ts';
 import { PasteTray } from './PasteTray.tsx';
 import { pendingInput } from './sessions.ts';
+import { Alert } from './ui/index.ts';
 import type { Queued, Send, SocketState, Unqueue } from './useSessionSocket.ts';
 
-const chipBtn = 'h-11 flex-none cursor-pointer rounded-[10px] border-0 bg-transparent text-[13px] lg:h-8';
+const chipBtn = 'focus-ring h-11 flex-none cursor-pointer rounded-[10px] border-0 bg-transparent text-[13px] lg:h-8';
 
 // A message sent while a run works is a follow-up queued in the session, so a reload or a closed tab keeps it.
 function QueuedChip({ text, failed, onNow, onRemove }: { text: string; failed?: string; onNow: () => void; onRemove: () => void }) {
@@ -74,13 +75,13 @@ export const Composer = memo(function Composer({ sessionKey, state, busy, send, 
     setStopError('');
     try { await onStop(); } catch (e) { setStopError(errMsg(e)); } finally { setStopping(false); }
   };
-  const btn = 'grid h-11 w-11 flex-none cursor-pointer place-items-center rounded-full border-0 bg-ink text-on-ink hover:bg-ink-2 disabled:cursor-not-allowed disabled:opacity-50';
+  const btn = 'focus-ring grid h-11 w-11 flex-none cursor-pointer place-items-center rounded-full border-0 bg-ink text-on-ink hover:bg-ink-2 disabled:cursor-not-allowed disabled:opacity-50';
   return (
     <>
       {queued.map((q) => <QueuedChip key={q.id} text={q.text} failed={q.failed} onNow={() => unqueue('steer', q.id)} onRemove={() => unqueue('withdraw', q.id)} />)}
       <PasteTray paste={paste} />
       <Pending attach={attach} />
-      {stopError && <p role="alert" className="pointer-events-auto m-0 rounded-xl border border-danger-line bg-danger-bg/60 px-3.5 py-2 text-[13px] text-danger">{stopError}</p>}
+      {stopError && <Alert className="pointer-events-auto">{stopError}</Alert>}
       <form onSubmit={submit} {...attach.handlers} className="focus-ring pointer-events-auto flex flex-col rounded-[26px] bg-soft py-1.5 shadow-lift ring-1 ring-line-strong transition">
         <div className="flex items-center gap-1 pr-1.5 pl-1">
           <AttachButton attach={attach} />

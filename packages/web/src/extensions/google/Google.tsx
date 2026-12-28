@@ -3,7 +3,9 @@ import { ConfirmDialog } from '../../Dialog.tsx';
 import { lazyPick } from '../../extension.ts';
 import { errMsg, plural, usePoll } from '../../format.ts';
 import { installed } from '../../push.ts';
-import { ActionMenu, Badge, Button, Card, EmptyState, Field, ListCard, MenuItem, PageHeader, Section } from '../../ui/index.ts';
+import {
+  ActionMenu, Alert, Badge, Button, Card, EmptyState, Field, ListCard, MenuItem, PageHeader, Section, StatusMark, StatusStrip,
+} from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
 import {
   BRIEFING_SESSION_KEY, connectGoogleUrl, disconnectGoogleAccount, getGoogleStatus,
@@ -75,49 +77,25 @@ function formatConnectedAt(value: number | string | undefined): string {
 
 const accountDisplayName = (a: GoogleAccount) => ((a.label ?? '').trim() ? `${(a.label ?? '').trim()} (${a.email})` : a.email);
 
-function pageLead(accounts: GoogleAccount[]) {
-  const base = plural(accounts.length, 'connected account');
-  const errored = accounts.filter((a) => a.lastError).length;
-  if (!errored) return base;
-  return (
-    <span className="inline-flex flex-wrap items-center gap-2 tabular-nums">
-      <span>{base}</span>
-      <Badge tone="danger">{`${errored} ${errored === 1 ? 'needs' : 'need'} reconnect`}</Badge>
-    </span>
-  );
-}
-
-function AccountErrorBanner({ accounts, onReconnect }: { accounts: GoogleAccount[]; onReconnect: (email: string) => void }) {
-  const single = accounts.length === 1 ? accounts[0] : undefined;
-  return (
-    <section aria-label="Account connection issues" className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-danger-line bg-danger-bg px-3.5 py-2.5 text-danger">
-      <p className="m-0 min-w-0 flex-1 text-sm">
-        {single
-          ? `${accountDisplayName(single)} needs reconnection — daily briefings may be incomplete or stale.`
-          : `${accounts.length} accounts need reconnection (${accounts.map(accountDisplayName).join(', ')}) — daily briefings may be incomplete or stale.`}
-      </p>
-      <div className="flex flex-wrap items-center gap-1.5">
-        {accounts.map((a) => (
-          <Button key={a.email} size="sm" variant="danger" onClick={() => onReconnect(a.email)}>
-            {single ? 'Reconnect' : `Reconnect ${(a.label ?? '').trim() || a.email}`}
-          </Button>
-        ))}
-      </div>
-    </section>
-  );
+function AccountErrorStrip({ accounts, onReconnect }: { accounts: GoogleAccount[]; onReconnect: (email: string) => void }) {
+  const first = accounts[0]!;
+  const message = accounts.length === 1
+    ? `${accountDisplayName(first)} needs reconnection — daily briefings may be incomplete or stale.`
+    : `${accounts.length} accounts need reconnection (${accounts.map(accountDisplayName).join(', ')}) — daily briefings may be incomplete or stale.`;
+  return <StatusStrip tone="danger" message={message} actionLabel="Reconnect" onAction={() => onReconnect(first.email)} />;
 }
 
 function AccountSummary({ account, nickname, detailText, detailTitle }: { account: GoogleAccount; nickname: string; detailText: string; detailTitle: string }) {
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-      <div className="flex flex-wrap items-center gap-1.5">
+      <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
         <span className="truncate text-[14.5px] font-semibold text-ink">{nickname || account.email}</span>
-        {account.isDefault && <Badge tone="success">Default</Badge>}
-        {account.lastError && <Badge tone="danger">Reconnect needed</Badge>}
+        {nickname && <span className="truncate text-xs text-muted">{account.email}</span>}
+        {account.isDefault && <Badge tone="neutral">Default</Badge>}
       </div>
-      {nickname && <span className="truncate text-xs text-ink-2">{account.email}</span>}
-      {account.lastError && <p className="m-0 mt-0.5 text-xs text-danger">{account.lastError}</p>}
-      <p title={detailTitle} className="m-0 mt-0.5 truncate text-xs text-muted">{detailText}</p>
+      <p title={detailTitle} className={`m-0 truncate text-xs ${account.lastError ? 'text-danger' : 'text-muted'}`}>
+        {account.lastError || detailText}
+      </p>
     </div>
   );
 }
@@ -149,9 +127,12 @@ function AccountRow({ account, onUpdated, onReconnect, onError }: {
       <div className="flex items-start gap-3">
         <AccountSummary account={account} nickname={nickname} detailText={detailText} detailTitle={detailTitle} />
         <div className="flex flex-none items-center gap-2">
-          {connected && <span className="hidden text-xs tabular-nums text-muted sm:inline">{`Connected ${connected}`}</span>}
-          {account.lastError && (
-            <Button size="sm" variant="danger" aria-label={`Reconnect ${account.email}`} onClick={onReconnect}>Reconnect</Button>
+          {account.lastError ? (
+            <StatusMark mark="bad" label={account.lastError} />
+          ) : connected ? (
+            <span className="hidden text-xs tabular-nums text-muted sm:inline">{`Connected ${connected}`}</span>
+          ) : (
+            <StatusMark mark="ok" label="Connected" />
           )}
           <ActionMenu label={`Actions for ${account.email}`}>
             <MenuItem onSelect={() => { setLabel(account.label); setEditing((v) => !v); }}>Edit label</MenuItem>
@@ -226,21 +207,24 @@ function BriefingDashboardSection({ onError }: { onError: (m: string) => void })
       title="Daily dashboard"
       action={
         <div className="flex items-center gap-2">
-          <a href={`#/s/${encodeURIComponent(BRIEFING_SESSION_KEY)}`} className="text-xs font-medium text-link no-underline hover:underline">Briefing session</a>
+          <a href={`#/s/${encodeURIComponent(BRIEFING_SESSION_KEY)}`} className="focus-ring rounded-md text-xs font-medium text-link no-underline hover:underline">Briefing session</a>
           {artifact && <Button size="sm" disabled={refreshing} onClick={() => void triggerRefresh()}>{refreshing ? 'Refreshing…' : 'Refresh'}</Button>}
         </div>
       }
     >
-      {loadError && <p role="alert" className="m-0 text-xs text-danger">{loadError}</p>}
+      {loadError && <Alert tone="danger">{loadError}</Alert>}
       {artifact ? (
         <Suspense fallback={null}><A2uiSurfaceCard artifact={artifact} bare /></Suspense>
       ) : (
-        <Card className="flex flex-col items-start gap-2.5">
-          <p className="m-0 text-sm text-ink-2">No email &amp; calendar dashboard yet. Generate one now or wait for the 7:00 AM daily briefing.</p>
-          <Button size="sm" variant="primary" disabled={refreshing} onClick={() => void triggerRefresh()}>
-            {refreshing ? 'Generating…' : 'Generate dashboard'}
-          </Button>
-        </Card>
+        <EmptyState
+          title="No daily dashboard yet"
+          detail="Generate one now or wait for the 7:00 AM daily briefing."
+          action={
+            <Button size="sm" variant="primary" disabled={refreshing} onClick={() => void triggerRefresh()}>
+              {refreshing ? 'Generating…' : 'Generate dashboard'}
+            </Button>
+          }
+        />
       )}
     </Section>
   );
@@ -299,13 +283,12 @@ export function Google() {
     <div className="mx-auto flex max-w-3xl flex-col gap-5 px-4 pt-3 pb-16 lg:pt-8">
       <PageHeader
         title="Google"
-        lead={status ? pageLead(status.accounts) : 'Gmail & Calendar'}
+        desktopOnlyTitle
+        lead={status ? plural(status.accounts.length, 'connected account') : 'Gmail & Calendar'}
         actions={status?.configured ? <Button variant="primary" onClick={() => startConnect()}>Connect account</Button> : undefined}
       />
-      {notice.connected && (
-        <p role="status" className="m-0 rounded-xl border border-line bg-success-bg/50 px-3.5 py-2.5 text-sm text-success">Connected {notice.connected}.</p>
-      )}
-      {displayError && <p role="alert" className="m-0 text-sm text-danger">{displayError}</p>}
+      {notice.connected && <StatusStrip tone="success" message={`Connected ${notice.connected}.`} />}
+      {displayError && <Alert tone="danger">{displayError}</Alert>}
       {status && !status.configured && (
         <Card className="flex flex-col gap-2.5">
           <h2 className="m-0 text-[15px] font-semibold text-ink">Google OAuth setup required</h2>
@@ -318,7 +301,7 @@ export function Google() {
           </p>
         </Card>
       )}
-      {erroredAccounts.length > 0 && <AccountErrorBanner accounts={erroredAccounts} onReconnect={startConnect} />}
+      {erroredAccounts.length > 0 && <AccountErrorStrip accounts={erroredAccounts} onReconnect={startConnect} />}
       {status?.configured && status.accounts.length > 0 && <BriefingDashboardSection onError={setActionError} />}
       {status?.configured && <ConnectedAccountsSection accounts={status.accounts} onUpdated={handleUpdated} onReconnect={startConnect} onError={setActionError} />}
     </div>

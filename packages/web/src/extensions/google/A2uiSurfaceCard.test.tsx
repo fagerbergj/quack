@@ -1,6 +1,6 @@
 import { basicCatalog } from '@a2ui/web_core/catalogs/basic/v1';
 import { QUACK_A2UI_CATALOG_ID } from '@quack/sdk/a2ui';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, test } from 'vitest';
 import type { SealedArtifact } from '../../api.ts';
 import { Fail, fetchMock, routes, useHarness } from '../../test-harness.ts';
@@ -81,7 +81,7 @@ describe('A2uiSurfaceCard', () => {
     });
   });
 
-  test('renders rich Quack dashboard components (StatTile, Callout, EventRow, EmailRow, Details) with optimistic triage and 2-tap Trash confirm', async () => {
+  test('renders rich Quack dashboard components (StatTile, Callout, EventRow, EmailRow ActionMenu, DisclosureCard) with 2-step Trash confirm', async () => {
     render(<A2uiSurfaceCard bare artifact={surfaceArtifact('Daily Briefing', QUACK_A2UI_CATALOG_ID, [
       { id: 'root', component: 'Column', children: ['stats', 'callout', 'tabs'] },
       { id: 'stats', component: 'Grid', columns: 4, children: ['s1', 's2'] },
@@ -98,21 +98,48 @@ describe('A2uiSurfaceCard', () => {
     ])} />);
 
     expect(await screen.findByText('Schedule mismatch')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'More' })).toBeNull();
     expect(screen.getByText('6:00 PM Birth class')).toBeInTheDocument();
     expect(screen.getByText('South Shore Health')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('tab', { name: 'Inbox (2)' }));
     expect(screen.getByText('Mara Callahan')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Draft reply' })).toBeInTheDocument();
     expect(screen.getByText('Skipped 5 newsletters')).toBeInTheDocument();
 
-    fireEvent.click(screen.getAllByRole('button', { name: 'Archive' })[0]!);
+    fireEvent.click(screen.getByRole('button', { name: 'Actions for Childbirth Preparation Class Link' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Archive' }));
     expect(await screen.findByText('Archived')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Trash' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Actions for CI failed on quack' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Trash' }));
     expect(fetchMock.mock.calls.some(([u]) => String(u) === 'apps/google/gmail/trash')).toBe(false);
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm trash' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm trash' }));
     await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u) === 'apps/google/gmail/trash')).toBe(true));
     expect(await screen.findByText('Trashed')).toBeInTheDocument();
+  });
+
+  test('clamps verbose Callout prose behind a More/Less toggle and maps CheckBox/TextField to Mallard primitives', async () => {
+    render(<A2uiSurfaceCard bare artifact={surfaceArtifact('Clamped Callout', QUACK_A2UI_CATALOG_ID, [
+      { id: 'root', component: 'Column', children: ['c1', 'chk', 'txt'] },
+      {
+        id: 'c1',
+        component: 'Callout',
+        title: 'Multiple urgent updates',
+        body: 'Insurance claim expires Friday. Crib delivery arrives tomorrow morning between 8 and 10 AM.',
+        tone: 'danger',
+      },
+      { id: 'chk', component: 'CheckBox', label: 'Include snoozed', value: true },
+      { id: 'txt', component: 'TextField', label: 'Quick note', value: 'Call back' },
+    ])} />);
+
+    const more = await screen.findByRole('button', { name: 'More' });
+    expect(more).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(more);
+    expect(screen.getByRole('button', { name: 'Less' })).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('switch', { name: 'Include snoozed' })).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByLabelText('Quick note')).toHaveValue('Call back');
   });
 
   test('honours EmailRow actions allowlist, renders standalone Badge and open Details, and shows a single inline error on failure', async () => {
@@ -127,11 +154,12 @@ describe('A2uiSurfaceCard', () => {
 
     expect(await screen.findByText('Priority')).toBeInTheDocument();
     expect(screen.getByText('Already expanded details')).toBeVisible();
-    expect(screen.getByRole('button', { name: 'Archive' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Mark read' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Trash' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Actions for Invoice ready' }));
+    expect(screen.getByRole('menuitem', { name: 'Archive' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Mark read' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Trash' })).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Archive' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Archive' }));
     const alerts = await screen.findAllByRole('alert');
     expect(alerts).toHaveLength(1);
     expect(alerts[0]).toHaveTextContent('Gmail temporarily unavailable');

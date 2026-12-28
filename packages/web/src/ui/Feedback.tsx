@@ -18,7 +18,7 @@ export function Alert({ tone = 'danger', action, onDismiss, className = '', chil
         <div className="flex flex-none items-center gap-1.5">
           {action}
           {onDismiss && (
-            <button type="button" aria-label="Dismiss" onClick={onDismiss} className="focus-ring grid size-7 cursor-pointer place-items-center rounded-lg border-0 bg-transparent text-current opacity-80 hover:opacity-100">
+            <button type="button" aria-label="Dismiss" onClick={onDismiss} className="focus-ring grid h-11 w-11 cursor-pointer place-items-center rounded-lg border-0 bg-transparent text-current opacity-80 hover:opacity-100 sm:h-7 sm:w-7">
               ×
             </button>
           )}
@@ -79,7 +79,7 @@ export function UndoBanner({ message, actionLabel = 'Undo', onUndo, onDismiss, a
           type="button"
           aria-label="Dismiss"
           onClick={onDismiss}
-          className="focus-ring grid h-9 w-9 flex-none cursor-pointer place-items-center rounded-lg border-0 bg-transparent text-muted hover:bg-soft hover:text-ink"
+          className="focus-ring grid h-11 w-11 flex-none cursor-pointer place-items-center rounded-lg border-0 bg-transparent text-muted hover:bg-soft hover:text-ink sm:h-9 sm:w-9"
         >
           ×
         </button>

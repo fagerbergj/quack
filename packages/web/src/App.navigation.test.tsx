@@ -151,7 +151,7 @@ describe('bottom bar', () => {
     mountAt('#/settings', false);
     fireEvent.click(await screen.findByRole('button', { name: 'Move Sleeper up' }));
     expect(tabs()).toEqual(['Home', 'Sessions', 'Sleeper', 'Artifacts', 'More']);
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Sessions' }));
+    fireEvent.click(screen.getByRole('switch', { name: 'Sessions' }));
     expect(tabs()).toEqual(['Home', 'Sleeper', 'Artifacts', 'More']);
     expect(JSON.parse(localStorage.getItem('quack:bottom-bar')!)).toEqual(['sleeper', 'artifacts']);
     goTo('#/more');
@@ -165,7 +165,7 @@ describe('bottom bar', () => {
     const top = () => [...rail.querySelectorAll(':scope > a')].map((l) => l.textContent);
     expect(top()).toEqual(['Home', 'reMarkable', 'Agents']);
     expect([...rail.querySelectorAll('details a')].map((l) => l.textContent)).toEqual(['Sessions', 'Artifacts', 'Sleeper', 'Automations', 'Contracts', 'Mockups', 'News', 'Evals', 'Memory', 'Google', 'Doctor', 'Homelab', 'Settings']);
-    fireEvent.click(await screen.findByRole('checkbox', { name: 'Sessions' }));
+    fireEvent.click(await screen.findByRole('switch', { name: 'Sessions' }));
     expect(top()).toEqual(['Home', 'reMarkable', 'Agents', 'Sessions']);
   });
 
@@ -178,10 +178,10 @@ describe('bottom bar', () => {
 
   test('allows three pages and no more', async () => {
     mountAt('#/settings', false);
-    expect(await screen.findByRole('checkbox', { name: 'reMarkable' })).toBeDisabled();
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Artifacts' }));
-    expect(screen.getByRole('checkbox', { name: 'reMarkable' })).toBeEnabled();
-    fireEvent.click(screen.getByRole('checkbox', { name: 'reMarkable' }));
+    expect(await screen.findByRole('switch', { name: 'reMarkable' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('switch', { name: 'Artifacts' }));
+    expect(screen.getByRole('switch', { name: 'reMarkable' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('switch', { name: 'reMarkable' }));
     expect(tabs()).toEqual(['Home', 'Sessions', 'Sleeper', 'reMarkable', 'More']);
   });
 
@@ -197,7 +197,7 @@ describe('bottom bar', () => {
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('blocked'); });
     mountAt('#/settings', false);
     expect(tabs()).toEqual(['Home', 'Sessions', 'Artifacts', 'Sleeper', 'More']);
-    fireEvent.click(await screen.findByRole('checkbox', { name: 'Sleeper' }));
+    fireEvent.click(await screen.findByRole('switch', { name: 'Sleeper' }));
     expect(tabs()).toEqual(['Home', 'Sessions', 'Artifacts', 'More']);
   });
 });

@@ -116,6 +116,28 @@ function checkSingleAction(owner: string, action: Record<string, unknown>, probl
 }
 
 const SAFE_ID_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const CALLOUT_BODY_MAX = 220;
+
+function checkContentHygiene(c: Record<string, unknown>, owner: string, problems: string[]): void {
+  const type = typeof c.component === 'string' ? c.component : '';
+  if (type === 'Callout' && typeof c.body === 'string') {
+    const body = c.body.trim();
+    if (body.length > CALLOUT_BODY_MAX) {
+      problems.push(`component "${owner}" (Callout): body must be a concise 1-2 sentence single-topic note (<= ${CALLOUT_BODY_MAX} chars, got ${body.length}); move longer details into a collapsed Details block or separate EventRow/EmailRow items`);
+    }
+    const nonEmptyLines = body.split('\n').filter((line) => line.trim());
+    if (/\n\s*\n/.test(body) || nonEmptyLines.length > 2) {
+      problems.push(`component "${owner}" (Callout): body must stay a single-topic note without multiple paragraphs or lists; split unrelated items or move extra context into Details`);
+    }
+  }
+  if (type === 'StatTile') {
+    for (const field of ['label', 'detail'] as const) {
+      if (typeof c[field] === 'string' && c[field].includes('·')) {
+        problems.push(`component "${owner}" (StatTile): ${field} must not join facts with middots ("·"); keep it to one short phrase`);
+      }
+    }
+  }
+}
 
 function checkComponentSchema(c: Record<string, unknown>, idx: number, problems: string[]): void {
   const id = typeof c.id === 'string' ? c.id : '';
@@ -156,6 +178,7 @@ function checkComponentGraph(messages: A2uiWireMessage[], problems: string[], al
       if (!ids.has(ref)) problems.push(`component "${owner}" references missing child "${ref}"`);
     }
     if (isPlainObject(c.action)) checkSingleAction(owner, c.action, problems);
+    checkContentHygiene(c, owner, problems);
   });
 }
 
@@ -206,8 +229,9 @@ const RENDER_UI_DESC = [
   'STRICT RULES: (1) Every component needs an "id" matching [A-Za-z_][A-Za-z0-9_]* (NO hyphens; must include id:"root").',
   '(2) Do NOT pass extra keys like gap, style, or spacing.',
   '(3) Multi-child containers take "children":[...]: Column, Row, List, Grid (columns: 2|3|4).',
-  '(4) Single-child containers take "child":"id": Card, Details (summary, child), Callout (title, body?, tone?, child?), EventRow (day, time, title, location?, meta?, note?, badge?, tone?, child?), Tabs (tabs:[{title, child}]), Button (child, variant?:"default"|"primary"|"borderless", action:{event:{name, context}}).',
+  '(4) Single-child containers take "child":"id": Card, Details (summary, child, open?), Callout (title, body?, tone?, child?), EventRow (day, time, title, location?, meta?, note?, badge?, tone?, child?), Tabs (tabs:[{title, child}]), Button (child, variant?:"default"|"primary"|"borderless", action:{event:{name, context}}).',
   '(5) Rich leaf components (no child boilerplate needed): StatTile (label, value, detail?, tone?), Badge (text, tone?), Text (text, variant?:"body"|"caption"), EmailRow (sender, subject, summary?, time?, account, threadId, badge?, tone?, replyPrompt?, replyLabel?, actions?:["archive","mark_read","trash"]).',
+  '(6) Content discipline: Callout.body MUST be a concise 1–2 sentence single-topic note (<= 220 chars, no multi-paragraph walls or combined unrelated topics); put longer context in a collapsed Details block or separate EventRow/EmailRow items. Keep StatTile label/detail short (<= 24 chars) with NO middots ("·").',
   'Allowed tones: neutral, accent, info, success, warning, danger.',
   'Button event names & required context: gmail_archive|gmail_mark_read|gmail_trash ({account, threadId}), ask_quack ({prompt}), open_url ({url}).',
   'Example: [{"id":"root","component":"Column","children":["stats","tabs"]},{"id":"stats","component":"Grid","columns":4,"children":["s1"]},{"id":"s1","component":"StatTile","label":"Today","value":"1","detail":"6:00 PM","tone":"accent"},{"id":"tabs","component":"Tabs","tabs":[{"title":"Agenda","child":"ev1"},{"title":"Inbox","child":"m1"}]},{"id":"ev1","component":"EventRow","day":"Today","time":"6:00 PM","title":"Dinner"},{"id":"m1","component":"EmailRow","sender":"Alex","subject":"Checking in","account":"me@gmail.com","threadId":"t1","replyPrompt":"Draft a reply to Alex"}]',

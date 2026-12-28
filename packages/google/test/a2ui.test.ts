@@ -139,6 +139,33 @@ test('buildA2uiSurface produces a valid A2UI v1.0 envelope and validateA2uiSurfa
   assert.ok(validateA2uiSurface(JSON.stringify(fnCall)).some((p) => /functionCall/.test(p)));
 });
 
+test('validateA2uiSurface rejects unbounded Callout prose walls and middot-joined StatTile labels', () => {
+  const longBody = 'A'.repeat(225);
+  const longCallout = buildA2uiSurface({
+    title: 'Verbose callout',
+    components: [{ id: 'root', component: 'Callout', title: 'Urgent', body: longBody, tone: 'danger' }],
+  });
+  assert.ok(validateA2uiSurface(JSON.stringify(longCallout)).some((p) => /<= 220 chars/.test(p)));
+
+  const multiParaCallout = buildA2uiSurface({
+    title: 'Multi-topic callout',
+    components: [{
+      id: 'root',
+      component: 'Callout',
+      title: 'Several issues',
+      body: 'Insurance claim due.\n\nCrib delivery tomorrow.',
+      tone: 'danger',
+    }],
+  });
+  assert.ok(validateA2uiSurface(JSON.stringify(multiParaCallout)).some((p) => /single-topic note/.test(p)));
+
+  const middotTile = buildA2uiSurface({
+    title: 'Middot stat',
+    components: [{ id: 'root', component: 'StatTile', label: 'Inbox', value: '5', detail: '2 unread · 1 urgent' }],
+  });
+  assert.ok(validateA2uiSurface(JSON.stringify(middotTile)).some((p) => /middot/i.test(p)));
+});
+
 test('render_ui validates and seals an a2ui.surface artifact in a session without workspace write tools', async () => {
   const sess = await openGoogleSession({
     dir: dirs.make('quack-a2ui-'),

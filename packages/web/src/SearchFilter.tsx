@@ -1,5 +1,6 @@
 import { escapeTerm } from '@quack/sdk/query';
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
+import { IconButton } from './ui/index.ts';
 import { useMenu } from './useMenu.ts';
 
 /** One filter a list page declares: '' is its default, labelled `any`. */
@@ -15,7 +16,6 @@ export function searchTerms(text: string, alt?: (escaped: string) => string): st
 export const SEARCH_DEBOUNCE_MS = 250;
 
 const HEIGHT = 'h-10 lg:h-[34px]';
-const iconBtn = `relative grid ${HEIGHT} w-10 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-ink-2 hover:bg-soft hover:text-ink lg:w-[34px]`;
 const select = 'focus-ring h-10 w-full min-w-0 cursor-pointer rounded-lg border border-line bg-soft px-2 text-[13px] text-ink lg:h-[34px]';
 const typing = (t: EventTarget | null) => t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
 
@@ -68,16 +68,16 @@ export function SearchFilter({ label, text, onText, fields, values, onValues }: 
           <span className="sr-only">{label}</span>
           <input ref={search} type="search" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder={label} className="min-w-0 flex-1 border-0 bg-transparent text-ink outline-none" />
         </label>
-        <button ref={menu.button} type="button" aria-label={active.length ? `Filter, ${active.length} set` : 'Filter'} title="Filter" aria-haspopup="dialog" aria-expanded={menu.open} aria-controls={panel} onClick={menu.toggle} className={`${iconBtn} ${active.length ? 'text-link' : ''}`}>
+        <IconButton ref={menu.button} label={active.length ? `Filter, ${active.length} set` : 'Filter'} title="Filter" aria-haspopup="dialog" aria-expanded={menu.open} aria-controls={panel} onClick={menu.toggle} className={`${HEIGHT} w-10 text-ink-2 lg:w-[34px] ${active.length ? 'text-link' : ''}`}>
           <Funnel />
           {active.length > 0 && <span aria-hidden="true" className="absolute -top-0.5 -right-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-link px-1 text-[10px] font-semibold text-surface">{active.length}</span>}
-        </button>
+        </IconButton>
         {/* On a phone the shell's column is a stacking context under the tab bar, so the sheet sits on the bar, not behind it. */}
         {menu.open && (
           <section id={panel} role="dialog" aria-label="Filters" className="fixed inset-x-0 bottom-[calc(48px+var(--safe-b))] z-50 flex flex-col gap-3 rounded-t-[20px] border-t border-line bg-canvas p-4 shadow-lift lg:absolute lg:inset-x-auto lg:top-full lg:right-0 lg:bottom-auto lg:mt-1 lg:w-72 lg:max-w-full lg:rounded-xl lg:border lg:border-line-strong lg:bg-surface lg:p-3 lg:shadow-float">
             <div className="flex items-center justify-between">
               <h2 className="m-0 text-[15px] font-semibold lg:text-[13px]">Filters</h2>
-              <button type="button" aria-label="Close filters" title="Close" onClick={() => menu.close()} className={iconBtn}><Cross size={18} /></button>
+              <IconButton label="Close filters" title="Close" onClick={() => menu.close()} className={`${HEIGHT} w-10 text-ink-2 lg:w-[34px]`}><Cross size={18} /></IconButton>
             </div>
             {fields.map((f, i) => (
               <div key={f.id} className="flex flex-col gap-1">

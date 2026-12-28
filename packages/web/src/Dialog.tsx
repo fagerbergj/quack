@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { Button } from './ui/index.ts';
 
 const FOCUSABLE = 'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
 const SCRIM = 'fixed inset-0 z-40 bg-ink/25 backdrop-blur-[2px]';
@@ -64,23 +65,14 @@ export function ConfirmDialog({ title, message, confirmLabel = 'Confirm', cancel
   title: string; message: ReactNode; confirmLabel?: string; cancelLabel?: string; danger?: boolean; busy?: boolean;
   onConfirm: () => void; onCancel: () => void;
 }) {
+  const id = useId();
   return (
-    <Dialog label={title} onClose={onCancel} className="fixed top-1/2 left-1/2 z-50 w-[min(420px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-3xl border border-line bg-surface p-5 shadow-lift">
-      <h2 className="m-0 text-base font-semibold text-ink">{title}</h2>
+    <Dialog labelledBy={id} onClose={onCancel} className="fixed top-1/2 left-1/2 z-50 w-[min(420px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-[24px] border border-line bg-surface p-5 shadow-lift">
+      <h2 id={id} className="m-0 text-base font-semibold text-ink">{title}</h2>
       <div className="mt-2 text-sm text-ink-2">{message}</div>
       <div className="mt-4 flex justify-end gap-2">
-        <button type="button" onClick={onCancel} disabled={busy} className="focus-ring min-h-10 cursor-pointer rounded-xl border border-line bg-surface px-3.5 text-[13px] font-medium text-ink-2 hover:bg-soft hover:text-ink disabled:opacity-50">
-          {cancelLabel}
-        </button>
-        <button
-          type="button"
-          data-autofocus=""
-          onClick={onConfirm}
-          disabled={busy}
-          className={`focus-ring min-h-10 cursor-pointer rounded-xl border px-3.5 text-[13px] font-semibold disabled:opacity-50 ${danger ? 'border-danger-line bg-danger-bg text-danger hover:bg-danger/15' : 'border-ink bg-ink text-on-ink hover:bg-ink-2'}`}
-        >
-          {confirmLabel}
-        </button>
+        <Button size="md" variant="secondary" onClick={onCancel} disabled={busy}>{cancelLabel}</Button>
+        <Button size="md" variant={danger ? 'danger' : 'primary'} data-autofocus="" onClick={onConfirm} disabled={busy}>{confirmLabel}</Button>
       </div>
     </Dialog>
   );

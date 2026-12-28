@@ -3,7 +3,11 @@ import { validateConfigValue } from '@quack/sdk/config-schema';
 import { ConfirmDialog } from '../Dialog.tsx';
 import { ExtensionGraph } from '../extensions-ui/ExtensionGraph.tsx';
 import { errMsg } from '../format.ts';
-import { Alert, Badge, Button, Card, EmptyState, Field, FilterButton, FilterChip, ListCard, SearchBar, Section, Select, TabBar, Textarea, ToggleChip } from '../ui/index.ts';
+import {
+  ActionMenu, Alert, Button, Card, EmptyState, Field, FilterButton, FilterChip, IconTile, ListCard,
+  MenuDivider, MenuItem, SearchBar, Section, Select, StatusMark, StatusStrip, SwitchRow, TabBar, Textarea, ToggleChip,
+  type BadgeTone, type Mark,
+} from '../ui/index.ts';
 import {
   downloadExtension, getConfig, getExtensionsGraph, loadExtension, patchExtensionConfig, removeExtension,
   searchExtensions, unloadExtension,
@@ -80,21 +84,32 @@ function initialFormDraft(ext: Pick<ExtensionConfigView, 'schema' | 'values'>): 
 
 const fieldHint = (def: ConfigFieldDef) => (!def.envVar ? def.description : def.description ? `${def.description} (${def.envVar})` : def.envVar);
 const pinnedInstallSpec = (pkg: ExtensionSearchResult) => (pkg.version ? `${pkg.name}@${pkg.version}` : pkg.spec || pkg.name);
-const statusDotClass = (ext: MergedExtension) => (ext.state === 'error' ? 'bg-danger' : ext.missingRequired.length > 0 ? 'bg-warning' : ext.loaded ? 'bg-success' : 'bg-muted/50');
 const matchesInstalledFilter = (ext: MergedExtension, filter: InstalledFilter) =>
   filter === 'needs_setup' ? ext.missingRequired.length > 0 : filter === 'loaded' ? ext.loaded : filter === 'unloaded' ? !ext.loaded : true;
+
+function extStatus(ext: MergedExtension): { tone: BadgeTone; mark: Mark; label: string } {
+  if (ext.state === 'error') return { tone: 'danger', mark: 'bad', label: 'Error' };
+  if (ext.missingRequired.length > 0) return { tone: 'warning', mark: 'need', label: 'Needs setup' };
+  if (ext.loaded) return { tone: 'accent', mark: 'ok', label: 'Loaded' };
+  return { tone: 'neutral', mark: 'draft', label: 'Unloaded' };
+}
+
+function ExtensionIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 2L3 7l9 5 9-5-9-5z" />
+      <path d="M3 17l9 5 9-5" />
+      <path d="M3 12l9 5 9-5" />
+    </svg>
+  );
+}
 
 function NonSecretControl({ def, value, onChange }: { def: ConfigFieldDef; value: unknown; onChange: (next: unknown) => void }) {
   const label = def.required ? `${def.label} *` : def.label;
   const hint = fieldHint(def);
   const strVal = typeof value === 'string' ? value : '';
   if (def.kind === 'boolean') {
-    return (
-      <label className="flex min-h-9 cursor-pointer items-start gap-2.5 text-xs text-ink">
-        <input type="checkbox" checked={Boolean(value)} onChange={(e) => onChange(e.target.checked)} className="mt-0.5 size-4 flex-none accent-accent" />
-        <span className="flex flex-col gap-0.5"><span className="font-medium">{label}</span>{hint && <span className="text-muted">{hint}</span>}</span>
-      </label>
-    );
+    return <SwitchRow label={label} hint={hint} checked={Boolean(value)} onChange={onChange} />;
   }
   if (def.kind === 'select') {
     return (
@@ -175,11 +190,11 @@ export function ExtensionConfigForm({ ext, highlightField, onSnapshot, onSaved }
     <div className="flex min-w-0 flex-col gap-3">
       {essential.map(renderField)}
       {advanced.length > 0 && (
-        <details open={openAdvanced} className="rounded-xl border border-line bg-soft/30 px-3 py-2">
-          <summary className="flex cursor-pointer list-none items-center gap-1.5 text-xs font-semibold text-ink-2 [&::-webkit-details-marker]:hidden">
+        <details open={openAdvanced} className="border-t border-line pt-2.5">
+          <summary className="focus-ring flex min-h-11 cursor-pointer list-none items-center gap-1.5 text-xs font-semibold text-ink-2 hover:text-ink sm:min-h-8 [&::-webkit-details-marker]:hidden">
             <span className="chev inline-block transition-transform" aria-hidden="true">▸</span>Advanced
           </summary>
-          <div className="mt-3 flex flex-col gap-3">{advanced.map(renderField)}</div>
+          <div className="mt-2.5 flex flex-col gap-3">{advanced.map(renderField)}</div>
         </details>
       )}
       {error && <Alert>{error}</Alert>}
@@ -247,25 +262,26 @@ function BrowseTab({ busy, onInstallSpec }: { busy: boolean; onInstallSpec: (spe
             {results.map((pkg) => {
               const installSpec = pinnedInstallSpec(pkg);
               const confirming = confirmKey === installSpec;
+              const subtitle = pkg.description || (pkg.author ? `by ${pkg.author}` : '');
               return (
                 <li key={installSpec} className="flex flex-col gap-2.5 px-4 py-3">
-                  <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex items-center justify-between gap-3">
                     <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-[13.5px] font-semibold text-ink">{pkg.name}</span>
-                        {pkg.version && <span className="font-mono text-xs text-muted">v{pkg.version}</span>}
-                        {pkg.author && <span className="text-xs text-muted">by {pkg.author}</span>}
-                      </div>
-                      {pkg.description && <p className="m-0 mt-0.5 text-xs text-ink-2">{pkg.description}</p>}
+                      <span className="block truncate font-mono text-[14px] font-semibold text-ink" title={pkg.author ? `by ${pkg.author}` : undefined}>
+                        {pkg.name}
+                      </span>
+                      {subtitle && <p className="m-0 mt-0.5 truncate text-xs text-muted">{subtitle}</p>}
                     </div>
-                    {!confirming && <Button size="sm" variant="secondary" disabled={busy} onClick={() => setConfirmKey(installSpec)}>Install</Button>}
+                    <div className="flex flex-none items-center gap-2.5">
+                      {pkg.version && <span className="font-mono text-xs text-muted tabular-nums">v{pkg.version}</span>}
+                      {!confirming && <Button size="sm" variant="secondary" disabled={busy} onClick={() => setConfirmKey(installSpec)}>Install</Button>}
+                    </div>
                   </div>
                   {confirming && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-soft/50 px-3 py-2 text-xs">
-                      <div className="flex min-w-0 flex-1 flex-col gap-0.5 text-ink-2">
-                        <span className="font-mono font-medium text-ink" title={pkg.author ? `by ${pkg.author}` : undefined}>{installSpec}</span>
-                        <span>Runs server-side code.</span>
-                      </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2.5 text-xs">
+                      <span className="min-w-0 flex-1 text-ink-2">
+                        Install <span className="font-mono font-medium text-ink">{installSpec}</span>? Runs server-side code.
+                      </span>
                       <div className="flex flex-none items-center gap-1.5">
                         <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirmKey(null)}>Cancel</Button>
                         <Button size="sm" variant="primary" disabled={busy} onClick={() => { setConfirmKey(null); void onInstallSpec(installSpec, true); }}>{busy ? 'Installing…' : 'Confirm install'}</Button>
@@ -283,11 +299,8 @@ function BrowseTab({ busy, onInstallSpec }: { busy: boolean; onInstallSpec: (spe
         <Card>
           <form onSubmit={onSpecSubmit} className="flex flex-col gap-3">
             <Field label="Package specifier" hint="npm package (e.g. @scope/quack-ext@1.0.0), tarball URL, or github:owner/repo" value={spec} placeholder="@scope/quack-extension@1.0.0" onChange={(e) => setSpec(e.target.value)} className="w-full font-mono" />
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="flex items-center gap-2 text-xs text-ink-2">
-                <input type="checkbox" checked={loadOnInstall} onChange={(e) => setLoadOnInstall(e.target.checked)} className="size-4 accent-accent" />
-                Load extension after installing
-              </label>
+            <SwitchRow label="Load extension after installing" checked={loadOnInstall} onChange={setLoadOnInstall} />
+            <div className="flex justify-end">
               <Button type="submit" size="sm" variant="primary" disabled={busy || !spec.trim()}>{busy ? 'Installing…' : 'Install'}</Button>
             </div>
           </form>
@@ -297,34 +310,75 @@ function BrowseTab({ busy, onInstallSpec }: { busy: boolean; onInstallSpec: (spe
   );
 }
 
+function InstalledRowMenu({ ext, isOpen, busy, canConfigure, canToggle, isDownloaded, onToggleOpen, onToggleLoad, onRemove }: {
+  ext: MergedExtension; isOpen: boolean; busy: boolean; canConfigure: boolean; canToggle: boolean; isDownloaded: boolean;
+  onToggleOpen: () => void; onToggleLoad: () => void; onRemove: () => void;
+}) {
+  if (!canToggle && !isDownloaded) return null;
+  return (
+    <ActionMenu label={`Actions for ${ext.name}`}>
+      {canConfigure && <MenuItem onSelect={onToggleOpen}>{isOpen ? 'Close settings' : 'Configure'}</MenuItem>}
+      {canToggle && <MenuItem disabled={busy} onSelect={onToggleLoad}>{ext.loaded ? 'Unload' : 'Load'}</MenuItem>}
+      {isDownloaded && (
+        <>
+          {(canConfigure || canToggle) && <MenuDivider />}
+          <MenuItem tone="danger" disabled={busy} onSelect={onRemove}>Remove</MenuItem>
+        </>
+      )}
+    </ActionMenu>
+  );
+}
+
 function InstalledRow({ ext, isOpen, busy, highlightField, onToggleOpen, onToggleLoad, onRemove, onSnapshot, onNotice }: {
   ext: MergedExtension; isOpen: boolean; busy: boolean; highlightField?: string;
   onToggleOpen: () => void; onToggleLoad: () => void; onRemove: () => void;
   onSnapshot: (next: ConfigSnapshot) => void; onNotice: (msg: string) => void;
 }) {
   const canToggle = ext.node ? ext.node.hasApp : true;
+  const canConfigure = ext.schema.length > 0;
+  const isDownloaded = ext.node?.source === 'downloaded';
+  const status = extStatus(ext);
+
+  const rowLead = (
+    <>
+      <IconTile tone={status.tone}><ExtensionIcon /></IconTile>
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="truncate font-mono text-[14px] font-semibold text-ink" title={isDownloaded ? 'Downloaded extension' : undefined}>
+          {ext.name}
+        </span>
+        {ext.description && <span className="truncate text-xs text-muted">{ext.description}</span>}
+      </span>
+      <StatusMark mark={status.mark} label={status.label} />
+      {canConfigure && (
+        <span aria-hidden="true" className={`text-[18px] leading-none text-muted transition-transform ${isOpen ? 'rotate-90' : ''}`}>›</span>
+      )}
+    </>
+  );
+
   return (
-    <li data-field-key={`extensions.${ext.name}`} className="flex flex-col gap-3 px-4 py-3">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className={`inline-block size-2 flex-none rounded-full ${statusDotClass(ext)}`} aria-hidden="true" />
-            <span className="font-mono text-[13.5px] font-semibold text-ink">{ext.name}</span>
-            {ext.missingRequired.length > 0 && <Badge tone="warning">Needs setup</Badge>}
-            {ext.state === 'error' && <Badge tone="danger">Error</Badge>}
-            {!ext.loaded && ext.state !== 'error' && <span className="text-[11px] text-muted">unloaded</span>}
-            {ext.node?.source === 'downloaded' && <Badge tone="neutral">downloaded</Badge>}
+    <li data-field-key={`extensions.${ext.name}`}>
+      <div className="flex items-center gap-1 px-3 py-2 sm:px-4">
+        {canConfigure ? (
+          <button
+            type="button"
+            aria-expanded={isOpen}
+            onClick={onToggleOpen}
+            className="focus-ring flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-[10px] border-0 bg-transparent px-1 py-1 text-left transition hover:bg-soft/60"
+          >
+            {rowLead}
+          </button>
+        ) : (
+          <div className="flex min-h-11 min-w-0 flex-1 items-center gap-3 px-1 py-1">
+            {rowLead}
           </div>
-          {ext.description && <p className="m-0 mt-0.5 text-xs leading-snug text-ink-2">{ext.description}</p>}
-        </div>
-        <div className="flex flex-none flex-wrap items-center gap-1">
-          {ext.schema.length > 0 && <Button size="sm" variant="secondary" onClick={onToggleOpen}>{isOpen ? 'Close' : 'Configure'}</Button>}
-          {canToggle && <Button size="sm" variant="ghost" disabled={busy} onClick={onToggleLoad}>{ext.loaded ? 'Unload' : 'Load'}</Button>}
-          {ext.node?.source === 'downloaded' && <Button size="sm" variant="ghost" disabled={busy} onClick={onRemove} className="text-muted hover:text-danger">Remove</Button>}
-        </div>
+        )}
+        <InstalledRowMenu
+          ext={ext} isOpen={isOpen} busy={busy} canConfigure={canConfigure} canToggle={canToggle} isDownloaded={isDownloaded}
+          onToggleOpen={onToggleOpen} onToggleLoad={onToggleLoad} onRemove={onRemove}
+        />
       </div>
-      {isOpen && ext.schema.length > 0 && (
-        <div className="border-t border-line pt-3">
+      {isOpen && canConfigure && (
+        <div className="border-t border-line px-4 pt-3 pb-4">
           <ExtensionConfigForm ext={ext} highlightField={highlightField} onSnapshot={onSnapshot} onSaved={onNotice} />
         </div>
       )}
@@ -345,7 +399,7 @@ function GraphTab({ graph, merged, selected, busy, onSelect, onConfigure, onTogg
         <Card className="flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0 flex-1">
             <span className="font-mono text-[14px] font-semibold text-ink">{selectedExt.name}</span>
-            {selectedExt.description && <p className="m-0 mt-0.5 text-xs text-ink-2">{selectedExt.description}</p>}
+            {selectedExt.description && <p className="m-0 mt-0.5 text-xs text-muted">{selectedExt.description}</p>}
           </div>
           <div className="flex items-center gap-1.5">
             {selectedExt.schema.length > 0 && <Button size="sm" variant="secondary" onClick={() => onConfigure(selectedExt.name)}>Configure</Button>}
@@ -365,12 +419,12 @@ function InstalledTab({ filter, filtersOpen, filtered, activeName, busy, highlig
   return (
     <div className="flex min-w-0 flex-col gap-3">
       {filtersOpen && (
-        <div className="flex flex-wrap items-center gap-2 rounded-[22px] border border-line bg-surface p-4 shadow-card">
+        <Card className="flex flex-wrap items-center gap-2">
           <span className="text-[11px] font-medium tracking-wider text-muted uppercase">Status</span>
           <div role="group" aria-label="Filter installed extensions" className="flex flex-wrap items-center gap-1.5">
             {FILTERS.map(([val, text]) => <ToggleChip key={val} active={filter === val} onToggle={() => onFilter(val)}>{text}</ToggleChip>)}
           </div>
-        </div>
+        </Card>
       )}
       {!filtersOpen && filter !== 'all' && <div className="flex flex-wrap items-center gap-1.5"><FilterChip label={FILTER_LABELS[filter]} onRemove={() => onFilter('all')} /></div>}
       {filtered.length === 0 ? (
@@ -414,6 +468,38 @@ function UnloadConfirmDialog({ node, busy, error, onCancel, onConfirm }: {
   );
 }
 
+function RemoveConfirmDialog({ ext, busy, error, onCancel, onConfirm }: {
+  ext: MergedExtension; busy: boolean; error: string; onCancel: () => void; onConfirm: () => void;
+}) {
+  return (
+    <ConfirmDialog
+      title={`Remove “${ext.name}”?`} danger busy={busy}
+      confirmLabel={busy ? 'Removing…' : 'Remove extension'}
+      message={(
+        <div className="flex flex-col gap-2">
+          <p className="m-0 leading-relaxed">
+            This unloads <span className="font-mono text-ink">{ext.name}</span> and removes the downloaded package from disk.
+          </p>
+          {error && <Alert>{error}</Alert>}
+        </div>
+      )}
+      onCancel={() => { if (!busy) onCancel(); }} onConfirm={onConfirm}
+    />
+  );
+}
+
+function ExtensionConfirmDialogs({ confirmUnload, confirmRemove, busy, error, onCancelUnload, onConfirmUnload, onCancelRemove, onConfirmRemove }: {
+  confirmUnload: ExtensionNode | null; confirmRemove: MergedExtension | null; busy: boolean; error: string;
+  onCancelUnload: () => void; onConfirmUnload: () => void; onCancelRemove: () => void; onConfirmRemove: () => void;
+}) {
+  return (
+    <>
+      {confirmUnload && <UnloadConfirmDialog node={confirmUnload} busy={busy} error={error} onCancel={onCancelUnload} onConfirm={onConfirmUnload} />}
+      {confirmRemove && <RemoveConfirmDialog ext={confirmRemove} busy={busy} error={error} onCancel={onCancelRemove} onConfirm={onConfirmRemove} />}
+    </>
+  );
+}
+
 export function ExtensionsSection({ snapshot, focusedExtension, highlightField, onFocusExtension, onSnapshot }: {
   snapshot: ConfigSnapshot; focusedExtension?: string; highlightField?: string;
   onFocusExtension?: (name: string | undefined) => void; onSnapshot: (next: ConfigSnapshot) => void;
@@ -426,6 +512,7 @@ export function ExtensionsSection({ snapshot, focusedExtension, highlightField, 
   const [graph, setGraph] = useState<ExtensionGraphResponse | null>(null);
   const [graphSelected, setGraphSelected] = useState<string | null>(null);
   const [confirmUnload, setConfirmUnload] = useState<ExtensionNode | null>(null);
+  const [confirmRemove, setConfirmRemove] = useState<MergedExtension | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -484,7 +571,7 @@ export function ExtensionsSection({ snapshot, focusedExtension, highlightField, 
       {focusedExtension && (
         <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-xs text-muted">
           <span>Settings</span><span aria-hidden="true">/</span>
-          <button type="button" onClick={() => { setExpanded(null); onFocusExtension?.(undefined); }} className="focus-ring cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-link hover:underline">Extensions</button>
+          <button type="button" onClick={() => { setExpanded(null); onFocusExtension?.(undefined); }} className="focus-ring inline-flex min-h-11 cursor-pointer items-center border-0 bg-transparent px-1 text-xs font-medium text-link hover:underline sm:min-h-7">Extensions</button>
           <span aria-hidden="true">/</span><span className="font-mono font-semibold text-ink">{focusedExtension}</span>
         </nav>
       )}
@@ -493,14 +580,14 @@ export function ExtensionsSection({ snapshot, focusedExtension, highlightField, 
         trailing={subTab === 'installed' && <FilterButton open={filtersOpen} activeCount={filter !== 'all' ? 1 : 0} onToggle={() => setFiltersOpen((v) => !v)} label="Filter extensions" />}
       />
       {error && <Alert>{error}</Alert>}
-      {notice && <p role="status" className="m-0 rounded-xl bg-success-bg px-3.5 py-2.5 text-sm text-success">{notice}</p>}
+      {notice && <StatusStrip tone="success" message={notice} />}
       {subTab === 'installed' && (
         <InstalledTab
           filter={filter} filtersOpen={filtersOpen} filtered={filtered} activeName={activeName} busy={busy} highlightField={highlightField}
           onFilter={setFilter}
           onToggleOpen={(name) => { const next = activeName === name ? null : name; setExpanded(next); onFocusExtension?.(next ?? undefined); }}
           onToggleLoad={handleToggleLoad}
-          onRemove={(ext) => void runGraphAction(`Removed ${ext.name}.`, () => removeExtension(ext.name, true))}
+          onRemove={(ext) => { setError(''); setConfirmRemove(ext); }}
           onSnapshot={onSnapshot} onNotice={setNotice}
         />
       )}
@@ -508,16 +595,28 @@ export function ExtensionsSection({ snapshot, focusedExtension, highlightField, 
       {subTab === 'graph' && (
         <GraphTab graph={graph} merged={merged} selected={graphSelected} busy={busy} onSelect={setGraphSelected} onConfigure={(name) => { setExpanded(name); setSubTab('installed'); }} onToggleLoad={handleToggleLoad} />
       )}
-      {confirmUnload && (
-        <UnloadConfirmDialog
-          node={confirmUnload} busy={busy} error={error} onCancel={() => setConfirmUnload(null)}
-          onConfirm={() => {
-            const target = confirmUnload;
-            void runGraphAction(`Unloaded ${target.name} (+${target.blockedBy.length}).`, () => unloadExtension(target.name, true))
-              .then((ok) => { if (ok) setConfirmUnload(null); });
-          }}
-        />
-      )}
+      <ExtensionConfirmDialogs
+        confirmUnload={confirmUnload} confirmRemove={confirmRemove} busy={busy} error={error}
+        onCancelUnload={() => setConfirmUnload(null)}
+        onConfirmUnload={() => {
+          if (!confirmUnload) return;
+          const target = confirmUnload;
+          void runGraphAction(`Unloaded ${target.name} (+${target.blockedBy.length}).`, () => unloadExtension(target.name, true))
+            .then((ok) => { if (ok) setConfirmUnload(null); });
+        }}
+        onCancelRemove={() => setConfirmRemove(null)}
+        onConfirmRemove={() => {
+          if (!confirmRemove) return;
+          const target = confirmRemove;
+          void runGraphAction(`Removed ${target.name}.`, () => removeExtension(target.name, true))
+            .then((ok) => {
+              if (ok) {
+                setConfirmRemove(null);
+                if (expanded === target.name) setExpanded(null);
+              }
+            });
+        }}
+      />
     </div>
   );
 }

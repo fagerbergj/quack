@@ -68,17 +68,17 @@ test('the Settings page toggles defaultPermissions between Auto and Ask and surf
   location.hash = '#/settings/permissions';
   render(<App />);
 
-  const autoRadio = await screen.findByRole('radio', { name: /^Auto/ });
-  const askRadio = screen.getByRole('radio', { name: /^Ask/ });
-  expect(autoRadio).toBeChecked();
+  const autoBtn = await screen.findByRole('button', { name: 'Auto' });
+  const askBtn = screen.getByRole('button', { name: 'Ask' });
+  expect(autoBtn).toHaveAttribute('aria-pressed', 'true');
 
   routes['GET /config'] = { ...baseCfg, general: { ...baseCfg.general, defaultPermissions: 'ask' } };
-  await userEvent.click(askRadio);
-  await waitFor(() => expect(askRadio).toBeChecked());
+  await userEvent.click(askBtn);
+  await waitFor(() => expect(askBtn).toHaveAttribute('aria-pressed', 'true'));
   expect(patches('config/general')).toEqual([{ defaultPermissions: 'ask' }]);
 
   routes['PATCH /config/general'] = new Fail(500, { detail: 'disk full' });
-  await userEvent.click(autoRadio);
+  await userEvent.click(autoBtn);
   expect(await screen.findByRole('alert')).toHaveTextContent('disk full');
 });
 

@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { Markdown } from '../Markdown.tsx';
+import { Badge, Card } from '../ui/index.ts';
 
 export type PrMeta = {
   id: string; headSha?: string; title?: string;
@@ -34,7 +35,7 @@ const FAILING = new Set(['failure', 'timed_out', 'cancelled', 'action_required',
 const SKIPPED = new Set(['skipped', 'neutral']);
 const checkState = (c: NonNullable<PrMeta['checks']>[number]) => (c.status !== 'completed' ? 'running' : FAILING.has(c.conclusion ?? '') ? 'failing' : SKIPPED.has(c.conclusion ?? '') ? 'skipped' : 'passing');
 
-const row = 'flex min-h-11 cursor-pointer list-none items-center gap-2 border-t border-line px-3.5 text-[13.5px] text-ink-2 lg:min-h-9 [&::-webkit-details-marker]:hidden';
+const row = 'focus-ring flex min-h-11 cursor-pointer list-none items-center gap-2 border-t border-line px-3.5 text-[13.5px] text-ink-2 sm:min-h-9 [&::-webkit-details-marker]:hidden';
 const chip = 'rounded-lg bg-soft px-2 py-0.5 font-mono text-[12px] [overflow-wrap:anywhere]';
 
 function Section({ name, hint, open, children }: { name: string; hint?: ReactNode; open?: boolean; children: ReactNode }) {
@@ -58,7 +59,7 @@ function Description({ body }: { body: string }) {
   return (
     <div className="px-3.5 pb-3 text-[13.5px] leading-normal text-ink">
       <div className={long && !all ? 'max-h-44 overflow-hidden' : undefined}><Markdown text={body} /></div>
-      {long && <button type="button" onClick={() => setAll(!all)} className="min-h-11 cursor-pointer border-0 bg-transparent p-0 text-[13px] text-link lg:min-h-0">{all ? 'Show less' : 'Show all'}</button>}
+      {long && <button type="button" onClick={() => setAll(!all)} className="focus-ring min-h-11 cursor-pointer rounded-lg border-0 bg-transparent p-0 text-[13px] text-link hover:underline sm:min-h-0">{all ? 'Show less' : 'Show all'}</button>}
     </div>
   );
 }
@@ -84,9 +85,9 @@ function Checks({ checks }: { checks: NonNullable<PrMeta['checks']> }) {
   const hint = (
     <span className="inline-flex flex-wrap items-center gap-1.5">
       {states.map((s) => (
-        <span key={s} className={`rounded-md px-1.5 py-0.5 text-[11px] font-medium tabular-nums ${s === 'failing' ? 'bg-danger-bg text-danger' : s === 'passing' ? 'bg-success-bg text-success' : 'bg-soft text-muted'}`}>
+        <Badge key={s} tone={s === 'failing' ? 'danger' : s === 'passing' ? 'success' : 'neutral'} className="tabular-nums">
           {`${by.get(s)!.length} ${s}`}
-        </span>
+        </Badge>
       ))}
     </span>
   );
@@ -103,7 +104,7 @@ function Linked({ repo, issues }: { repo: string; issues: NonNullable<PrMeta['li
   return (
     <Section name={issues.length > 1 ? 'Linked issues' : 'Linked issue'} hint={`#${issues[0]!.number} ${issues[0]!.title}`}>
       <ul className="m-0 flex list-none flex-col p-0 px-3.5 pb-2 text-[13px]">
-        {issues.map((i) => <li key={i.number}><a href={`https://github.com/${repo}/issues/${i.number}`} target="_blank" rel="noopener noreferrer" className="flex min-h-11 items-center lg:min-h-8">{`#${i.number} ${i.title}`}</a></li>)}
+        {issues.map((i) => <li key={i.number}><a href={`https://github.com/${repo}/issues/${i.number}`} target="_blank" rel="noopener noreferrer" className="focus-ring flex min-h-11 items-center rounded-lg sm:min-h-8">{`#${i.number} ${i.title}`}</a></li>)}
       </ul>
     </Section>
   );
@@ -113,14 +114,14 @@ function Linked({ repo, issues }: { repo: string; issues: NonNullable<PrMeta['li
 export function PrCard({ o, meta }: { o: Opening; meta?: PrMeta }) {
   const url = `https://github.com/${o.repo}/pull/${o.number}`;
   return (
-    <section aria-label="Pull request" className="overflow-hidden rounded-[20px] border border-line bg-surface shadow-card">
-      <div className="flex flex-col gap-1.5 px-3.5 pt-3.5 pb-2.5">
+    <Card as="section" padding="none" aria-label="Pull request" className="overflow-hidden">
+      <div className="flex flex-col gap-1.5 px-4 pt-3.5 pb-2.5">
         <span className="flex items-center gap-2 text-[12px] text-ink-2">
           <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
             <span className="truncate font-mono">{o.repo}</span>
-            {o.why && <span className="truncate rounded-md bg-soft px-1.5 py-0.5 text-[11px] text-muted" title={o.why}>{o.why}</span>}
+            {o.why && <Badge tone="neutral" title={o.why} className="max-w-full truncate">{o.why}</Badge>}
           </span>
-          <a href={url} target="_blank" rel="noopener noreferrer" className="flex min-h-11 flex-none items-center px-1 lg:min-h-0">GitHub ↗</a>
+          <a href={url} target="_blank" rel="noopener noreferrer" className="focus-ring flex min-h-11 flex-none items-center rounded-lg px-1 no-underline hover:underline sm:min-h-0">GitHub ↗</a>
         </span>
         <h2 className="m-0 text-[17px] leading-snug">{o.title || meta?.title || `#${o.number}`}</h2>
         {(o.headRef || o.baseRef) && (
@@ -136,6 +137,6 @@ export function PrCard({ o, meta }: { o: Opening; meta?: PrMeta }) {
       {meta?.files?.length ? <Changes files={meta.files} /> : null}
       {meta?.checks?.length ? <Checks checks={meta.checks} /> : null}
       {meta?.linked?.length ? <Linked repo={o.repo} issues={meta.linked} /> : null}
-    </section>
+    </Card>
   );
 }

@@ -3,7 +3,7 @@ import { checkFailed, decideApproval, type Approval, type SealedArtifact, type V
 import type { StudioProps } from '../extension.ts';
 import { errMsg } from '../format.ts';
 import { Markdown } from '../Markdown.tsx';
-import { Badge, Button, Card } from '../ui/index.ts';
+import { Alert, Badge, Button, Card, DisclosureCard, StatusMark, Textarea, VerdictCheckRows } from '../ui/index.ts';
 import { ContentState, useContent } from '../useContent.tsx';
 import { FollowNewest, VersionMenu, type VersionItem } from '../VersionMenu.tsx';
 import { PLAN_APPROVED_KIND, PLAN_CHANGES_KIND, PLAN_KIND } from './planKinds.ts';
@@ -63,35 +63,40 @@ export function parsePlanFeedback(raw: string): { note: string; comments: Array<
   } catch { return { note, comments: [] }; }
 }
 
-function PlanSections({ parsed, canComment, activeSection, onStartComment, onAddComment, onCancelComment }: {
-  parsed: ParsedPlan; canComment?: boolean; activeSection?: string | null;
+function PlanSections({ parsed, flat = false, canComment, activeSection, onStartComment, onAddComment, onCancelComment }: {
+  parsed: ParsedPlan; flat?: boolean; canComment?: boolean; activeSection?: string | null;
   onStartComment?: (heading: string) => void; onAddComment?: (heading: string, body: string) => void; onCancelComment?: () => void;
 }) {
   const [draft, setDraft] = useState('');
   const submit = (heading: string) => { if (draft.trim()) { onAddComment?.(heading, draft.trim()); setDraft(''); } };
+  const body = (s: { heading: string; body: string }) => (
+    <>
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <h3 className="m-0 text-[14px] font-semibold text-ink">{s.heading}</h3>
+        {canComment && onStartComment && (
+          <Button size="sm" variant="ghost" onClick={() => { setDraft(''); onStartComment(s.heading); }}>
+            Comment
+          </Button>
+        )}
+      </div>
+      <div className="text-[13.5px] leading-relaxed text-ink"><Markdown text={s.body} /></div>
+      {activeSection === s.heading && (
+        <div className="mt-3 flex flex-col gap-2 border-t border-line pt-3">
+          <Textarea autoFocus rows={2} value={draft} onChange={(e) => setDraft(e.target.value)} placeholder={`Comment on ${s.heading}…`} className="w-full" />
+          <div className="flex justify-end gap-1.5">
+            <Button size="sm" variant="ghost" onClick={() => { setDraft(''); onCancelComment?.(); }}>Cancel</Button>
+            <Button size="sm" variant="primary" disabled={!draft.trim()} onClick={() => submit(s.heading)}>Add comment</Button>
+          </div>
+        </div>
+      )}
+    </>
+  );
   return (
     <div className="flex flex-col gap-3">
       {parsed.sections.map((s) => (
-        <section key={s.heading} aria-label={s.heading} className="rounded-[22px] border border-line bg-surface p-4 shadow-card">
-          <div className="mb-2 flex items-center justify-between gap-2">
-            <h3 className="m-0 text-[14px] font-semibold text-ink">{s.heading}</h3>
-            {canComment && onStartComment && (
-              <button type="button" onClick={() => { setDraft(''); onStartComment(s.heading); }} className="cursor-pointer rounded-lg border border-line bg-soft px-2 py-0.5 text-[12px] text-ink-2 hover:text-ink">
-                Comment
-              </button>
-            )}
-          </div>
-          <div className="text-[13.5px] leading-relaxed text-ink"><Markdown text={s.body} /></div>
-          {activeSection === s.heading && (
-            <div className="mt-3 flex flex-col gap-2 rounded-lg border border-accent/40 bg-soft p-2.5">
-              <textarea autoFocus rows={2} value={draft} onChange={(e) => setDraft(e.target.value)} placeholder={`Comment on ${s.heading}…`} className="focus-ring rounded-lg border border-line bg-surface px-2.5 py-1.5 text-[13px] text-ink" />
-              <div className="flex justify-end gap-1.5">
-                <Button size="sm" onClick={() => { setDraft(''); onCancelComment?.(); }}>Cancel</Button>
-                <Button size="sm" variant="primary" disabled={!draft.trim()} onClick={() => submit(s.heading)}>Add comment</Button>
-              </div>
-            </div>
-          )}
-        </section>
+        flat
+          ? <section key={s.heading} aria-label={s.heading} className="border-t border-line pt-3">{body(s)}</section>
+          : <Card as="section" key={s.heading} aria-label={s.heading}>{body(s)}</Card>
       ))}
     </div>
   );
@@ -106,7 +111,7 @@ export function PlanCard({ artifact }: { artifact: SealedArtifact }) {
         <h2 className="m-0 text-[16px] font-semibold text-ink">{parsed.title || artifact.summary || 'Implementation plan'}</h2>
         <Badge tone="neutral">v{artifact.version}</Badge>
       </div>
-      {parsed.sections.length > 0 ? <PlanSections parsed={parsed} /> : <div className="text-[13.5px] text-ink"><Markdown text={artifact.content ?? ''} /></div>}
+      {parsed.sections.length > 0 ? <PlanSections parsed={parsed} flat /> : <div className="text-[13.5px] text-ink"><Markdown text={artifact.content ?? ''} /></div>}
     </Card>
   );
 }
@@ -130,9 +135,9 @@ export function PlanDecisionCard({ artifact }: { artifact: SealedArtifact }) {
       </div>
       {prose && !approved && <p className="m-0 text-[13.5px] text-ink">{prose}</p>}
       {comments.length > 0 && (
-        <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
+        <ul className="m-0 flex list-none flex-col divide-y divide-line border-t border-line p-0">
           {comments.map((c, i) => (
-            <li key={`${c.section}-${i}`} className="rounded-lg border border-line bg-soft px-3 py-2 text-[12.5px]">
+            <li key={`${c.section}-${i}`} className="py-2 text-[12.5px] last:pb-0">
               <span className="font-semibold text-ink">{c.section}</span>
               <p className="m-0 mt-0.5 text-ink-2">{c.body}</p>
             </li>
@@ -174,16 +179,16 @@ function PlanReviewBar({ sessionKey, approval, comments, onRemoveComment, onDeci
       {comments.length > 0 && (
         <div className="flex flex-wrap gap-1.5">
           {comments.map((c) => (
-            <span key={c.id} className="inline-flex items-center gap-1.5 rounded-full border border-line bg-soft px-2.5 py-0.5 text-[12px] text-ink">
+            <span key={c.id} className="inline-flex min-h-8 items-center gap-1 rounded-full border border-line bg-soft py-0.5 pr-1 pl-2.5 text-[12px] text-ink">
               <strong className="font-semibold">{c.section}:</strong>
               <span className="max-w-[200px] truncate">{c.body}</span>
-              <button type="button" aria-label={`Remove comment on ${c.section}`} onClick={() => onRemoveComment(c.id)} className="cursor-pointer border-0 bg-transparent p-0 text-muted hover:text-ink">×</button>
+              <button type="button" aria-label={`Remove comment on ${c.section}`} onClick={() => onRemoveComment(c.id)} className="focus-ring grid size-7 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent p-0 text-muted hover:bg-surface hover:text-ink">×</button>
             </span>
           ))}
         </div>
       )}
-      <textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Optional note or requested changes…" className="focus-ring rounded-xl border border-line bg-soft px-3 py-2 text-[13.5px] text-ink" />
-      {error && <p role="alert" className="m-0 text-[12.5px] text-danger">{error}</p>}
+      <Textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Optional note or requested changes…" className="w-full" />
+      {error && <Alert>{error}</Alert>}
       <div className="flex flex-wrap items-center justify-end gap-2">
         <Button size="sm" disabled={busy || (!note.trim() && !comments.length)} onClick={() => void send('reject')}>Request changes</Button>
         <Button size="sm" variant="primary" disabled={busy} onClick={() => void send('approve')}>Approve plan</Button>
@@ -198,24 +203,24 @@ const planMark = (version: number, approvedV: number | undefined, changesV: numb
 function PlanVerdictSummary({ verdict }: { verdict: Verdict }) {
   const failed = verdict.checks.filter(checkFailed);
   const passed = verdict.checks.filter((c) => !checkFailed(c) && !c.deferred && c.met !== null);
+  const rows = [
+    ...failed.map((c) => ({ key: `${c.criterion}.${c.id}`, label: c.label, ok: false })),
+    ...passed.map((c) => ({ key: `${c.criterion}.${c.id}`, label: c.label, ok: true })),
+  ];
   return (
-    <details open={!verdict.passed} className="mb-3 rounded-[22px] border border-line bg-surface px-4 py-2.5 text-[13px] shadow-card">
-      <summary className={`cursor-pointer font-medium ${verdict.passed ? 'text-success' : 'text-danger'}`}>
-        <span className="inline-flex items-center gap-2">
-          <span>{verdict.passed ? 'Double-check passed' : 'Double-check failed'}</span>
-          {!verdict.passed && <Badge tone="danger" className="tabular-nums">{failed.length} to fix</Badge>}
-        </span>
-      </summary>
-      <div className="mt-2 flex flex-wrap gap-1.5">
-        {failed.map((c) => <Badge key={`${c.criterion}.${c.id}`} tone="warning">{`✗ ${c.label}`}</Badge>)}
-        {passed.map((c) => <Badge key={`${c.criterion}.${c.id}`} tone="success">{`✓ ${c.label}`}</Badge>)}
-      </div>
-    </details>
+    <DisclosureCard
+      title={verdict.passed ? 'Double-check passed' : 'Double-check failed'}
+      defaultOpen={!verdict.passed}
+      meta={verdict.passed ? <StatusMark mark="ok" label="Passed" /> : <Badge tone="danger" className="tabular-nums">{failed.length} to fix</Badge>}
+      className="mb-3"
+    >
+      <VerdictCheckRows rows={rows} />
+    </DisclosureCard>
   );
 }
 
 function PlanStatusBadge({ version, approvedV, changesV, canReview }: { version: number; approvedV?: number; changesV?: number; canReview: boolean }) {
-  if (approvedV === version) return <Badge tone="success">Approved</Badge>;
+  if (approvedV === version) return null;
   if (canReview) return <Badge tone="warning">Awaiting approval</Badge>;
   if (changesV === version) return <Badge tone="warning">Changes requested</Badge>;
   return null;

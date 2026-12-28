@@ -92,7 +92,7 @@ test('promoting asks first, then posts the shown version', async () => {
 
 test('Agents is a bottom-bar choice, not a default', async () => {
   open('#/settings');
-  expect(await screen.findByRole('checkbox', { name: 'Agents' })).not.toBeChecked();
+  expect(await screen.findByRole('switch', { name: 'Agents' })).not.toBeChecked();
   expect(within(screen.getAllByRole('navigation', { name: 'Main' })[1]!).queryByRole('link', { name: 'Agents' })).toBeNull();
 });
 

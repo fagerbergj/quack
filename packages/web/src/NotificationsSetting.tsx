@@ -1,8 +1,7 @@
 import { useEffect, useState } from 'react';
 import { SignInExpired } from './auth.ts';
 import { disablePush, enablePush, PushError, pushState, testPush, type PushState } from './push.ts';
-
-const btn = 'min-h-11 cursor-pointer rounded-xl border border-line-strong bg-surface px-4 text-sm font-medium text-ink hover:bg-soft disabled:cursor-default disabled:opacity-50';
+import { Alert, Button, Card, Section } from './ui/index.ts';
 
 const NOTE: Record<PushState, string> = {
   install: 'On iPhone and iPad, add quack to your Home Screen, then open it from there to turn on notifications.',
@@ -33,24 +32,29 @@ export function NotificationsSetting() {
     }
   };
   return (
-    <fieldset className="m-0 min-w-0 rounded-[18px] border border-line bg-surface p-3.5 shadow-card">
-      <legend className="px-1 text-xs font-semibold tracking-wider text-muted uppercase">Notifications</legend>
-      <p className="m-0 mb-2 text-[13.5px] text-ink-2">{state ? NOTE[state] : 'Checking this device.'}</p>
-      <div className="flex flex-wrap gap-2">
-        {state === 'off' && <button type="button" disabled={busy} onClick={() => run(enablePush)} className={btn}>Turn on</button>}
-        {state === 'on' && (
-          <>
-            <button type="button" disabled={busy} onClick={() => run(testPush)} className={btn}>Send a test</button>
-            <button type="button" disabled={busy} onClick={() => run(disablePush)} className={btn}>Turn off</button>
-          </>
+    <Section title="Notifications">
+      <Card className="flex flex-col gap-3">
+        <p className="m-0 text-[13.5px] text-ink-2">{state ? NOTE[state] : 'Checking this device.'}</p>
+        {(state === 'off' || state === 'on') && (
+          <div className="flex flex-wrap gap-2">
+            {state === 'off' && <Button variant="primary" disabled={busy} onClick={() => run(enablePush)}>Turn on</Button>}
+            {state === 'on' && (
+              <>
+                <Button variant="secondary" disabled={busy} onClick={() => run(testPush)}>Send a test</Button>
+                <Button variant="ghost" disabled={busy} onClick={() => run(disablePush)}>Turn off</Button>
+              </>
+            )}
+          </div>
         )}
-      </div>
-      {error && (
-        <p role="alert" title={error.detail} className="m-0 mt-2 text-[13.5px] text-danger">
-          <span aria-hidden="true">{`${error.message}. ${error.remedy}`}</span>
-          <span className="sr-only">{`${error.message}. ${error.detail}`}</span>
-        </p>
-      )}
-    </fieldset>
+        {error && (
+          <Alert>
+            <span title={error.detail} className="block">
+              <span aria-hidden="true">{`${error.message}. ${error.remedy}`}</span>
+              <span className="sr-only">{`${error.message}. ${error.detail}`}</span>
+            </span>
+          </Alert>
+        )}
+      </Card>
+    </Section>
   );
 }

@@ -14,10 +14,10 @@ const VARIANTS: Record<ButtonVariant, string> = {
 
 const SIZES: Record<ButtonSize, string> = {
   md: 'min-h-11 px-3.5 text-[13.5px] sm:min-h-[34px] sm:text-[13px]',
-  sm: 'min-h-9 px-2.5 text-xs sm:min-h-[30px]',
+  sm: 'min-h-11 px-2.5 text-xs sm:min-h-[30px]',
 };
 
-const ICON_SIZES = { sm: 'h-9 w-9', md: 'h-11 w-11' } as const;
+const ICON_SIZES = { sm: 'h-11 w-11 sm:h-9 sm:w-9', md: 'h-11 w-11' } as const;
 
 /** Standard action button with mobile-first touch targets and Mallard semantic variants. */
 export function Button({ variant = 'secondary', size = 'md', type = 'button', className = '', ...rest }: {

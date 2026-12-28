@@ -2,7 +2,9 @@ import { useState } from 'react';
 import { isDecisionApi, PROVIDER_APIS } from '@quack/sdk/config-schema';
 import { ConfirmDialog } from '../Dialog.tsx';
 import { errMsg, plural } from '../format.ts';
-import { Alert, Badge, Button, Card, EmptyState, Field, Section, ToggleChip } from '../ui/index.ts';
+import {
+  ActionMenu, Alert, Button, Card, EmptyState, Field, IconTile, ListCard, MenuDivider, MenuItem, Section, StatusMark, StatusStrip, ToggleChip,
+} from '../ui/index.ts';
 import {
   deleteProvider, testProvider, upsertProvider,
   type ConfigSnapshot, type ProviderApi, type ProviderConfigView, type ProviderModelDef, type ProviderTestResult, type SecretWrite,
@@ -25,6 +27,16 @@ export const API_LABELS: Record<ProviderApi, string> = {
   'llama-cpp-classify': 'llama.cpp Classify',
   'pi-decision': 'Pi Decision',
 };
+
+function ProviderIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3" y="4" width="18" height="6" rx="2" />
+      <rect x="3" y="14" width="18" height="6" rx="2" />
+      <path d="M7 7h.01M7 17h.01" />
+    </svg>
+  );
+}
 
 export function resolvedApis(p?: Pick<ProviderConfigView, 'api' | 'apis'>): ProviderApi[] {
   if (p?.apis?.length) return [...p.apis];
@@ -106,27 +118,41 @@ export function ProviderIdentityFields({ id, name, baseUrl, idDisabled = false, 
   );
 }
 
-/** Shared connection test result panel showing latency, model count, and capability warnings. */
+/** Shared connection test result strip showing latency, model count, and capability notes. */
 export function ProviderTestBanner({ result, onImportModels }: { result: ProviderTestResult; onImportModels?: () => void }) {
   const noTools = result.models.filter((m) => m.toolsSupported === false);
   const missingCtx = result.models.filter((m) => !m.contextWindow);
+  const count = result.models.length;
   return (
-    <div role="status" className={`flex flex-col gap-1.5 rounded-xl border px-3 py-2.5 text-xs ${result.ok ? 'border-line bg-success-bg text-success' : 'border-danger-line bg-danger-bg text-danger'}`}>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="font-semibold" title={`${result.latencyMs} ms`}>{result.ok ? 'Connected' : 'Connection failed'}</span>
-        {result.ok && result.models.length > 0 && <span className="tabular-nums">{plural(result.models.length, 'model')} discovered</span>}
-      </div>
-      {result.detail && <p className="m-0 text-ink-2">{result.detail}</p>}
+    <div className="flex flex-col gap-1.5">
+      <StatusStrip
+        tone={result.ok ? 'success' : 'danger'}
+        message={(
+          <span className="inline-flex min-w-0 items-center gap-2">
+            <span className="font-semibold text-ink" title={`${result.latencyMs} ms`}>
+              {result.ok ? 'Connected' : 'Connection failed'}
+            </span>
+            {result.ok && count > 0 ? (
+              <span className="truncate text-muted tabular-nums">{plural(count, 'model')} discovered</span>
+            ) : result.detail ? (
+              <span className="truncate text-muted">{result.detail}</span>
+            ) : null}
+          </span>
+        )}
+        actionLabel={result.ok && count > 0 && onImportModels ? `Import ${count} discovered models` : undefined}
+        onAction={onImportModels}
+      />
       {result.ok && noTools.length > 0 && (
-        <p className="m-0 text-warning">Warning: {noTools.length} discovered {noTools.length === 1 ? 'model does' : 'models do'} not report tool calling support.</p>
+        <StatusStrip
+          tone="warning"
+          message={`${noTools.length} discovered ${noTools.length === 1 ? 'model does' : 'models do'} not report tool calling support.`}
+        />
       )}
       {result.ok && missingCtx.length > 0 && (
-        <p className="m-0 text-warning">Note: {missingCtx.length} discovered {missingCtx.length === 1 ? 'model did' : 'models did'} not report a context window size.</p>
-      )}
-      {result.ok && result.models.length > 0 && onImportModels && (
-        <div className="pt-0.5">
-          <Button size="sm" variant="secondary" onClick={onImportModels}>Import {result.models.length} discovered models</Button>
-        </div>
+        <StatusStrip
+          tone="warning"
+          message={`${missingCtx.length} discovered ${missingCtx.length === 1 ? 'model did' : 'models did'} not report a context window size.`}
+        />
       )}
     </div>
   );
@@ -159,17 +185,17 @@ function ProviderModelsEditor({ models, hide, onToggleHide, onSetCapacity, onRem
     <div className="flex flex-col gap-2">
       <span className="text-xs font-medium text-ink-2">Models</span>
       {modelIds.length > 0 && (
-        <ul className="m-0 flex list-none flex-col divide-y divide-line rounded-xl border border-line bg-soft/40 p-0">
+        <ul className="m-0 flex list-none flex-col divide-y divide-line border-t border-b border-line p-0">
           {modelIds.map((mId) => {
             const hidden = hide.includes(mId);
             const def = models[mId];
             return (
-              <li key={mId} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
-                <div className="flex min-w-0 flex-wrap items-center gap-2">
-                  <span className={`font-mono text-ink ${hidden ? 'line-through opacity-60' : ''}`}>{mId}</span>
-                  {def?.contextWindow && <Badge tone="neutral">{Math.round(def.contextWindow / 1000)}k ctx</Badge>}
+              <li key={mId} className="flex items-center justify-between gap-2 py-2 text-xs">
+                <div className="flex min-w-0 flex-1 items-baseline gap-2">
+                  <span className={`truncate font-mono text-[13px] text-ink ${hidden ? 'line-through opacity-60' : ''}`}>{mId}</span>
+                  {def?.contextWindow && <span className="flex-none text-xs text-muted tabular-nums">{Math.round(def.contextWindow / 1000)}k</span>}
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-none items-center gap-1.5">
                   <input
                     type="number" min={0} step={1} aria-label={`Capacity override for ${mId}`}
                     title="Optional per-model capacity override (0 = ungated, empty = inherit provider)"
@@ -180,10 +206,12 @@ function ProviderModelsEditor({ models, hide, onToggleHide, onSetCapacity, onRem
                       const n = Number(raw);
                       if (Number.isInteger(n) && n >= 0) onSetCapacity(mId, n);
                     }}
-                    className="focus-ring h-7 w-16 rounded-lg border border-line bg-surface px-2 text-xs text-ink tabular-nums"
+                    className="focus-ring min-h-11 w-16 rounded-[10px] border border-line bg-soft px-2 text-xs text-ink tabular-nums transition focus:border-accent focus:bg-surface sm:min-h-[30px]"
                   />
-                  <Button size="sm" variant="ghost" onClick={() => onToggleHide(mId)}>{hidden ? 'Show' : 'Hide'}</Button>
-                  <Button size="sm" variant="ghost" onClick={() => onRemoveModel(mId)}>Remove</Button>
+                  <ActionMenu label={`Actions for ${mId}`}>
+                    <MenuItem onSelect={() => onToggleHide(mId)}>{hidden ? 'Show' : 'Hide'}</MenuItem>
+                    <MenuItem tone="danger" onSelect={() => onRemoveModel(mId)}>Remove</MenuItem>
+                  </ActionMenu>
                 </div>
               </li>
             );
@@ -280,25 +308,25 @@ function ProviderEditor({ provider, isNew, highlightField, onCancel, onSaved }: 
         onRemoveModel={(id) => setDraft((d) => { const next = { ...d.models }; delete next[id]; return { ...d, models: next, hide: d.hide.filter((x) => x !== id) }; })}
       />
 
-      <details open={openAdvanced} className="rounded-xl border border-line bg-soft/30 px-3 py-2">
-        <summary className="flex cursor-pointer list-none items-center gap-1.5 text-xs font-semibold text-ink-2 [&::-webkit-details-marker]:hidden">
+      <details open={openAdvanced} className="border-t border-line pt-2.5">
+        <summary className="focus-ring flex min-h-11 cursor-pointer list-none items-center gap-1.5 text-xs font-semibold text-ink-2 hover:text-ink sm:min-h-8 [&::-webkit-details-marker]:hidden">
           <span className="chev inline-block transition-transform" aria-hidden="true">▸</span>Advanced
         </summary>
-        <div className="mt-3 flex flex-col gap-3">
+        <div className="mt-2.5 flex flex-col gap-3">
           <ProtocolChips apis={draft.apis} hint="Select all wire protocols this endpoint serves (chat completions and/or decision models)." onToggle={(proto) => setDraft((d) => ({ ...d, apis: toggleProtocolList(d.apis, proto) }))} />
           <Field label="Concurrency capacity" type="number" min={1} value={draft.capacity} placeholder="Unlimited" onChange={(e) => setDraft((d) => ({ ...d, capacity: e.target.value }))} className="w-full sm:max-w-[220px]" />
         </div>
       </details>
 
       {error && <Alert>{error}</Alert>}
-      <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-        <Button size="sm" variant="ghost" disabled={saving} onClick={onCancel}>{isNew ? 'Cancel' : 'Close'}</Button>
-        {(isNew || dirty) && (
+      {(isNew || dirty) && (
+        <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+          {isNew && <Button size="sm" variant="ghost" disabled={saving} onClick={onCancel}>Cancel</Button>}
           <Button size="sm" variant="primary" disabled={saving} onClick={() => void handleSave()}>
             {saving ? 'Saving…' : isNew ? 'Add provider' : 'Save provider'}
           </Button>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -333,7 +361,7 @@ export function ProvidersSection({ snapshot, focusedProvider, highlightField, on
   return (
     <div className="flex min-w-0 flex-col gap-5">
       {error && <Alert>{error}</Alert>}
-      {notice && <p role="status" className="m-0 rounded-xl bg-success-bg px-3.5 py-2.5 text-sm text-success">{notice}</p>}
+      {notice && <StatusStrip tone="success" message={notice} />}
 
       <Section title="Model providers" label="Model providers" action={<Button size="sm" variant="primary" onClick={() => { setAdding((v) => !v); setExpandedId(null); }}>{adding ? 'Close' : 'Add provider'}</Button>}>
         {adding && (
@@ -345,38 +373,48 @@ export function ProvidersSection({ snapshot, focusedProvider, highlightField, on
         {snapshot.providers.length === 0 && !adding ? (
           <EmptyState title="No model providers configured" detail="Add a local or hosted provider to discover models and start sessions." action={<Button size="sm" variant="primary" onClick={() => setAdding(true)}>Add provider</Button>} />
         ) : (
-          <div className="flex flex-col gap-2.5">
+          <ListCard>
             {snapshot.providers.map((p) => {
               const isOpen = activeExpanded === p.id;
               const keyInfo = secretRefBadge(p.apiKey, 'No API key');
+              const unresolvedKey = Boolean(p.apiKey && p.apiKey.source !== 'stored' && !p.apiKey.resolved);
               const fieldPrefix = `providers.${p.id}`;
+              const protoTip = `${p.id} (${resolvedApis(p).map((proto) => API_LABELS[proto]).join(', ')})`;
               return (
-                <Card key={p.id} data-field-key={fieldPrefix} className={`flex flex-col gap-3 ${highlightField?.startsWith(fieldPrefix) ? 'ring-2 ring-accent/60' : ''}`}>
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-[14.5px] font-semibold text-ink">{p.name}</span>
-                        <Badge tone="neutral" className="font-mono text-[11px]">{p.id}</Badge>
-                        {resolvedApis(p).map((proto) => <Badge key={proto} tone="neutral" className="text-[11px]">{API_LABELS[proto]}</Badge>)}
-                        <Badge tone={p.apiKey?.source === 'stored' ? 'success' : keyInfo.tone} className="text-[11px]">{keyInfo.text}</Badge>
-                        <span className="text-xs text-muted tabular-nums">{plural(Object.keys(p.models).length, 'model')}</span>
-                      </div>
-                      <p className="m-0 mt-0.5 truncate font-mono text-xs text-muted">{p.baseUrl}</p>
-                    </div>
-                    <div className="flex flex-none items-center gap-1">
-                      <Button size="sm" variant="secondary" onClick={() => setExpandedId(isOpen ? null : p.id)}>{isOpen ? 'Close' : 'Configure'}</Button>
-                      <Button size="sm" variant="ghost" onClick={() => setConfirmDelete(p)} className="text-muted hover:text-danger">Remove</Button>
-                    </div>
+                <li key={p.id} data-field-key={fieldPrefix} className={highlightField?.startsWith(fieldPrefix) ? 'ring-2 ring-accent/60' : undefined}>
+                  <div className="flex items-center gap-1 px-3 py-2 sm:px-4">
+                    <button
+                      type="button"
+                      aria-expanded={isOpen}
+                      onClick={() => setExpandedId(isOpen ? null : p.id)}
+                      className="focus-ring flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-[10px] border-0 bg-transparent px-1 py-1 text-left transition hover:bg-soft/60"
+                    >
+                      <IconTile tone={unresolvedKey ? 'warning' : 'accent'}><ProviderIcon /></IconTile>
+                      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                        <span className="truncate text-[14.5px] font-semibold text-ink" title={protoTip}>{p.name}</span>
+                        <span className="truncate font-mono text-xs text-muted">{p.baseUrl}</span>
+                      </span>
+                      <span className="flex flex-none items-center gap-2">
+                        <span className="hidden text-xs text-muted tabular-nums sm:inline">{plural(Object.keys(p.models).length, 'model')}</span>
+                        {unresolvedKey && <StatusMark mark="need" label={keyInfo.text} />}
+                        <span aria-hidden="true" className={`text-[18px] leading-none text-muted transition-transform ${isOpen ? 'rotate-90' : ''}`}>›</span>
+                      </span>
+                    </button>
+                    <ActionMenu label={`Actions for ${p.name}`}>
+                      <MenuItem onSelect={() => setExpandedId(isOpen ? null : p.id)}>{isOpen ? 'Close' : 'Configure'}</MenuItem>
+                      <MenuDivider />
+                      <MenuItem tone="danger" onSelect={() => setConfirmDelete(p)}>Remove</MenuItem>
+                    </ActionMenu>
                   </div>
                   {isOpen && (
-                    <div className="border-t border-line pt-3">
+                    <div className="border-t border-line px-4 pt-3 pb-4">
                       <ProviderEditor provider={p} isNew={false} highlightField={highlightField} onCancel={() => setExpandedId(null)} onSaved={(next) => { onSnapshot(next); setNotice(`Saved provider ${p.name}.`); }} />
                     </div>
                   )}
-                </Card>
+                </li>
               );
             })}
-          </div>
+          </ListCard>
         )}
       </Section>
 

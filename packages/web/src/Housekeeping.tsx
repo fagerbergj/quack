@@ -1,21 +1,21 @@
 import { useId, useState, type ReactNode, type SubmitEvent } from 'react';
 import { Dialog } from './Dialog.tsx';
 import { errMsg } from './format.ts';
-import { Button } from './ui/index.ts';
+import { Alert, Button, Field } from './ui/index.ts';
 
 export function Modal({ title, onClose, onSubmit, children, action, danger, busy, error }: {
   title: string; onClose: () => void; onSubmit: () => void; children: ReactNode; action: string; danger?: boolean; busy: boolean; error: string;
 }) {
   const id = useId();
   return (
-    <Dialog labelledBy={id} onClose={onClose} className="fixed inset-x-3 top-1/2 z-50 mx-auto max-w-md -translate-y-1/2 rounded-xl border border-line bg-surface p-4 shadow-float">
+    <Dialog labelledBy={id} onClose={onClose} className="fixed inset-x-3 top-1/2 z-50 mx-auto max-w-md -translate-y-1/2 rounded-[24px] border border-line bg-surface p-5 shadow-lift">
       <form onSubmit={(e: SubmitEvent) => { e.preventDefault(); onSubmit(); }} className="flex flex-col gap-3">
         <h2 id={id} className="m-0 font-sans text-base font-semibold text-ink">{title}</h2>
         {children}
-        {error && <p role="alert" className="m-0 text-[13px] text-danger">{error}</p>}
+        {error && <Alert>{error}</Alert>}
         <div className="flex justify-end gap-2">
-          <Button variant="ghost" size="sm" onClick={onClose}>Cancel</Button>
-          <Button type="submit" variant={danger ? 'danger' : 'primary'} size="sm" disabled={busy}>{action}</Button>
+          <Button variant="ghost" size="md" onClick={onClose}>Cancel</Button>
+          <Button type="submit" variant={danger ? 'danger' : 'primary'} size="md" disabled={busy}>{action}</Button>
         </div>
       </form>
     </Dialog>
@@ -38,10 +38,7 @@ export function RenameDialog({ current, save, onClose }: { current: string; save
   const { busy, error, go } = useAction(() => save(title), onClose);
   return (
     <Modal title="Rename session" onClose={onClose} onSubmit={go} action="Save" busy={busy} error={error}>
-      <label className="flex flex-col gap-1 text-[13px] text-muted">
-        Title
-        <input autoFocus value={title} maxLength={120} onChange={(e) => setTitle(e.target.value)} className="focus-ring min-h-11 rounded-xl border border-line bg-surface px-3 text-[15px] text-ink" />
-      </label>
+      <Field label="Title" autoFocus value={title} maxLength={120} onChange={(e) => setTitle(e.target.value)} />
       <p className="m-0 text-xs text-muted">Leave it empty to use the first message.</p>
     </Modal>
   );
