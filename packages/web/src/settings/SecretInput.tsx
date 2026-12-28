@@ -53,8 +53,8 @@ function SecretPairedBox({ id, label, hideLabel, source, text, current, disabled
   const showDot = Boolean(current && !isDirty && source === current.source && current.source !== 'stored');
   const locked = disabled || busy;
   return (
-    <div className="flex min-w-0 flex-1 items-center overflow-hidden rounded-[10px] border border-line bg-soft transition focus-within:border-accent focus-within:bg-surface">
-      <select aria-label={`${label} source`} value={source} disabled={locked} onChange={(e) => onSourceChange(e.target.value as SecretSource)} className="min-h-10 shrink-0 cursor-pointer border-0 border-r border-line bg-transparent px-2.5 text-xs font-medium text-ink-2 focus:outline-none disabled:cursor-default disabled:opacity-50 sm:min-h-[34px]">
+    <div className="focus-ring flex min-h-11 min-w-0 flex-1 items-center overflow-hidden rounded-[10px] border border-line bg-soft transition focus-within:border-accent focus-within:bg-surface sm:min-h-[34px]">
+      <select aria-label={`${label} source`} value={source} disabled={locked} onChange={(e) => onSourceChange(e.target.value as SecretSource)} className="focus-ring min-h-11 shrink-0 cursor-pointer border-0 border-r border-line bg-transparent px-2.5 text-xs font-medium text-ink-2 focus-visible:outline-offset-[-2px] disabled:cursor-default disabled:opacity-50 sm:min-h-[34px]">
         {SOURCE_OPTIONS.map(([val, textLabel]) => <option key={val} value={val}>{textLabel}</option>)}
       </select>
       <input
@@ -62,11 +62,11 @@ function SecretPairedBox({ id, label, hideLabel, source, text, current, disabled
         autoComplete={isStored ? 'new-password' : 'off'} autoCorrect="off" autoCapitalize="off" spellCheck={false}
         data-1p-ignore data-lpignore="true" data-bwignore="true" value={text} disabled={locked}
         placeholder={placeholderFor(source, current)} onChange={(e) => onTextChange(e.target.value)}
-        className={`min-h-10 min-w-0 flex-1 border-0 bg-transparent px-2.5 text-[14px] text-ink placeholder:text-muted focus:outline-none disabled:opacity-50 sm:min-h-[34px] sm:text-[13px] ${isStored ? '' : 'font-mono'}`}
+        className={`min-h-11 min-w-0 flex-1 border-0 bg-transparent px-2.5 text-[14px] text-ink placeholder:text-muted focus:outline-none disabled:opacity-50 sm:min-h-[34px] sm:text-[13px] ${isStored ? '' : 'font-mono'}`}
       />
       {showDot && current && <SavedStatusDot current={current} />}
       {current && !disabled && (
-        <button type="button" aria-label={`Clear ${label}`} title={`Clear ${label}`} disabled={busy} onClick={onClear} className="focus-ring grid size-8 flex-none cursor-pointer place-items-center border-0 bg-transparent text-sm text-muted hover:text-ink disabled:opacity-40">
+        <button type="button" aria-label={`Clear ${label}`} title={`Clear ${label}`} disabled={busy} onClick={onClear} className="focus-ring grid h-11 w-11 flex-none cursor-pointer place-items-center border-0 bg-transparent text-sm text-muted hover:text-ink focus-visible:outline-offset-[-2px] disabled:opacity-40 sm:h-8 sm:w-8">
           ×
         </button>
       )}

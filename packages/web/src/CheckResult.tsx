@@ -24,7 +24,7 @@ export function CheckResult({ verdict, open, summary }: { verdict: Verdict; open
   );
   return (
     <details open={open} className="text-[13px]">
-      <summary className={`flex min-h-11 cursor-pointer list-none items-center gap-2 lg:min-h-8 [&::-webkit-details-marker]:hidden ${verdict.passed ? 'text-success' : 'text-danger'}`}>
+      <summary className={`focus-ring flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-lg sm:min-h-8 [&::-webkit-details-marker]:hidden ${verdict.passed ? 'text-success' : 'text-danger'}`}>
         {chev}<span>{summary ?? headline(verdict, failed.length)}</span>
       </summary>
       <div className="ml-[18px] flex flex-col gap-2 text-ink">
@@ -118,7 +118,7 @@ export function CheckProgress({ checks }: { checks: Live['checks'] }) {
       </ul>
       {done.length > 0 && (
         <details>
-          <summary title={doneSummary(done)} className="flex min-h-11 cursor-pointer list-none items-center gap-1.5 text-muted hover:text-ink lg:min-h-8 [&::-webkit-details-marker]:hidden">
+          <summary title={doneSummary(done)} className="focus-ring flex min-h-11 cursor-pointer list-none items-center gap-1.5 rounded-lg text-muted hover:text-ink sm:min-h-8 [&::-webkit-details-marker]:hidden">
             <span>Done</span>{' '}<span className="font-normal tabular-nums">{done.length}</span>
           </summary>
           <ul aria-label="Checks done" className="m-0 flex list-none flex-col p-0">

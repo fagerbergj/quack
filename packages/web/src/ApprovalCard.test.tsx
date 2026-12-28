@@ -16,9 +16,11 @@ test('ApprovalCard renders approvalSummary and a scannable expandable preview li
   expect(describe({ summary: 'Fallback summary' })).toBe('Fallback summary');
 
   render(<ApprovalCard sessionKey="home:main" title="quack" a={{ id: 'ask-1', tool: 'gmail_trash', args, requestedAt: T0 }} now={T0} done={vi.fn()} />);
-  for (const t of ['Move 8 emails to Trash (me@gmail.com)', 'Why it paused', 'What happens next', 'High risk', 'Promo email #1', 'deals1@store.example']) {
+  for (const t of ['Move 8 emails to Trash (me@gmail.com)', 'High risk', 'Promo email #1', 'deals1@store.example']) {
     expect(screen.getByText(t)).toBeInTheDocument();
   }
+  expect(screen.queryByText('Why it paused')).not.toBeInTheDocument();
+  expect(screen.queryByText('What happens next')).not.toBeInTheDocument();
   expect(screen.queryByText('Promo email #7')).not.toBeInTheDocument();
 
   fireEvent.click(screen.getByRole('button', { name: 'Show all 8 items (+2 more)' }));
@@ -112,9 +114,9 @@ test('Needs stratifies high-risk vs routine approvals, batches routine selection
   expect(screen.getByRole('heading', { name: 'Routine 2' })).toBeInTheDocument();
 
   const highCard = screen.getByRole('heading', { name: 'Force push release branch' }).closest('section')!;
-  expect(within(highCard).queryByRole('checkbox')).toBeNull();
-  expect(screen.getByRole('checkbox', { name: 'Select approval Label 4 receipts' })).toBeInTheDocument();
-  expect(screen.getByRole('checkbox', { name: 'Select approval Archive 3 newsletters' })).toBeInTheDocument();
+  expect(within(highCard).queryByRole('switch')).toBeNull();
+  expect(screen.getByRole('switch', { name: 'Select approval Label 4 receipts' })).toBeInTheDocument();
+  expect(screen.getByRole('switch', { name: 'Select approval Archive 3 newsletters' })).toBeInTheDocument();
 
   const qCard = screen.getByRole('region', { name: 'Question' });
   expect(within(qCard).getByText('Suggested')).toBeInTheDocument();

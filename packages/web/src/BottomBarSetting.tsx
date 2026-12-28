@@ -1,11 +1,12 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { MAX_PICKS, PAGES, saveBar, storedBar } from './bottomBar.ts';
+import { IconButton, ListCard, Section, Switch } from './ui/index.ts';
 
-const row = 'flex min-h-12 items-center gap-3 border-t border-line pl-3.5 pr-1.5 text-[15px]';
-const move = 'grid size-11 flex-none cursor-pointer place-items-center rounded-lg border-0 bg-transparent text-ink-2 hover:bg-soft disabled:cursor-default disabled:opacity-30';
-const fixed = 'flex min-h-12 items-center gap-3 px-3.5 text-[15px] text-muted';
+const ROW = 'flex min-h-12 items-center gap-2 px-3.5 py-1.5 sm:px-4';
+const FIXED = 'flex min-h-12 items-center justify-between gap-3 px-3.5 py-2 text-[14px] text-muted sm:px-4';
 
 export function BottomBarSetting() {
+  const baseId = useId();
   const [picked, setPicked] = useState(storedBar);
   const set = (next: string[]) => {
     setPicked(next);
@@ -19,31 +20,38 @@ export function BottomBarSetting() {
   const label = (route: string) => PAGES.find((p) => p.route === route)!.label;
   const full = picked.length >= MAX_PICKS;
   return (
-    <fieldset className="m-0 min-w-0 rounded-[18px] border border-line bg-surface p-3.5 shadow-card">
-      <legend className="px-1 text-xs font-semibold tracking-wider text-muted uppercase">Navigation</legend>
-      <p className="m-0 mb-2 text-[13.5px] text-ink-2">Pick up to three for the sidebar on desktop and the bottom bar on a phone. Home and More are always there.</p>
-      <div className="overflow-hidden rounded-xl border border-line">
-        <div className={fixed}><span className="flex-1">Home</span><span className="text-[12.5px]">Always first</span></div>
-        {picked.map((route, i) => (
-          <div key={route} className={row}>
-            <label className="flex min-h-11 flex-1 cursor-pointer items-center gap-3">
-              <input type="checkbox" checked onChange={() => set(picked.filter((r) => r !== route))} className="size-5 accent-accent" />
-              {label(route)}
-            </label>
-            <button type="button" aria-label={`Move ${label(route)} up`} disabled={i === 0} onClick={() => shift(i, -1)} className={move}>↑</button>
-            <button type="button" aria-label={`Move ${label(route)} down`} disabled={i === picked.length - 1} onClick={() => shift(i, 1)} className={move}>↓</button>
-          </div>
-        ))}
-        {PAGES.filter((p) => !picked.includes(p.route)).map((p) => (
-          <div key={p.route} className={row}>
-            <label className={`flex min-h-11 flex-1 items-center gap-3 ${full ? 'cursor-default text-muted' : 'cursor-pointer'}`}>
-              <input type="checkbox" checked={false} disabled={full} onChange={() => set([...picked, p.route])} className="size-5 accent-accent" />
-              {p.label}
-            </label>
-          </div>
-        ))}
-        <div className={`${fixed} border-t border-line`}><span className="flex-1">More</span><span className="text-[12.5px]">Always last</span></div>
-      </div>
-    </fieldset>
+    <Section title="Navigation" action={<span className="text-xs tabular-nums text-muted">{picked.length}/{MAX_PICKS} pinned</span>}>
+      <ListCard>
+        <li className={FIXED}><span>Home</span><span className="text-xs">Always first</span></li>
+        {picked.map((route, i) => {
+          const id = `${baseId}-${route}`;
+          const name = label(route);
+          return (
+            <li key={route} className={ROW}>
+              <label htmlFor={id} className="flex min-h-11 min-w-0 flex-1 cursor-pointer items-center text-[14px] font-medium text-ink sm:min-h-9">
+                {name}
+              </label>
+              <div className="flex flex-none items-center gap-0.5">
+                <IconButton size="sm" label={`Move ${name} up`} disabled={i === 0} onClick={() => shift(i, -1)}>↑</IconButton>
+                <IconButton size="sm" label={`Move ${name} down`} disabled={i === picked.length - 1} onClick={() => shift(i, 1)}>↓</IconButton>
+              </div>
+              <Switch id={id} checked onChange={() => set(picked.filter((r) => r !== route))} />
+            </li>
+          );
+        })}
+        {PAGES.filter((p) => !picked.includes(p.route)).map((p) => {
+          const id = `${baseId}-${p.route}`;
+          return (
+            <li key={p.route} className={ROW}>
+              <label htmlFor={id} className={`flex min-h-11 min-w-0 flex-1 items-center text-[14px] font-medium sm:min-h-9 ${full ? 'cursor-default text-muted' : 'cursor-pointer text-ink'}`}>
+                {p.label}
+              </label>
+              <Switch id={id} checked={false} disabled={full} onChange={() => set([...picked, p.route])} />
+            </li>
+          );
+        })}
+        <li className={FIXED}><span>More</span><span className="text-xs">Always last</span></li>
+      </ListCard>
+    </Section>
   );
 }

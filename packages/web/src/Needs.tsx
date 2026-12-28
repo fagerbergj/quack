@@ -7,14 +7,12 @@ import { titleOf } from './kinds.ts';
 import { askTag, syncNotifications } from './notifications.ts';
 import { QuestionCard } from './Questions.tsx';
 import { age, failedLine, needId, type Row } from './sessions.ts';
-import { StatusMark, type Mark } from './StatusIcon.tsx';
-import { Badge, Button, EmptyState, ListCard, TabBar, type BadgeTone } from './ui/index.ts';
+import { Alert, Badge, Button, Card, EmptyState, Field, ListCard, StatusMark, StatusStrip, Switch, TabBar, type BadgeTone, type Mark } from './ui/index.ts';
 import { useLoad } from './useLoad.ts';
 
 export type ApprovalRisk = 'high' | 'routine';
 export type ApprovalOutcome = { decision: 'approve' | 'reject'; reason?: string };
 
-const card = 'flex flex-col gap-3 rounded-xl border p-4';
 const PREVIEW_LIMIT = 6, MAX_HEADLINE = 120, TOAST_MS = 6_000;
 const INLINE_LABEL_SPLIT = /(?:^|(?<=[.!?])\s+)(?=[A-Z][a-z]+(?:\s+[a-z]+){0,2}:\s)/;
 const LABELED_BLOCK = /^([A-Z][A-Za-z0-9 ]{1,24}):\s+([\s\S]+)$/;
@@ -22,17 +20,9 @@ const HIGH_RISK_TOOL = /(?:^|[_:\-\s/])(delete|del|trash|remove|rm|drop|purge|de
 const ROUTINE_TOOL = /(?:^|[_:\-\s/])(read|get|list|search|fetch|find|inspect|label|labels|tag|tags|archive|draft|hold|snooze|mark|mute|star|pin|triage|classify|summarize|digest)(?:$|[_:\-\s/])/i;
 const HIGH_RISK_SUMMARY = /^(?:delete|trash|remove|drop|purge|destroy|merge|push|send|post|publish|deploy|rotate|revoke|dismiss)\b/i;
 
-const RISK_META: Record<ApprovalRisk, { border: string; kicker: string; badge: string; tone: BadgeTone; why: string; next: string }> = {
-  high: {
-    border: 'border-l-danger', kicker: 'text-danger', badge: 'High risk', tone: 'danger',
-    why: 'This action can change external state or is hard to undo, so it paused for careful review.',
-    next: 'Approve to run it and resume the session, or reject with guidance.',
-  },
-  routine: {
-    border: 'border-l-warning', kicker: 'text-warning', badge: 'Routine', tone: 'neutral',
-    why: 'This non-destructive action paused for confirmation before continuing.',
-    next: 'Approve to run it and continue the session, or reject to skip it.',
-  },
+const RISK_META: Record<ApprovalRisk, { badge: string; tone: BadgeTone }> = {
+  high: { badge: 'High risk', tone: 'danger' },
+  routine: { badge: 'Routine', tone: 'neutral' },
 };
 
 type PreviewItem = { title: string; subtitle?: string };
@@ -104,16 +94,16 @@ function ApprovalPreview({ items }: { items: PreviewItem[] }) {
   const shown = all ? items : items.slice(0, PREVIEW_LIMIT);
   return (
     <div className="flex flex-col gap-1.5">
-      <ul className={`m-0 flex list-none flex-col divide-y divide-line rounded-xl border border-line bg-soft/60 p-0 ${all ? 'max-h-64 overflow-y-auto' : ''}`}>
+      <ul className={`m-0 flex list-none flex-col divide-y divide-line border-t border-line p-0 ${all ? 'max-h-64 overflow-y-auto' : ''}`}>
         {shown.map((item, i) => (
-          <li key={i} className="flex min-w-0 flex-col gap-0.5 px-3 py-2">
+          <li key={i} className="flex min-w-0 flex-col gap-0.5 py-2">
             <span className="text-[13px] font-medium text-ink [overflow-wrap:anywhere]" title={item.title}>{item.title}</span>
             {item.subtitle && <span className="text-[12.5px] leading-snug text-ink-2 [overflow-wrap:anywhere]" title={item.subtitle}>{item.subtitle}</span>}
           </li>
         ))}
       </ul>
       {items.length > PREVIEW_LIMIT && (
-        <button type="button" onClick={() => setAll((v) => !v)} className="min-h-9 self-start cursor-pointer border-0 bg-transparent p-0 text-[12.5px] text-link hover:underline lg:min-h-0">
+        <button type="button" onClick={() => setAll((v) => !v)} className="focus-ring min-h-11 self-start cursor-pointer rounded-lg border-0 bg-transparent p-0 text-[12.5px] text-link hover:underline sm:min-h-8">
           {all ? 'Show fewer' : `Show all ${items.length} items (+${items.length - shown.length} more)`}
         </button>
       )}
@@ -148,49 +138,38 @@ export function ApprovalCard({ sessionKey, title, a, now, done, inSession = fals
   const href = `#/s/${encodeURIComponent(sessionKey)}`;
 
   return (
-    <section id={needId(a.id)} aria-label="Approval" aria-busy={!!busy} className={`${card} border-line border-l-[3px] ${meta.border} ${selected ? 'bg-soft/40' : 'bg-surface'} shadow-card`}>
+    <Card as="section" id={needId(a.id)} aria-label="Approval" aria-busy={!!busy} className={`flex flex-col gap-3 ${selected ? 'border-accent/50 bg-soft/40' : ''}`}>
       <div className="flex flex-col gap-1">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             {risk === 'routine' && onToggleSelect && (
-              <input type="checkbox" checked={Boolean(selected)} onChange={onToggleSelect} aria-label={`Select approval ${headline ?? title}`} className="size-4 flex-none cursor-pointer accent-accent" />
+              <Switch checked={Boolean(selected)} onChange={() => onToggleSelect()} label={`Select approval ${headline ?? title}`} />
             )}
-            <span className={`text-[11px] font-semibold tracking-[.06em] uppercase ${meta.kicker}`}>Approval</span>
-            <Badge tone={meta.tone}>{meta.badge}</Badge>
+            <Badge tone={meta.tone} shape="tag">{meta.badge}</Badge>
           </div>
           <time className="whitespace-nowrap text-[12px] tabular-nums text-muted">{age(new Date(a.requestedAt).toISOString(), now)}</time>
         </div>
         {headline
           ? <h3 className="m-0 text-[15px] leading-snug font-semibold tracking-[-0.01em] text-ink [overflow-wrap:anywhere]">{headline}</h3>
-          : <a href={href} className="text-[15px] leading-snug font-semibold tracking-[-0.01em] text-ink no-underline [overflow-wrap:anywhere]">{`${title} wants to continue`}</a>}
-        {headline && !inSession && <a href={href} className="line-clamp-1 text-[12.5px] text-link no-underline hover:underline [overflow-wrap:anywhere]">{title}</a>}
+          : <a href={href} className="focus-ring text-[15px] leading-snug font-semibold tracking-[-0.01em] text-ink no-underline hover:underline [overflow-wrap:anywhere]">{`${title} wants to continue`}</a>}
+        {headline && !inSession && <a href={href} className="focus-ring line-clamp-1 text-[12.5px] text-link no-underline hover:underline [overflow-wrap:anywhere]">{title}</a>}
       </div>
 
       <ApprovalBody body={body} />
       <ApprovalPreview items={previewOf(a.args)} />
 
-      <dl className="m-0 grid gap-1.5 rounded-xl border border-line bg-soft/50 px-3 py-2 text-[12.5px]">
-        <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-2"><dt className="flex-none font-medium text-ink">Why it paused</dt><dd className="m-0 text-ink-2">{meta.why}</dd></div>
-        <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-2"><dt className="flex-none font-medium text-ink">What happens next</dt><dd className="m-0 text-ink-2">{meta.next}</dd></div>
-      </dl>
-
       <details className="text-[13px] text-ink-2">
-        <summary className="flex min-h-9 cursor-pointer list-none items-center gap-1.5 text-[12.5px] text-link lg:min-h-7 [&::-webkit-details-marker]:hidden">
+        <summary className="focus-ring flex min-h-11 cursor-pointer list-none items-center gap-1.5 rounded-lg text-[12.5px] text-link sm:min-h-8 [&::-webkit-details-marker]:hidden">
           <span aria-hidden="true" className="text-[10px]">▸</span>Raw parameters
         </summary>
-        <div className="mt-1.5 flex flex-col gap-1.5 rounded-xl border border-line bg-soft/40 p-2.5">
+        <div className="mt-1.5 flex flex-col gap-1.5 border-t border-line pt-2">
           <p className="m-0 font-mono text-[12px] text-ink-2">{a.tool}</p>
           {detailsArgs !== undefined && <Args value={detailsArgs} />}
         </div>
       </details>
 
-      {rejecting && (
-        <label className="flex flex-col gap-1 text-[13px] text-ink-2">
-          Reason
-          <input value={reason} onChange={(e) => setReason(e.target.value)} className="focus-ring min-h-11 rounded-[10px] border border-line-strong bg-canvas px-3 text-sm text-ink lg:min-h-9" />
-        </label>
-      )}
-      {error && <p role="alert" className="m-0 text-[13px] text-danger">{error}</p>}
+      {rejecting && <Field label="Reason" value={reason} onChange={(e) => setReason(e.target.value)} />}
+      {error && <Alert>{error}</Alert>}
 
       <div className="flex flex-wrap items-center gap-2 border-t border-line pt-2.5">
         {rejecting ? (
@@ -205,7 +184,7 @@ export function ApprovalCard({ sessionKey, title, a, now, done, inSession = fals
           </>
         )}
       </div>
-    </section>
+    </Card>
   );
 }
 
@@ -213,12 +192,15 @@ function FailedCard({ row, done }: { row: Row; done: () => void }) {
   const { run, busy, error } = useRunAgain(row.key, done);
   const title = titleOf(row);
   return (
-    <section aria-label="Failed run" className={`${card} border-danger-line bg-danger-bg`}>
-      <a href={`#/s/${encodeURIComponent(row.key)}`} className="text-[14.5px] font-semibold text-ink no-underline [overflow-wrap:anywhere]">{title}</a>
+    <Card as="section" aria-label="Failed run" className="flex flex-col gap-2.5">
+      <div className="flex items-center gap-2">
+        <StatusMark mark="bad" label="Failed" />
+        <a href={`#/s/${encodeURIComponent(row.key)}`} className="focus-ring min-w-0 flex-1 text-[14.5px] font-semibold text-ink no-underline hover:underline [overflow-wrap:anywhere]">{title}</a>
+      </div>
       <p className="m-0 text-[13px] text-danger [overflow-wrap:anywhere]">{failedLine(row.failures[0]!)}</p>
-      {error && <p role="alert" className="m-0 text-[13px] text-danger">{error}</p>}
+      {error && <Alert>{error}</Alert>}
       <span className="flex"><Button size="sm" variant="primary" aria-label={`Run ${title} again`} disabled={busy} onClick={run}>Run again</Button></span>
-    </section>
+    </Card>
   );
 }
 
@@ -229,7 +211,7 @@ const DECISION_META: Record<ResolvedEntry['decision'], { label: string; mark: Ma
 };
 
 function ResolvedAuditList({ entries, now }: { entries: ResolvedEntry[]; now: number }) {
-  if (!entries.length) return <EmptyState title="No resolved items yet" detail="Decisions made during this session appear here." />;
+  if (!entries.length) return <EmptyState title="No resolved items yet" />;
   return (
     <ListCard>
       {entries.map((entry) => {
@@ -278,27 +260,13 @@ function usePending(rows: Row[]) {
   return useLoad(() => (stamp ? listAsks('state:pending') : Promise.resolve(NO_ASKS)), [stamp], NO_ASKS);
 }
 
-function ToastBanner({ message, showResolved, onViewResolved, onDismiss }: {
-  message: string; showResolved: boolean; onViewResolved: () => void; onDismiss: () => void;
-}) {
-  return (
-    <div role="status" className="flex items-center justify-between gap-2 rounded-2xl border border-line-strong bg-surface px-3.5 py-2 text-[13px] text-ink shadow-card">
-      <span className="min-w-0 truncate">{message}</span>
-      <div className="flex flex-none items-center gap-1">
-        {showResolved && <Button size="sm" variant="ghost" onClick={onViewResolved} className="text-accent-ink">View resolved</Button>}
-        <Button size="sm" variant="ghost" aria-label="Dismiss feedback" onClick={onDismiss}>×</Button>
-      </div>
-    </div>
-  );
-}
-
 function WaitingSection({ highRisk, routine, questions, failed, selected, bulkBusy, now, titled, onToggleSelect, onToggleAll, onApproveSelected, onApprovalDone, onQuestionDone, onReload }: {
   highRisk: Ask[]; routine: Ask[]; questions: Ask[]; failed: Row[]; selected: ReadonlySet<string>; bulkBusy: boolean; now: number;
   titled: (key: string) => string; onToggleSelect: (key: string) => void; onToggleAll: () => void; onApproveSelected: () => void;
   onApprovalDone: (a: Ask, o?: ApprovalOutcome) => void; onQuestionDone: (a: Ask, choice?: string) => void; onReload: () => void;
 }) {
   if (!highRisk.length && !routine.length && !questions.length && !failed.length) {
-    return <EmptyState title="All caught up" detail="Everything waiting on you has been resolved." />;
+    return <EmptyState title="All caught up" />;
   }
   const selectedCount = routine.filter((a) => selected.has(askedKey(a))).length;
   return (
@@ -419,8 +387,15 @@ export function Needs({ rows, now, reload }: { rows: Row[]; now: number; reload:
           ]}
         />
       )}
-      {toast && <ToastBanner message={toast} showResolved={tab === 'waiting' && history.length > 0} onViewResolved={() => { setTab('resolved'); setToast(''); }} onDismiss={() => setToast('')} />}
-      {(error || bulkError) && <p role="alert" className="m-0 text-[13px] text-danger">{error || bulkError}</p>}
+      {toast && (
+        <StatusStrip
+          tone="success"
+          message={toast}
+          actionLabel={tab === 'waiting' && history.length > 0 ? 'View resolved' : 'Dismiss'}
+          onAction={tab === 'waiting' && history.length > 0 ? () => { setTab('resolved'); setToast(''); } : () => setToast('')}
+        />
+      )}
+      {(error || bulkError) && <Alert>{error || bulkError}</Alert>}
       {tab === 'resolved' ? <ResolvedAuditList entries={history} now={now} /> : (
         <WaitingSection
           highRisk={highRisk} routine={routine} questions={questions} failed={failed} selected={selectedRoutine} bulkBusy={bulkBusy} now={now} titled={titled}

@@ -1,9 +1,9 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { expect, test } from 'vitest';
 import type { SealedArtifact } from '../api.ts';
 import { PR_ARTIFACT_KIND, PrArtifactCard } from './PrArtifactCard.tsx';
 
-test('PrArtifactCard renders PR metadata, rubric badges, link, commits, and diffstat', () => {
+test('PrArtifactCard renders PR metadata, rubric checks disclosure, link, commits, and diffstat', () => {
   const artifact: SealedArtifact = {
     kind: PR_ARTIFACT_KIND,
     version: 1,
@@ -73,7 +73,11 @@ test('PrArtifactCard renders @quack/judge verdicts with numeric met, pitfall wei
   };
 
   render(<PrArtifactCard artifact={artifact} />);
-  expect(screen.getByText('✓ No skipped tests or weakened CI checks')).toBeInTheDocument();
-  expect(screen.getByText('✓ Diff contains unrelated or out-of-scope edits')).toBeInTheDocument();
-  expect(screen.queryByText(/Skipped check/)).not.toBeInTheDocument();
+  const toggle = screen.getByRole('button', { name: /Rubric checks/ });
+  fireEvent.click(toggle);
+  const list = screen.getByRole('list', { name: 'PR rubric checks' });
+  expect(within(list).getByText('No skipped tests or weakened CI checks')).toBeVisible();
+  expect(within(list).getByText('Diff contains unrelated or out-of-scope edits')).toBeVisible();
+  expect(within(list).getAllByRole('img', { name: 'Passed' })).toHaveLength(2);
+  expect(within(list).queryByText(/Skipped check/)).not.toBeInTheDocument();
 });

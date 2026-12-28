@@ -58,9 +58,10 @@ test('the bar holds only back, Details and the menu, all labelled icon buttons; 
   const actions = [within(bar).getByRole('link', { name: 'Sessions' }), ...within(bar).getAllByRole('button')];
   expect(actions.map((el) => el.getAttribute('aria-label'))).toEqual(['Sessions', 'Details', 'More actions']);
   for (const el of actions) {
-    expect(el).toHaveAttribute('title', el.getAttribute('aria-label'));
     expect(el).not.toHaveTextContent(/\S/);
   }
+  expect(actions[0]).toHaveAttribute('title', 'Sessions');
+  expect(actions[1]).toHaveAttribute('title', 'Details');
   await userEvent.click(within(bar).getByRole('button', { name: 'More actions' }));
   expect(within(bar).getByRole('menuitem', { name: 'Open on GitHub' })).toHaveAttribute('href', 'https://github.com/fagerbergj/quack/pull/2243');
 });

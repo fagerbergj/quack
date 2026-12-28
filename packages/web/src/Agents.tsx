@@ -4,12 +4,9 @@ import { plural } from './format.ts';
 import { Modal, useAction } from './Housekeeping.tsx';
 import { lineDiff, type Line } from './lineDiff.ts';
 import { Markdown } from './Markdown.tsx';
-import { VersionMark } from './StatusIcon.tsx';
-import { IconTile, ListCard, PageHeader, Section } from './ui/index.ts';
+import { Alert, BackLink, Badge, Button, Card, DisclosureCard, EmptyState, IconTile, ListCard, PageHeader, Section, Select, ToggleChip, VersionMark } from './ui/index.ts';
 import { useLoad } from './useLoad.ts';
 
-const card = 'rounded-[22px] border border-line bg-surface p-4 shadow-card';
-const label = 'm-0 mb-2 px-1 text-xs font-semibold tracking-wider text-muted uppercase';
 const BRAND_LABELS: Record<string, string> = { github: 'GitHub', remarkable: 'reMarkable', pr: 'PR', id: 'ID' };
 const humanize = (key: string) =>
   key.replace(/[_-]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').split(/\s+/).filter(Boolean)
@@ -19,7 +16,6 @@ const MARK = { promoted: { mark: 'ok', label: 'Promoted: runs unattended' }, dra
 const order = (x: AgentSummary, y: AgentSummary) => Number(y.status === 'promoted') - Number(x.status === 'promoted') || x.name.localeCompare(y.name);
 const DEFAULT = 'Default model';
 const modelOf = (a: AgentSummary) => a.model ?? DEFAULT;
-const chip = 'flex-none rounded-md border border-line bg-soft px-1.5 py-0.5 font-mono text-[11px] text-ink-2';
 
 function groupByPrefix<T extends { name: string }>(items: T[], sep: string, cmp: (a: T, b: T) => number): Array<{ prefix: string; items: T[] }> {
   const sorted = items.toSorted(cmp);
@@ -96,15 +92,15 @@ export function AgentList() {
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-4 pt-3 pb-16 sm:px-6 lg:pt-8">
       <PageHeader title="Agents" desktopOnlyTitle lead={summary && <span title={summary.tip}>{summary.text}</span>} />
-      {error && <p role="alert" className="m-0 px-1 text-sm text-danger">Could not load agents: {error}</p>}
-      {value?.length === 0 && workflows.length === 0 && <p className="m-0 px-1 text-sm text-muted">No agents yet.</p>}
+      {error && <Alert>Could not load agents: {error}</Alert>}
+      {value?.length === 0 && workflows.length === 0 && <EmptyState title="No agents yet." />}
       {value && agentGroups(value).map((g) => (
         <Section key={g.prefix || 'agents'} label={g.prefix ? `${g.prefix} agents` : 'Agents'} title={<>{g.prefix || 'Agents'}{' '}<span className="font-normal tabular-nums">{g.agents.length}</span></>}>
           <ListCard>
             {g.agents.map((a) => (
               <CatalogRow
                 key={a.name} name={a.name} description={a.description} prefix={g.prefix} sep="-" icon={AGENT_GLYPH}
-                trailing={<>{modelOf(a) !== common.model && <><span className={chip}>{modelOf(a)}</span>{' '}</>}<VersionMark version={a.version} {...MARK[a.status]} /></>}
+                trailing={<>{modelOf(a) !== common.model && <><Badge tone="neutral" className="font-mono text-[11px]">{modelOf(a)}</Badge>{' '}</>}<VersionMark version={a.version} {...MARK[a.status]} /></>}
               />
             ))}
           </ListCard>
@@ -199,21 +195,18 @@ function Changes({ name, shown, others }: { name: string; shown: AgentDetail; ot
   const [against, setAgainst] = useState<number | undefined>(others.find((v) => v < shown.version) ?? others[0]);
   const { data: base, error } = useLoad(() => (against === undefined ? Promise.resolve(undefined) : getAgent(name, against)), [name, against], undefined);
   return (
-    <section className={`${card} flex flex-col gap-3`}>
-      <label className="flex flex-col gap-1 text-[13px] text-muted">
-        Compare version {shown.version} with
-        <select value={against} onChange={(e) => setAgainst(Number(e.target.value))} className="min-h-11 rounded-xl border border-line bg-surface px-3 text-[15px] text-ink">
-          {others.map((v) => <option key={v} value={v}>Version {v}</option>)}
-        </select>
-      </label>
-      {error && <p role="alert" className="m-0 text-sm text-danger">{error}</p>}
+    <Card as="section" className="flex flex-col gap-3">
+      <Select label={`Compare version ${shown.version} with`} value={against} onChange={(e) => setAgainst(Number(e.target.value))}>
+        {others.map((v) => <option key={v} value={v}>Version {v}</option>)}
+      </Select>
+      {error && <Alert>{error}</Alert>}
       {base && (
         <>
-          <details className="group"><summary className="min-h-11 cursor-pointer py-2.5 text-[14px] font-medium">Prompt changes</summary><Diff lines={lineDiff(base.prompt, shown.prompt)} /></details>
-          <details className="group"><summary className="min-h-11 cursor-pointer py-2.5 text-[14px] font-medium">Rubric changes</summary><Diff lines={lineDiff(rubricLines(base.rubric), rubricLines(shown.rubric))} /></details>
+          <details className="group"><summary className="focus-ring min-h-11 cursor-pointer rounded-lg py-2.5 text-[14px] font-medium">Prompt changes</summary><Diff lines={lineDiff(base.prompt, shown.prompt)} /></details>
+          <details className="group"><summary className="focus-ring min-h-11 cursor-pointer rounded-lg py-2.5 text-[14px] font-medium">Rubric changes</summary><Diff lines={lineDiff(rubricLines(base.rubric), rubricLines(shown.rubric))} /></details>
         </>
       )}
-    </section>
+    </Card>
   );
 }
 
@@ -240,22 +233,19 @@ function preloadedSkillsOf(def: Record<string, unknown>): string[] {
 function PromptCard({ agent }: { agent: AgentDetail }) {
   if (agent.prompt) {
     return (
-      <section className={card}>
-        <details>
-          <summary className="min-h-11 cursor-pointer py-2.5 text-[15px] font-semibold">Prompt</summary>
-          <div className="md pb-2 text-[14px]"><Markdown text={agent.prompt} /></div>
-        </details>
-      </section>
+      <DisclosureCard title="Prompt">
+        <div className="md text-[14px]"><Markdown text={agent.prompt} /></div>
+      </DisclosureCard>
     );
   }
   const preloaded = preloadedSkillsOf(agent.definition);
   return (
-    <section className={card}>
+    <Card as="section">
       <h2 className="m-0 mb-1.5 font-sans text-[15px] font-semibold">Prompt</h2>
       <p className="m-0 text-[13.5px] text-muted">
         {preloaded.length ? `Uses preloaded ${preloaded.length === 1 ? 'skill' : 'skills'}: ${preloaded.join(', ')}` : 'No base prompt.'}
       </p>
-    </section>
+    </Card>
   );
 }
 
@@ -269,7 +259,7 @@ function AgentHeader({ agent, isCurrent, onPromote }: { agent: AgentDetail; isCu
       {typeof agent.definition.description === 'string' && <p className="m-0 text-[14px] text-ink-2">{agent.definition.description}</p>}
       <p className="m-0 text-[12.5px] text-muted [overflow-wrap:anywhere]">{typeof agent.definition.model === 'string' ? agent.definition.model : DEFAULT}</p>
       {agent.status === 'draft' && isCurrent && (
-        <button type="button" onClick={onPromote} className="mt-1 min-h-11 cursor-pointer self-start rounded-full border-0 bg-ink px-5 text-[14px] font-medium text-on-ink hover:bg-ink-2">Promote</button>
+        <Button variant="primary" onClick={onPromote} className="mt-1 self-start">Promote</Button>
       )}
     </header>
   );
@@ -283,32 +273,31 @@ export function AgentView({ name }: { name: string }) {
   const settings = agent ? Object.entries(agent.definition).filter(([k]) => !HIDDEN.has(k)) : [];
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-3 px-3 py-4 lg:py-8">
-      <a href="#/agents" className="inline-flex min-h-11 items-center self-start text-[14px] text-link no-underline">‹ Agents</a>
-      {error && <p role="alert" className="m-0 px-1 text-sm text-danger">Could not load {name}: {error}</p>}
+      <BackLink href="#/agents" label="Agents" />
+      {error && <Alert>Could not load {name}: {error}</Alert>}
       {agent && (
         <>
           <AgentHeader agent={agent} isCurrent={agent.version === current} onPromote={() => setConfirming(true)} />
           <PromptCard agent={agent} />
-          <section className={card}>
+          <Card as="section">
             <h2 className="m-0 mb-2 font-sans text-[15px] font-semibold">Rubric</h2>
             {agent.rubric ? <div className="md text-[13.5px]"><Markdown text={rubricLines(agent.rubric)} /></div> : <p className="m-0 text-[13.5px] text-muted">This version has no rubric.</p>}
-          </section>
+          </Card>
           {settings.length > 0 && (
-            <section className={`${card} flex flex-col gap-2`}>
+            <Card as="section" className="flex flex-col gap-2">
               <h2 className="m-0 font-sans text-[15px] font-semibold">Settings</h2>
               <Fields entries={settings} />
-            </section>
+            </Card>
           )}
-          <section>
-            <h2 className={label}>Versions</h2>
+          <Section title="Versions">
             <div className="flex flex-wrap gap-2">
               {agent.versions.map((v) => (
-                <button key={v.version} type="button" aria-pressed={v.version === agent.version} onClick={() => setVersion(v.version)} className="min-h-11 min-w-11 cursor-pointer rounded-full border border-line bg-surface px-4 text-[14px] text-ink aria-pressed:border-accent aria-pressed:bg-soft aria-pressed:font-semibold">
+                <ToggleChip key={v.version} active={v.version === agent.version} onToggle={() => setVersion(v.version)} className="min-h-11">
                   <VersionMark version={v.version} {...MARK[v.status]} />
-                </button>
+                </ToggleChip>
               ))}
             </div>
-          </section>
+          </Section>
           {agent.versions.length > 1 && <Changes key={agent.version} name={name} shown={agent} others={agent.versions.map((v) => v.version).filter((v) => v !== agent.version)} />}
           {confirming && <PromoteDialog agent={agent} onClose={() => setConfirming(false)} onDone={() => (setConfirming(false), reload())} />}
         </>

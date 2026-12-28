@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import vm from 'node:vm';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { answerQuestion, decideApproval } from './api.ts';
 import { navigation, signInStuck } from './auth.ts';
@@ -191,7 +191,7 @@ test.each([
   settings(server, browser);
   await press('Turn on');
   const alert = await screen.findByRole('alert');
-  expect(alert).toHaveAttribute('title', detail);
+  expect(within(alert).getByTitle(detail)).toBeInTheDocument();
   expect(screen.getByText(shown), 'the remedy is on screen, where touch can read it').toHaveAttribute('aria-hidden', 'true');
   expect(alert).toHaveTextContent(`${shown}${shown.split('. ')[0]}. ${detail}`);
   expect(screen.getByRole('button', { name: 'Turn on' })).toBeEnabled();
@@ -213,7 +213,7 @@ test('a test push posts this device, and a failed one says which step and what t
   expect(screen.queryByRole('alert')).toBeNull();
   vi.stubGlobal('fetch', problem('this device is not subscribed'));
   await press('Send a test');
-  expect(await screen.findByRole('alert')).toHaveAttribute('title', 'Could not send a test: this device is not subscribed. Try again later.');
+  expect(within(await screen.findByRole('alert')).getByTitle('Could not send a test: this device is not subscribed. Try again later.')).toBeInTheDocument();
   expect(screen.getByText('quack refused. Try again later.')).toBeInTheDocument();
   vi.stubGlobal('fetch', offline);
   await press('Send a test');

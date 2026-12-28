@@ -17,9 +17,9 @@ import {
   TextFieldApi,
 } from '@a2ui/web_core/catalogs/basic/v1';
 import { extendA2uiBasicCatalog, QUACK_A2UI_CATALOG_ID } from '@quack/sdk/a2ui';
-import { useState, type ReactNode } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import { Markdown } from '../../Markdown.tsx';
-import { Button, Card } from '../../ui/index.ts';
+import { Button, Card, Field, Switch, TabBar } from '../../ui/index.ts';
 import { buildQuackDashboardComponents } from './a2uiDashboardComponents.tsx';
 
 const JUSTIFY: Record<string, string> = {
@@ -114,27 +114,10 @@ const A2uiTabs = createComponentImplementation(TabsApi, ({ props, buildChild }) 
   const [active, setActive] = useState(0);
   const tabs: { title?: string; child: string }[] = props.tabs ?? [];
   const current = tabs[active] ?? tabs[0];
+  const options = tabs.map((tab, i) => [String(i), tab.title ?? `Tab ${i + 1}`] as const);
   return (
     <div className="flex min-w-0 flex-col gap-3">
-      <div role="tablist" className="inline-flex max-w-full self-start items-center gap-0.5 overflow-x-auto rounded-[11px] border border-line bg-soft p-[3px]">
-        {tabs.map((tab, i) => {
-          const selected = i === active;
-          return (
-            <button
-              key={`${tab.title ?? ''}-${i}`}
-              type="button"
-              role="tab"
-              aria-selected={selected}
-              onClick={() => setActive(i)}
-              className={`focus-ring min-h-9 flex-none cursor-pointer rounded-[8px] border-0 px-3 py-1.5 text-[13px] transition focus-visible:outline-offset-[-2px] sm:min-h-[30px] ${
-                selected ? 'bg-surface font-semibold text-ink shadow-thumb' : 'bg-transparent font-medium text-ink-2 hover:text-ink'
-              }`}
-            >
-              {tab.title}
-            </button>
-          );
-        })}
-      </div>
+      <TabBar label="Dashboard sections" value={String(active)} options={options} onChange={(v) => setActive(Number(v))} />
       <div role="tabpanel" className="min-w-0">
         {current?.child ? buildChild(current.child) : null}
       </div>
@@ -158,29 +141,28 @@ const A2uiIcon = createComponentImplementation(IconApi, ({ props }) => {
   );
 });
 
+function CheckBoxField({ label, value, onChange }: { label?: string; value: boolean; onChange?: (next: boolean) => void }) {
+  const id = useId();
+  return (
+    <div className="inline-flex items-center gap-2.5 text-sm text-ink">
+      <Switch id={id} checked={value} label={label || undefined} onChange={(next) => onChange?.(next)} />
+      {label && <label htmlFor={id} className="cursor-pointer select-none">{label}</label>}
+    </div>
+  );
+}
+
 const A2uiCheckBox = createComponentImplementation(CheckBoxApi, ({ props }) => (
-  <label className="inline-flex cursor-pointer items-center gap-2 text-sm text-ink">
-    <input
-      type="checkbox"
-      checked={Boolean(props.value)}
-      onChange={(e) => props.setValue?.(e.target.checked)}
-      className="h-4 w-4 rounded border-line accent-accent"
-    />
-    <span>{props.label}</span>
-  </label>
+  <CheckBoxField label={props.label ? String(props.label) : undefined} value={Boolean(props.value)} onChange={props.setValue} />
 ));
 
 const A2uiTextField = createComponentImplementation(TextFieldApi, ({ props }) => (
-  <label className="flex flex-col gap-1 text-xs font-medium text-ink-2">
-    {props.label && <span>{props.label}</span>}
-    <input
-      type="text"
-      value={String(props.value ?? '')}
-      placeholder={props.placeholder ?? ''}
-      onChange={(e) => props.setValue?.(e.target.value)}
-      className="focus-ring min-h-9 rounded-[10px] border border-line bg-soft px-3 py-1.5 text-sm text-ink"
-    />
-  </label>
+  <Field
+    type="text"
+    label={props.label ? String(props.label) : undefined}
+    value={String(props.value ?? '')}
+    placeholder={props.placeholder ?? ''}
+    onChange={(e) => props.setValue?.(e.target.value)}
+  />
 ));
 
 const SAFE_IMAGE_RE = /^https?:\/\//i;

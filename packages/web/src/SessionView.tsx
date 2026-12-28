@@ -20,12 +20,12 @@ import { externalLink } from './sessions.ts';
 import { studioFor } from './slots.tsx';
 import type { SessionTitle } from './kinds.ts';
 import { Transcript, Working } from './Transcript.tsx';
-import { Alert } from './ui/index.ts';
+import { Alert, Badge, IconButton } from './ui/index.ts';
 import { useStanding } from './delivered.ts';
 import { useLoad } from './useLoad.ts';
 import type { View } from './view.ts';
 import { Composer } from './SessionComposer.tsx';
-import { Header, iconBtn, More, statusOf, type ArtifactToggle, type Tone } from './SessionHeader.tsx';
+import { Header, More, statusOf, type ArtifactToggle, type Tone } from './SessionHeader.tsx';
 import { useSessionSocket, type Send } from './useSessionSocket.ts';
 
 type Manage = { archived: boolean; changed: () => void };
@@ -80,15 +80,17 @@ function usePane(sessionKey: string, items: SealedArtifact[], approvals: Approva
 }
 type Live = ReturnType<typeof usePane>;
 
-const count = (n: number) => n > 0 && <span className="rounded-full bg-warning-bg px-1.5 text-[11px] leading-4 font-semibold text-warning">{n}</span>;
+const count = (n: number) => n > 0 && <Badge tone="warning" className="tabular-nums">{n}</Badge>;
 
 function PaneTabs({ live: { label, tab, setTab, asks, id } }: { live: Live }) {
   if (!label) return null;
-  const cls = 'flex min-h-11 flex-1 cursor-pointer items-center justify-center gap-1.5 border-0 border-b-2 border-transparent bg-transparent text-[13.5px] text-muted aria-selected:border-ink aria-selected:font-semibold aria-selected:text-ink';
+  const cls = 'focus-ring flex min-h-11 flex-1 cursor-pointer items-center justify-center gap-1.5 border-0 border-b-2 border-transparent bg-transparent text-[13.5px] font-medium text-muted transition hover:text-ink focus-visible:outline-offset-[-2px] aria-selected:border-accent aria-selected:font-semibold aria-selected:text-ink';
   const arrows = (e: KeyboardEvent) => {
-    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    const next: Tab | undefined = e.key === 'ArrowLeft' || e.key === 'ArrowRight'
+      ? (tab === 'pane' ? 'chat' : 'pane')
+      : e.key === 'Home' ? 'pane' : e.key === 'End' ? 'chat' : undefined;
+    if (!next) return;
     e.preventDefault();
-    const next = tab === 'pane' ? 'chat' : 'pane';
     setTab(next);
     document.getElementById(`${id}${next}-tab`)?.focus();
   };
@@ -118,9 +120,9 @@ function Side({ live, rail, meta, ...props }: SideProps) {
 function JumpToLatest({ away, onClick }: { away: boolean; onClick: () => void }) {
   if (!away) return null;
   return (
-    <button type="button" aria-label="Jump to latest" title="Jump to latest" onClick={onClick} className={`${iconBtn} pointer-events-auto self-end bg-soft shadow-lift ring-1 ring-line-strong`}>
+    <IconButton label="Jump to latest" title="Jump to latest" onClick={onClick} className="pointer-events-auto self-end bg-soft text-ink-2 shadow-lift ring-1 ring-line-strong">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6" /></svg>
-    </button>
+    </IconButton>
   );
 }
 

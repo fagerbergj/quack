@@ -1,7 +1,7 @@
 import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { lazyPick } from '../extension.ts';
 import { errMsg } from '../format.ts';
-import { Alert, Badge, Button, Card, PageHeader, SearchBar, Select } from '../ui/index.ts';
+import { Alert, Button, Card, PageHeader, SearchBar, Select } from '../ui/index.ts';
 import { getConfig, type ConfigCategory, type ConfigSnapshot } from './api.ts';
 import { GeneralSection } from './GeneralSection.tsx';
 
@@ -114,19 +114,15 @@ function SettingsSearchBar({ search, matches, onSearch, onPick }: {
           {matches.length === 0 ? (
             <p className="m-0 px-3.5 py-3 text-xs text-muted">No settings match “{trimmed}”.</p>
           ) : (
-            <ul role="listbox" aria-label="Matching settings" className="m-0 flex list-none flex-col divide-y divide-line p-0">
+            <ul aria-label="Matching settings" className="m-0 flex list-none flex-col divide-y divide-line p-0">
               {matches.map((m) => (
                 <li key={m.id}>
-                  <button type="button" onClick={() => onPick(m)} className="focus-ring flex w-full cursor-pointer items-start justify-between gap-3 border-0 bg-transparent px-3.5 py-2.5 text-left transition hover:bg-soft">
+                  <button type="button" onClick={() => onPick(m)} className="focus-ring flex min-h-11 w-full cursor-pointer items-center justify-between gap-3 border-0 bg-transparent px-3.5 py-2.5 text-left transition hover:bg-soft">
                     <span className="min-w-0 flex-1">
-                      <span className="flex flex-wrap items-center gap-1.5 text-[13.5px] font-medium text-ink">
-                        <span>{m.title}</span>
-                        {m.advanced && <Badge tone="neutral" className="text-[10.5px]">Advanced</Badge>}
-                        {m.envVar && <code className="rounded bg-soft px-1 font-mono text-[11px] text-ink-2">{m.envVar}</code>}
-                      </span>
+                      <span className="block truncate text-[13.5px] font-medium text-ink" title={m.envVar}>{m.title}</span>
                       <span className="block truncate text-xs text-muted">{m.detail}</span>
                     </span>
-                    <Badge tone="accent" className="flex-none text-[11px]">{CATEGORY_LABELS[m.category]}</Badge>
+                    <span className="flex-none text-xs text-muted">{CATEGORY_LABELS[m.category]}</span>
                   </button>
                 </li>
               ))}

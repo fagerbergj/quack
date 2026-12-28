@@ -210,3 +210,52 @@ export function SearchBar({
     </div>
   );
 }
+
+/** Accessible Mallard toggle switch (`role="switch"`) replacing raw native checkboxes for on/off settings. */
+export function Switch({ checked, onChange, label, id, disabled = false, className = '' }: {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  label?: string;
+  id?: string;
+  disabled?: boolean;
+  className?: string;
+}) {
+  return (
+    <button
+      id={id}
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+      className={`focus-ring relative inline-flex h-6 w-10 flex-none cursor-pointer items-center rounded-full border-0 p-0.5 transition disabled:cursor-default disabled:opacity-50 ${checked ? 'bg-accent' : 'bg-line-strong'} ${className}`.trim()}
+    >
+      <span
+        aria-hidden="true"
+        className={`block h-5 w-5 rounded-full bg-surface shadow-thumb transition-transform ${checked ? 'translate-x-4' : 'translate-x-0'}`}
+      />
+    </button>
+  );
+}
+
+/** Standard setting row pairing a label (and optional short hint) with a right-aligned Mallard Switch. */
+export function SwitchRow({ label, hint, checked, onChange, disabled = false, className = '' }: {
+  label: ReactNode;
+  hint?: ReactNode;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  disabled?: boolean;
+  className?: string;
+}) {
+  const id = useId();
+  return (
+    <div className={`flex min-h-11 items-center justify-between gap-3 py-1.5 ${className}`.trim()}>
+      <label htmlFor={id} className={`min-w-0 flex-1 ${disabled ? 'cursor-default opacity-60' : 'cursor-pointer'}`}>
+        <span className="block text-[13.5px] font-medium text-ink">{label}</span>
+        {hint && <span className="block text-xs text-muted">{hint}</span>}
+      </label>
+      <Switch id={id} checked={checked} onChange={onChange} disabled={disabled} />
+    </div>
+  );
+}

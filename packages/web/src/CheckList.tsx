@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { checkFailed, shortOf, type Check, type SealedArtifact } from './api.ts';
 import { Blurb } from './Markdown.tsx';
 import { StatusIcon } from './StatusIcon.tsx';
+import { StatusMark } from './ui/index.ts';
 
 // The judge prefixes a note with the unit it judged ("RB2: ..."); a prefix equal to the check's scope (or legacy whole-artifact ids) adds nothing.
 const WHOLE_UNITS = ['review', 'card', 'facts'];
@@ -45,20 +46,23 @@ export function byWhom(resolvers: Record<string, number> = {}) {
   return out;
 }
 
-/** "60 items (52 by Clef, 8 by the judge model)", with each resolver's own id in the tooltip; nothing for a check of one item. */
+/** Plain-English item count ("60 items"), with the internal Clef/judge/code breakdown and resolver IDs tucked into the tooltip; nothing for a single-item check. */
 export function resolverLine(c: Pick<Check, 'units' | 'resolvers' | 'reused'>): { text: string; tip: string } | undefined {
   if (!c.units || c.units < 2 || !c.resolvers) return undefined;
   const w = byWhom(c.resolvers);
   const reused = w.reused + Object.keys(c.reused ?? {}).length;
   const parts = [w.clef && `${w.clef} by Clef`, w.judge && `${w.judge} by the judge model`, w.code && `${w.code} by code`, reused && `${reused} from earlier versions`].filter(Boolean);
-  const tip = Object.entries(c.resolvers).map(([k, n]) => `${n} by ${k}`).join(', ');
-  const text = parts.length ? `${c.units} items (${parts.join(', ')})` : `${c.units} items`;
-  return { text, tip: tip || 'No item was asked' };
+  const raw = Object.entries(c.resolvers).map(([k, n]) => `${n} by ${k}`).join(', ');
+  const breakdown = parts.join(', ');
+  const tip = breakdown && raw && breakdown.toLowerCase() !== raw.toLowerCase()
+    ? `${breakdown} (${raw})`
+    : (breakdown || raw || 'No item was asked');
+  return { text: `${c.units} items`, tip };
 }
 
 const FIRST = 5;
 const chevron = <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="chev flex-none text-muted transition-transform"><path d="M9 6l6 6-6 6" /></svg>;
-const summary = 'flex min-h-11 cursor-pointer list-none items-center gap-2 lg:min-h-8 [&::-webkit-details-marker]:hidden';
+const summary = 'focus-ring flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-lg sm:min-h-8 [&::-webkit-details-marker]:hidden';
 
 // The first failing items open with the check; the rest wait behind one more fold.
 function Notes({ notes }: { notes: ReactNode[] }) {
@@ -99,8 +103,9 @@ export function CheckRow({ check, mark }: { check: Check; mark?: boolean }) {
 /** One failed check on a card, open on its reason. */
 export function FailedCheck({ check }: { check: Check }) {
   return (
-    <div className="rounded-lg border border-danger-line bg-danger-bg/60 px-3 text-danger">
-      <CheckRow check={check} />
+    <div className="flex items-start gap-2 border-t border-line pt-1.5 text-ink">
+      <span className="mt-3 flex-none sm:mt-1.5"><StatusMark mark="bad" label="Failed" /></span>
+      <div className="min-w-0 flex-1"><CheckRow check={check} /></div>
     </div>
   );
 }

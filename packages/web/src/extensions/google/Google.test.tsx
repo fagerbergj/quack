@@ -59,9 +59,10 @@ describe('Google extension page', () => {
     location.hash = '#/google?connected=me%40gmail.com';
     render(<Google />);
     expect(await screen.findByText('me@gmail.com')).toBeInTheDocument();
-    expect(screen.getByRole('status')).toHaveTextContent('Connected me@gmail.com.');
-    expect(screen.getByText('Reconnect needed')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Google' }).className).toContain('hidden lg:block');
+    expect(screen.getByText('Connected me@gmail.com.')).toBeInTheDocument();
     expect(screen.getByText('Google session expired')).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Google session expired' })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Actions for work@corp.com' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Edit label' }));
@@ -96,7 +97,7 @@ describe('Google extension page', () => {
     act(() => {
       window.dispatchEvent(new MessageEvent('message', { origin: location.origin, data: { type: 'quack-google-oauth', connected: 'extra@gmail.com' } }));
     });
-    expect(await screen.findByRole('status')).toHaveTextContent('Connected extra@gmail.com.');
+    expect(await screen.findByText('Connected extra@gmail.com.')).toBeInTheDocument();
     await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u) === 'apps/google/status')).toBe(true));
 
     openSpy.mockReturnValueOnce(null);
@@ -131,7 +132,7 @@ describe('Google extension page', () => {
 
   test('triggers briefing dashboard generation from the Google page when none exists yet', async () => {
     render(<Google />);
-    expect(await screen.findByText(/No email & calendar dashboard yet/i)).toBeInTheDocument();
+    expect(await screen.findByText(/No daily dashboard yet/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Generate dashboard' }));
     await waitFor(() =>
       expect(fetchMock.mock.calls.some(([u, i]) => String(u).includes('sessions/briefing%3Adaily/invocations?agent=quack') && i?.method === 'POST')).toBe(true),
@@ -144,27 +145,31 @@ describe('Google extension page', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Google is not enabled on this server.');
   });
 
-  test('surfaces errored account count in PageHeader, renders an above-the-fold alert before the dashboard, and offers direct Reconnect buttons', async () => {
+  test('renders a single calm StatusStrip for errored accounts above the dashboard and keeps Reconnect in AccountRow ActionMenu', async () => {
     const assignSpy = stubLocationAssign();
     render(<Google />);
     await screen.findByText('me@gmail.com');
 
     expect(screen.getByText('2 connected accounts')).toBeInTheDocument();
-    expect(screen.getByText('1 needs reconnect')).toBeInTheDocument();
+    expect(screen.queryByText('1 needs reconnect')).toBeNull();
+    expect(screen.queryByText('Reconnect needed')).toBeNull();
 
-    const banner = screen.getByRole('region', { name: 'Account connection issues' });
+    const strip = screen.getByRole('status');
     const dashboard = screen.getByRole('region', { name: 'Daily dashboard' });
-    expect(banner.compareDocumentPosition(dashboard) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(banner).toHaveTextContent(/work@corp\.com needs reconnection/);
-    expect(banner).toHaveTextContent(/briefings may be incomplete or stale/i);
+    expect(strip.compareDocumentPosition(dashboard) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(strip).toHaveTextContent(/work@corp\.com needs reconnection/);
+    expect(strip).toHaveTextContent(/briefings may be incomplete or stale/i);
 
-    fireEvent.click(within(banner).getByRole('button', { name: 'Reconnect' }));
+    fireEvent.click(within(strip).getByRole('button', { name: 'Reconnect' }));
     expect(assignSpy).toHaveBeenCalledWith('apps/google/auth/start?account=work%40corp.com');
 
     assignSpy.mockClear();
-    fireEvent.click(within(screen.getByText('work@corp.com').closest('li')!).getByRole('button', { name: 'Reconnect work@corp.com' }));
+    const erroredRow = screen.getByText('work@corp.com').closest('li')!;
+    expect(within(erroredRow).queryByRole('button', { name: /Reconnect/ })).toBeNull();
+    expect(within(erroredRow).getByRole('img', { name: 'Google session expired' })).toBeInTheDocument();
+    fireEvent.click(within(erroredRow).getByRole('button', { name: 'Actions for work@corp.com' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Reconnect' }));
     expect(assignSpy).toHaveBeenCalledWith('apps/google/auth/start?account=work%40corp.com');
-    expect(within(screen.getByText('me@gmail.com').closest('li')!).queryByRole('button', { name: /Reconnect/ })).toBeNull();
   });
 
   test('renders nickname-first display, human-readable Google OAuth scopes, and connectedAt date with graceful fallbacks', async () => {
@@ -183,7 +188,7 @@ describe('Google extension page', () => {
 
     render(<Google />);
     expect(await screen.findByText('3 connected accounts')).toBeInTheDocument();
-    expect(screen.queryByRole('region', { name: 'Account connection issues' })).toBeNull();
+    expect(screen.queryByRole('status')).toBeNull();
 
     const personalRow = screen.getByText('me@gmail.com').closest('li')!;
     expect(within(personalRow).getByText('Personal').className).toContain('font-semibold');
@@ -198,10 +203,11 @@ describe('Google extension page', () => {
 
     const minimalRow = screen.getByText('minimal@corp.com').closest('li')!;
     expect(within(minimalRow).getByText('Writes require approval')).toBeInTheDocument();
+    expect(within(minimalRow).getByRole('img', { name: 'Connected' })).toBeInTheDocument();
     expect(within(minimalRow).queryByText(/1970/)).toBeNull();
   });
 
-  test('lists multiple errored accounts in header and above-the-fold banner with individual Reconnect buttons', async () => {
+  test('summarizes multiple errored accounts in one calm StatusStrip', async () => {
     const assignSpy = stubLocationAssign();
     routes['GET /apps/google/status'] = {
       configured: true, missingEnv: [], redirectUri: REDIRECT_URI,
@@ -211,12 +217,11 @@ describe('Google extension page', () => {
     render(<Google />);
     await screen.findByText('me@gmail.com');
     expect(screen.getByText('2 connected accounts')).toBeInTheDocument();
-    expect(screen.getByText('2 need reconnect')).toBeInTheDocument();
 
-    const banner = screen.getByRole('region', { name: 'Account connection issues' });
-    expect(banner).toHaveTextContent(/2 accounts need reconnection/);
-    expect(banner).toHaveTextContent(/personal \(me@gmail\.com\), work@corp\.com/);
-    fireEvent.click(within(banner).getByRole('button', { name: 'Reconnect personal' }));
+    const strip = screen.getByRole('status');
+    expect(strip).toHaveTextContent(/2 accounts need reconnection/);
+    expect(strip).toHaveTextContent(/personal \(me@gmail\.com\), work@corp\.com/);
+    fireEvent.click(within(strip).getByRole('button', { name: 'Reconnect' }));
     expect(assignSpy).toHaveBeenCalledWith('apps/google/auth/start?account=me%40gmail.com');
   });
 });

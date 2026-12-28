@@ -133,6 +133,7 @@ function mockSettingsFetch(initial: ConfigSnapshot) {
     if (/(?:^|\/)extensions$/.test(url) && method === 'GET') return jsonRes(SAMPLE_GRAPH);
     if (url.includes('extensions/search') && method === 'GET') return jsonRes({ results: [{ name: '@acme/quack-ext-weather', version: '1.2.0', author: 'acme', description: 'Weather forecast tools' }] });
     if (url.endsWith('extensions/install') && method === 'POST') return jsonRes({ installed: 'weather', ...SAMPLE_GRAPH }, 201);
+    if (/extensions\/[^/]+(?:\?|$)/.test(url) && method === 'DELETE') return jsonRes(SAMPLE_GRAPH);
     if (url.endsWith('version') && method === 'GET') return jsonRes({ commit: 'abcdef123456', builtAt: '2026-01-01T00:00:00Z' });
     return jsonRes({});
   });
@@ -199,13 +200,12 @@ describe('SettingsPage', () => {
     const searchBox = await screen.findByRole('searchbox', { name: 'Search settings' });
 
     fireEvent.change(searchBox, { target: { value: 'QUACK_EXA_API_KEY' } });
-    const listbox = screen.getByRole('listbox', { name: 'Matching settings' });
-    expect(within(listbox).getByText(/exa — Search API key/)).toBeInTheDocument();
-    expect(within(listbox).getByText('Extensions')).toBeInTheDocument();
+    const list = screen.getByRole('list', { name: 'Matching settings' });
+    expect(within(list).getByText(/exa — Search API key/)).toBeInTheDocument();
+    expect(within(list).getByText('Extensions')).toBeInTheDocument();
 
     fireEvent.change(searchBox, { target: { value: 'Request timeout' } });
-    const advOption = within(screen.getByRole('listbox', { name: 'Matching settings' })).getByRole('button', { name: /Request timeout/i });
-    expect(advOption).toHaveTextContent('Advanced');
+    const advOption = within(screen.getByRole('list', { name: 'Matching settings' })).getByRole('button', { name: /Request timeout/i });
     fireEvent.click(advOption);
 
     await screen.findByLabelText(/Request timeout \(ms\)/);
@@ -230,9 +230,12 @@ describe('SettingsPage', () => {
     expect(await screen.findByText('Web search integration')).toBeInTheDocument();
 
     fireEvent.click(within(rail).getByRole('button', { name: 'Permissions & Safety' }));
-    const radios = (await screen.findAllByRole('radio')) as HTMLInputElement[];
-    expect([radios[0]!.value, radios[0]!.checked, radios[1]!.value]).toEqual(['auto', true, 'ask']);
-    fireEvent.click(radios[1]!);
+    const permGroup = await screen.findByRole('group', { name: 'Default permissions mode' });
+    const autoBtn = within(permGroup).getByRole('button', { name: 'Auto' });
+    const askBtn = within(permGroup).getByRole('button', { name: 'Ask' });
+    expect(autoBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(askBtn).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(askBtn);
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('config/general'), expect.objectContaining({ method: 'PATCH' })));
 
     fireEvent.click(within(rail).getByRole('button', { name: 'Secrets & Security' }));
@@ -280,13 +283,14 @@ describe('SettingsPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Filter extensions (1 active)' }));
     expect(screen.getByRole('button', { name: 'Remove filter: Needs setup' })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Configure' }));
+    fireEvent.click(screen.getByRole('button', { name: /^exa/ }));
     fireEvent.change(screen.getByPlaceholderText('Enter secret'), { target: { value: 'exa-secret-123' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('config/extensions/exa'), expect.objectContaining({ method: 'PATCH' })));
 
     fireEvent.click(screen.getByRole('tab', { name: 'Browse' }));
     await screen.findByText('@acme/quack-ext-weather');
+    expect(screen.getByRole('switch', { name: 'Load extension after installing' })).toHaveAttribute('aria-checked', 'true');
     fireEvent.change(screen.getByRole('searchbox', { name: 'Search extension packages' }), { target: { value: 'weather' } });
     fireEvent.click(screen.getByRole('button', { name: 'Search' }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('extensions/search?q=weather'), expect.anything()));
@@ -314,10 +318,52 @@ describe('SettingsPage', () => {
     expect(await screen.findByRole('combobox', { name: /Default model/i })).toBeInTheDocument();
   });
 
+  it('renders boolean schema fields as switches and gates downloaded extension removal behind ConfirmDialog', async () => {
+    const snap = makeSnapshot({
+      extensions: [
+        {
+          name: 'weather', description: 'Forecast tools', loaded: true,
+          schema: [{ key: 'metric', label: 'Use metric units', kind: 'boolean', default: false }],
+          values: { metric: false }, secrets: {}, missingRequired: [],
+        },
+      ],
+    });
+    const fetchMock = mockSettingsFetch(snap);
+    const origImpl = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) => {
+      if (/(?:^|\/)extensions$/.test(callUrl(input)) && (!init?.method || init.method === 'GET')) {
+        return jsonRes({
+          ...SAMPLE_GRAPH,
+          nodes: [{ ...nodeOf('weather', 'Forecast tools'), source: 'downloaded' as const }],
+        });
+      }
+      return origImpl(input, init);
+    });
+
+    render(<SettingsPage initialHash="#/settings/extensions" />);
+    fireEvent.click(await screen.findByRole('button', { name: /^weather/ }));
+    const toggle = screen.getByRole('switch', { name: 'Use metric units' });
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining('config/extensions/weather'),
+      expect.objectContaining({ method: 'PATCH', body: JSON.stringify({ values: { metric: true } }) }),
+    ));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Actions for weather' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Remove' }));
+    const dialog = screen.getByRole('dialog', { name: 'Remove “weather”?' });
+    expect(fetchMock).not.toHaveBeenCalledWith(expect.stringContaining('extensions/weather'), expect.objectContaining({ method: 'DELETE' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove extension' }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('extensions/weather'), expect.objectContaining({ method: 'DELETE' })));
+  });
+
   it('omits provider id when testing an existing provider whose baseUrl origin changed', async () => {
     const fetchMock = mockSettingsFetch(makeSnapshot());
     render(<SettingsPage initialHash="#/settings/models" />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Configure' }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Local Server/ }));
     fireEvent.change(screen.getByLabelText('Base URL'), { target: { value: 'https://other.example/v1' } });
     fireEvent.click(screen.getByRole('button', { name: 'Test connection' }));
     await waitFor(() => expect(screen.getByText('Connected')).toHaveAttribute('title', '42 ms'));
@@ -347,16 +393,21 @@ describe('OnboardingWizard', () => {
     expect(screen.getByText('Step 1 of 5')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: 'Test connection' }));
-    await waitFor(() => expect(screen.getByText('Connected')).toHaveAttribute('title', '42 ms'));
-    expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled();
+    const connected = await screen.findByText('Connected');
+    expect(connected).toHaveAttribute('title', '42 ms');
+    const nextBtn = screen.getByRole('button', { name: 'Next' });
+    expect(nextBtn).toBeEnabled();
+    expect(connected.compareDocumentPosition(nextBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    fireEvent.click(nextBtn);
     await screen.findByText('Step 2 of 5');
-    expect(screen.getByText('local/model-a')).toBeInTheDocument();
+    const modelBtn = screen.getByRole('button', { name: /local\/model-a/ });
+    expect(modelBtn).toHaveAttribute('aria-pressed', 'true');
 
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
     await screen.findByText('Step 3 of 5');
-    expect((screen.getByDisplayValue('auto') as HTMLInputElement).checked).toBe(true);
+    const permGroup = screen.getByRole('group', { name: 'Permissions mode' });
+    expect(within(permGroup).getByRole('button', { name: 'Auto' })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.queryByText(/Appearance|Notifications/i)).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
@@ -367,8 +418,9 @@ describe('OnboardingWizard', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
     await screen.findByText('Step 5 of 5');
-    expect(screen.getByText(/Doctor tracks any skipped/i)).toBeInTheDocument();
+    expect(screen.getByText('http://localhost:11434/v1')).toBeInTheDocument();
     expect(screen.getByText('local/model-a')).toBeInTheDocument();
+    expect(screen.getByText('exa')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Open Quack' }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('config/onboarding/complete'), expect.objectContaining({ method: 'POST', headers: expect.objectContaining({ 'content-type': 'application/json' }), body: '{}' })));
     expect(onComplete).toHaveBeenCalledTimes(1);

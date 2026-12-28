@@ -3,11 +3,10 @@ import { answerQuestion, type Question, type Resolution } from './api.ts';
 import { errMsg, useNow } from './format.ts';
 import { Markdown } from './Markdown.tsx';
 import { age, needId } from './sessions.ts';
+import { Alert, Badge, Button, Card, Textarea } from './ui/index.ts';
 
 const YOU_DECIDE = 'You decide';
-const rowClass = 'flex min-h-11 w-full cursor-pointer flex-col items-start justify-center gap-0.5 rounded-xl border border-line-strong bg-surface px-3 py-2 text-left text-ink hover:bg-soft';
-const linkBtn = 'min-h-11 cursor-pointer self-start bg-transparent px-1 text-left text-[13px] text-muted underline-offset-2 hover:text-ink hover:underline';
-const field = 'field-grow focus-ring w-full min-h-[2lh] max-h-[12lh] rounded-lg border border-line-strong bg-surface p-2 text-sm text-ink';
+const rowClass = 'focus-ring flex min-h-11 w-full cursor-pointer flex-col items-start justify-center gap-0.5 rounded-[10px] border border-line bg-surface px-3 py-2 text-left text-ink transition hover:border-line-strong hover:bg-soft disabled:cursor-default disabled:opacity-50';
 
 function Headline({ text }: { text: string }) {
   return <>{text.split(/(`[^`]+`)/).map((p, i) => (p.length > 2 && p.startsWith('`') && p.endsWith('`') ? <code key={i} className="rounded bg-soft px-1 font-mono text-[0.92em]">{p.slice(1, -1)}</code> : p))}</>;
@@ -23,23 +22,23 @@ function Options({ d, busy, send }: { d: Question; busy: boolean; send: (a: Reso
   const toggle = (m: 'note' | 'text') => { setMode(mode === m ? '' : m); setValue(''); };
   return (
     <div className="flex flex-col gap-2">
-      {mode === 'note' && <textarea data-answer aria-label="Note" placeholder="Your note goes with the option you tap" maxLength={2000} value={value} onChange={(e) => setValue(e.target.value)} className={field} />}
+      {mode === 'note' && <Textarea data-answer aria-label="Note" placeholder="Your note goes with the option you tap" maxLength={2000} value={value} onChange={(e) => setValue(e.target.value)} className="w-full max-h-[12lh]" />}
       {labels.filter((o) => o !== YOU_DECIDE).map((o) => (
         <button key={o} type="button" disabled={busy} onClick={() => choose(o)} className={rowClass}>
           <span className="flex flex-wrap items-center gap-2 text-sm font-semibold [overflow-wrap:anywhere]">
             {o}
-            {pick >= 0 && o === d.options[pick] && <span className="rounded-full bg-soft px-2 py-0.5 text-[11px] font-medium text-ink-2">Suggested</span>}
+            {pick >= 0 && o === d.options[pick] && <Badge tone="accent">Suggested</Badge>}
           </span>
           {d.optionDescriptions?.[o] && <span className="text-[13px] font-normal text-muted [overflow-wrap:anywhere]">{d.optionDescriptions[o]}</span>}
         </button>
       ))}
-      <div className="flex flex-wrap gap-x-3">
-        {labels.includes(YOU_DECIDE) && <button type="button" disabled={busy} onClick={() => choose(YOU_DECIDE)} className={linkBtn}>{YOU_DECIDE}</button>}
-        {d.freeText && <button type="button" aria-expanded={mode === 'note'} onClick={() => toggle('note')} className={linkBtn}>{mode === 'note' ? 'Remove note' : 'Add a note'}</button>}
-        {d.freeText && <button type="button" aria-expanded={mode === 'text'} onClick={() => toggle('text')} className={linkBtn}>Something else…</button>}
+      <div className="flex flex-wrap gap-1.5">
+        {labels.includes(YOU_DECIDE) && <Button variant="ghost" size="sm" disabled={busy} onClick={() => choose(YOU_DECIDE)}>{YOU_DECIDE}</Button>}
+        {d.freeText && <Button variant="ghost" size="sm" aria-expanded={mode === 'note'} onClick={() => toggle('note')}>{mode === 'note' ? 'Remove note' : 'Add a note'}</Button>}
+        {d.freeText && <Button variant="ghost" size="sm" aria-expanded={mode === 'text'} onClick={() => toggle('text')}>Something else…</Button>}
       </div>
-      {mode === 'text' && <textarea data-answer aria-label="Your answer" maxLength={2000} value={value} onChange={(e) => setValue(e.target.value)} className={field} />}
-      {mode === 'text' && <button type="button" disabled={busy || !value.trim()} onClick={() => send({ choice: value, text: value })} className="min-h-11 cursor-pointer self-start rounded-xl border border-line-strong bg-surface px-4 text-sm font-medium text-ink hover:bg-soft disabled:opacity-50">Send</button>}
+      {mode === 'text' && <Textarea data-answer aria-label="Your answer" maxLength={2000} value={value} onChange={(e) => setValue(e.target.value)} className="w-full max-h-[12lh]" />}
+      {mode === 'text' && <Button variant="primary" disabled={busy || !value.trim()} onClick={() => send({ choice: value, text: value })} className="self-start">Send</Button>}
     </div>
   );
 }
@@ -51,8 +50,10 @@ function EvidenceFold({ evidence, rich }: { evidence: string | null; rich: boole
   if (!evidence) return null;
   return (
     <details className="text-[13px] text-ink-2">
-      <summary className="cursor-pointer">{rich ? 'Why this matters' : 'Evidence'}</summary>
-      <pre className="m-0 mt-2 max-h-60 overflow-auto whitespace-pre-wrap rounded-lg bg-soft p-2.5 font-mono text-[12px] [overflow-wrap:anywhere]">{evidence}</pre>
+      <summary className="focus-ring flex min-h-11 cursor-pointer items-center rounded-lg text-[12.5px] font-medium text-link sm:min-h-8">
+        {rich ? 'Why this matters' : 'Evidence'}
+      </summary>
+      <pre className="m-0 mt-1.5 max-h-60 overflow-auto whitespace-pre-wrap rounded-lg bg-soft p-2.5 font-mono text-[12px] [overflow-wrap:anywhere]">{evidence}</pre>
     </details>
   );
 }
@@ -71,23 +72,23 @@ export function QuestionCard({ sessionKey, d, now, title, done }: { sessionKey: 
   const rich = isRichQuestion(d);
   if (answered === d.askedAt) return null;
   return (
-    <section id={needId(d.id)} aria-label="Question" className="flex flex-col gap-2.5 rounded-2xl border border-warning/40 bg-warm/60 p-3.5">
+    <Card as="section" id={needId(d.id)} aria-label="Question" className="flex flex-col gap-2.5">
       <div className="flex items-center gap-2">
-        <span className="text-[11px] font-bold tracking-[.06em] text-warning">NEEDS YOU</span>
-        {d.header && <span className="rounded-full bg-soft px-2 py-0.5 text-[11px] font-semibold tracking-[.06em] text-ink-2 uppercase">{d.header}</span>}
+        <Badge tone="warning" shape="tag">NEEDS YOU</Badge>
+        {d.header && <Badge tone="neutral" shape="tag">{d.header}</Badge>}
         {d.askedAt > 0 && <time className="ml-auto text-xs tabular-nums text-muted">{age(new Date(d.askedAt).toISOString(), now)}</time>}
       </div>
       <p className="m-0 text-[14.5px] font-semibold [overflow-wrap:anywhere]">{d.title ? <Headline text={d.title} /> : d.question}</p>
       {d.detail && <div className="text-[13.5px] text-ink-2"><Markdown text={d.detail} /></div>}
-      {title && <a href={`#/s/${encodeURIComponent(sessionKey)}`} className="line-clamp-2 text-[13px] text-link max-lg:-my-2 max-lg:py-3 [overflow-wrap:anywhere]">{title}</a>}
+      {title && <a href={`#/s/${encodeURIComponent(sessionKey)}`} className="focus-ring line-clamp-2 text-[13px] text-link no-underline hover:underline max-lg:-my-2 max-lg:py-3 [overflow-wrap:anywhere]">{title}</a>}
       <EvidenceFold evidence={d.evidence} rich={rich} />
-      {error && <p role="alert" className="m-0 text-[13px] text-danger">{error}</p>}
+      {error && <Alert>{error}</Alert>}
       {rich ? <Options d={d} busy={busy} send={choose} /> : (
         <div className="grid grid-cols-[repeat(auto-fit,minmax(7.5rem,1fr))] gap-2">
-          {d.options.map((o) => <button key={o} type="button" disabled={busy} onClick={() => choose({ choice: o })} className="min-h-11 cursor-pointer rounded-xl border border-line-strong bg-surface px-3 text-sm font-medium text-ink [overflow-wrap:anywhere] hover:bg-soft">{o}</button>)}
+          {d.options.map((o) => <Button key={o} variant="secondary" disabled={busy} onClick={() => choose({ choice: o })} className="[overflow-wrap:anywhere]">{o}</Button>)}
         </div>
       )}
-    </section>
+    </Card>
   );
 }
 

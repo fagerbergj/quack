@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { ConfirmDialog } from '../Dialog.tsx';
 import { errMsg } from '../format.ts';
-import { Alert, Badge, Button, Card, EmptyState, ListCard, Section } from '../ui/index.ts';
+import { Alert, Button, Card, EmptyState, IconTile, ListCard, Section, StatusMark, StatusStrip } from '../ui/index.ts';
 import { patchSecret, rotateMasterKey, type ConfigSnapshot, type SecretRegistryEntry, type SecretWrite } from './api.ts';
 import { SecretInput, secretRefBadge } from './SecretInput.tsx';
 
@@ -10,6 +10,15 @@ const MASTER_KEY_LABEL: Record<ConfigSnapshot['masterKey']['source'], string> = 
   env: 'Environment variable',
   auto: 'Auto-generated',
 };
+
+function KeyIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="8" cy="15" r="4" />
+      <path d="M10.85 12.15L19 4m-2 2l2 2m-4 0l2 2" />
+    </svg>
+  );
+}
 
 export function SecretsSection({ snapshot, highlightField, onSnapshot }: {
   snapshot: ConfigSnapshot; highlightField?: string; onSnapshot: (next: ConfigSnapshot) => void;
@@ -49,16 +58,16 @@ export function SecretsSection({ snapshot, highlightField, onSnapshot }: {
   return (
     <div className="flex min-w-0 flex-col gap-5">
       {error && <Alert>{error}</Alert>}
-      {notice && <p role="status" className="m-0 rounded-xl bg-success-bg px-3.5 py-2.5 text-sm text-success">{notice}</p>}
+      {notice && <StatusStrip tone="success" message={notice} />}
 
       <Section title="Encryption key" label="Master encryption key">
         <Card data-field-key="secrets.masterKey" className={`flex flex-wrap items-center justify-between gap-3 ${highlightField === 'secrets.masterKey' ? 'ring-2 ring-accent/60' : ''}`}>
           <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-baseline gap-2">
               <span className="text-[14px] font-medium text-ink">{MASTER_KEY_LABEL[masterKey.source]}</span>
-              <Badge tone="neutral" className="font-mono">v{masterKey.keyVersion}</Badge>
+              <span className="font-mono text-xs text-muted tabular-nums">v{masterKey.keyVersion}</span>
             </div>
-            {!canRotate && <p className="m-0 mt-1 text-xs text-muted">Rotated externally (env or key file).</p>}
+            {!canRotate && <p className="m-0 mt-0.5 text-xs text-muted">Rotated externally (env or key file).</p>}
           </div>
           <Button size="sm" variant="secondary" disabled={rotating || !canRotate} onClick={() => setConfirmRotate(true)}>Rotate key</Button>
         </Card>
@@ -75,23 +84,28 @@ export function SecretsSection({ snapshot, highlightField, onSnapshot }: {
               const highlighted = highlightField === fieldKey;
               const expanded = expandedKey === id || highlighted;
               const summary = secretRefBadge(entry.ref);
+              const missingRef = entry.ref.source !== 'stored' && !entry.ref.resolved;
               return (
-                <li key={id} data-field-key={fieldKey} className={`flex flex-col gap-3 px-4 py-3 ${highlighted ? 'ring-2 ring-accent/60' : ''}`}>
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-[14px] font-medium text-ink">{entry.label}</span>
-                        <Badge tone="neutral">{entry.usedBy}</Badge>
-                        <Badge tone={summary.tone} className="font-mono text-[11px]">{summary.text}</Badge>
-                      </div>
-                      <p className="m-0 mt-0.5 font-mono text-[11.5px] text-muted">{entry.scope}/{entry.key}</p>
-                    </div>
-                    <Button size="sm" variant="secondary" onClick={() => setExpandedKey((cur) => (cur === id ? null : id))}>
-                      {expanded ? 'Close' : 'Update'}
-                    </Button>
-                  </div>
+                <li key={id} data-field-key={fieldKey} className={highlighted ? 'ring-2 ring-accent/60' : undefined}>
+                  <button
+                    type="button"
+                    aria-expanded={expanded}
+                    onClick={() => setExpandedKey((cur) => (cur === id ? null : id))}
+                    className="focus-ring flex min-h-11 w-full cursor-pointer items-center gap-3 border-0 bg-transparent px-4 py-3 text-left transition hover:bg-soft/60"
+                  >
+                    <IconTile tone={missingRef ? 'warning' : 'neutral'}><KeyIcon /></IconTile>
+                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <span className="truncate text-[14px] font-semibold text-ink" title={`${entry.scope}/${entry.key}`}>{entry.label}</span>
+                      <span className="truncate text-xs text-muted">{entry.usedBy}</span>
+                    </span>
+                    <span className="flex flex-none items-center gap-2">
+                      <span className="hidden font-mono text-xs text-muted sm:inline">{summary.text}</span>
+                      {missingRef && <StatusMark mark="need" label={summary.text} />}
+                      <span aria-hidden="true" className={`text-[18px] leading-none text-muted transition-transform ${expanded ? 'rotate-90' : ''}`}>›</span>
+                    </span>
+                  </button>
                   {expanded && (
-                    <div className="border-t border-line pt-3">
+                    <div className="border-t border-line px-4 pt-3 pb-4">
                       <SecretInput label={entry.label} current={entry.ref} onSave={(w) => handleSaveSecret(entry, w)} />
                     </div>
                   )}

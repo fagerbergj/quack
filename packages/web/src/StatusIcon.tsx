@@ -34,3 +34,17 @@ export function StatusIcon({ verdict, label = 'Double-checked' }: { verdict: Sea
   const [glyph, tone] = MARKS[verdict.passed ? 'ok' : 'bad'];
   return <span role={verdict.passed ? 'img' : undefined} aria-label={verdict.passed ? label : undefined} aria-hidden={verdict.passed ? undefined : true} title={verdict.passed ? label : undefined} className={`${box} ${tone}`}>{glyph}</span>;
 }
+
+/** Divided pass/fail check rows shared across plan and PR rubric disclosures. */
+export function VerdictCheckRows({ rows, label }: { rows: ReadonlyArray<{ key: string; label: string; ok: boolean }>; label?: string }) {
+  return (
+    <ul aria-label={label} className="m-0 flex list-none flex-col divide-y divide-line p-0 text-[13px]">
+      {rows.map((r) => (
+        <li key={r.key} className="flex items-center gap-2.5 py-2 first:pt-0 last:pb-0">
+          <StatusMark mark={r.ok ? 'ok' : 'bad'} label={r.ok ? 'Passed' : 'Failed'} />
+          <span className="min-w-0 flex-1 text-ink [overflow-wrap:anywhere]">{r.label}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
