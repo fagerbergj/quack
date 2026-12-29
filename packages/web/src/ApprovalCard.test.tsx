@@ -114,9 +114,9 @@ test('Needs stratifies high-risk vs routine approvals, batches routine selection
   expect(screen.getByRole('heading', { name: 'Routine 2' })).toBeInTheDocument();
 
   const highCard = screen.getByRole('heading', { name: 'Force push release branch' }).closest('section')!;
-  expect(within(highCard).queryByRole('switch')).toBeNull();
-  expect(screen.getByRole('switch', { name: 'Select approval Label 4 receipts' })).toBeInTheDocument();
-  expect(screen.getByRole('switch', { name: 'Select approval Archive 3 newsletters' })).toBeInTheDocument();
+  expect(within(highCard).queryByRole('checkbox')).toBeNull();
+  expect(screen.getByRole('checkbox', { name: 'Select approval Label 4 receipts' })).toBeInTheDocument();
+  expect(screen.getByRole('checkbox', { name: 'Select approval Archive 3 newsletters' })).toBeInTheDocument();
 
   const qCard = screen.getByRole('region', { name: 'Question' });
   expect(within(qCard).getByText('Suggested')).toBeInTheDocument();

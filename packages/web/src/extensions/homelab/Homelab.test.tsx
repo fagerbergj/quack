@@ -233,9 +233,15 @@ describe('HomelabPage', () => {
 
   it('updates a single service from StackDetailDialog via its Update button and confirmation dialog', async () => {
     let deployAttempt = 0;
+    let detailFetchCount = 0;
     const fetchSpy = stubHomelab((url, method) => {
       if (url.endsWith('apps/homelab/overview') && method === 'GET') return jsonRes(SAMPLE_OVERVIEW);
-      if (url.endsWith('apps/homelab/stacks/stk_media') && method === 'GET') return jsonRes(SAMPLE_DETAIL);
+      if (url.endsWith('apps/homelab/stacks/stk_media') && method === 'GET') {
+        detailFetchCount += 1;
+        return jsonRes(detailFetchCount >= 2
+          ? { ...SAMPLE_DETAIL, updatesAvailable: 0, services: SAMPLE_DETAIL.services.map((s) => ({ ...s, updateAvailable: false })) }
+          : SAMPLE_DETAIL);
+      }
       if (url.endsWith('apps/homelab/stacks/stk_media/deploy') && method === 'POST') {
         deployAttempt += 1;
         if (deployAttempt === 1) return jsonRes({ detail: 'Komodo unavailable' }, 502);
@@ -260,6 +266,7 @@ describe('HomelabPage', () => {
 
     fireEvent.click(within(confirm).getByRole('button', { name: 'Update service' }));
     await waitFor(() => expect(within(dialog).getByText('Updated plex in media.')).toBeInTheDocument());
+    await waitFor(() => expect(within(dialog).queryByRole('button', { name: 'Update plex' })).toBeNull());
     const deployCall = fetchSpy.mock.calls.find(([u, i]) => urlOf(u).endsWith('apps/homelab/stacks/stk_media/deploy') && i?.method === 'POST');
     expect(deployCall).toBeDefined();
     expect(jsonBodyOf(deployCall?.[1])).toEqual({ services: ['plex'] });
