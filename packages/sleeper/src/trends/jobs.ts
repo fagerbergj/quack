@@ -12,7 +12,7 @@ const CRON = '30 4 * * *';
 export const trendsKey = (league: string, week: number) => `sleeper:${league}:${week}:trends`;
 const scheduleId = (league: string) => `sleeper/trends/${league}`;
 
-/** Registers the daily run for the current week; re-registering the id replaces it (carrying the new week's key), and outside the regular season it is removed. */
+/** Registers the daily run for the current week; re-registering the id replaces it (carrying the new week's key), and outside the regular season or once the league completes it is removed. */
 export async function registerTrendsSchedules(config: ScheduleConfig, client: SleeperClient, league: string, owner: string): Promise<string[]> {
   const active = await activeRegularWeek(client, league);
   const id = scheduleId(league);

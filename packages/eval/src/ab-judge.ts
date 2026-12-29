@@ -3,7 +3,7 @@ import { num as schemaNum, obj, oneOf, opt, str } from '@earendil-works/pi-schem
 import { HttpError, mapLimit, parseModelRef, unprocessable, withGenerationGate } from '@quack/sdk';
 import { resolveEvalSessionDir } from './agent-runner.ts';
 import { extractDeliveredArtifact, selectSessionArtifact } from './trial-artifact.ts';
-import { abWinnerToArena, arenaWinnerToAb, deriveArenaWinner } from './bradley-terry.ts';
+import { abWinnerToArena, arenaWinnerToAb, deriveArenaWinner, TIE_DEAD_ZONE } from './bradley-terry.ts';
 import { inferModality } from './modality.ts';
 import { abWinRateOf, modelKey, round } from './rates.ts';
 import { readSession } from './record.ts';
@@ -149,8 +149,11 @@ function parseSlotChoice(raw: unknown): AbSlotChoice | undefined {
   return s === 'A' || s === 'B' || s === 'TIE' ? s : undefined;
 }
 
-const clampScore = (raw: unknown, winner: AbSlotChoice) =>
-  typeof raw === 'number' && Number.isFinite(raw) ? Math.max(-1, Math.min(1, raw)) : winner === 'A' ? -1 : winner === 'B' ? 1 : 0;
+function clampScore(raw: unknown, winner: AbSlotChoice): number {
+  if (winner === 'TIE') return 0;
+  const mag = typeof raw === 'number' && Number.isFinite(raw) ? Math.min(1, Math.max(TIE_DEAD_ZONE, Math.abs(raw))) : 1;
+  return winner === 'A' ? -mag : mag;
+}
 
 function parseVerdictArgs(args: Record<string, unknown> | undefined) {
   const winner = parseSlotChoice(args?.winner);
@@ -195,8 +198,9 @@ async function readSessionOutput(
   sessionsDir: string | undefined,
   trial: EvalTrial | undefined,
   evalCase: EvalCase | undefined,
-): Promise<{ text?: string; artifactKey?: string }> {
+): Promise<{ text?: string; artifactKey?: string; missingSession?: boolean }> {
   const sessionKey = trial?.sessionKey;
+  let pruned = false;
   if (sessionsDir && sessionKey) {
     const dir = resolveEvalSessionDir(sessionsDir, sessionKey);
     if (dir) {
@@ -204,10 +208,12 @@ async function readSessionOutput(
       const selected = selectSessionArtifact(record, evalCase);
       if (selected) return { text: selected.rawContent, artifactKey: selected.artifactKey };
       if (record.outcome.status === 'done' && record.outcome.answer.trim()) return { text: record.outcome.answer.trim() };
+    } else {
+      pruned = true;
     }
   }
   const delivered = extractDeliveredArtifact(trial?.delivered ?? []);
-  return delivered ? { text: delivered.rawContent, artifactKey: delivered.artifactKey } : {};
+  return delivered ? { text: delivered.rawContent, artifactKey: delivered.artifactKey } : pruned ? { missingSession: true } : {};
 }
 
 export type DecisionModelConfig = ModelRef & { maxInputTokens?: number; act?: number };
@@ -308,7 +314,9 @@ async function classifyPairPass(models: MutableModels, classifier: ResolvedClass
 function buildSystemPrompt(taste?: CompiledTasteGuidance, visualMode = false): string {
   const parts = [BASE_SYSTEM_PROMPT];
   if (visualMode) parts.push('Evaluate the rendered UI screenshots (desktop/mobile, light/dark) as a user sees them — do not assume raw HTML.');
-  if (taste?.guidanceText) parts.push(`Evaluate against the user's Taste Constitution (v${taste.version}, ${taste.scope}):\n${taste.guidanceText}`);
+  if (taste?.guidanceText) {
+    parts.push(`Apply the user's Taste Constitution (v${taste.version}, ${taste.scope}) as the primary rubric; do not reward extra verbosity, filler, or nitpick breadth that violates it:\n${taste.guidanceText}`);
+  }
   return parts.join('\n\n');
 }
 
@@ -344,7 +352,7 @@ type CaseJudgePlan = {
   requestedJudge: JudgeRef; primaryLlm?: ResolvedLlm; primaryClassifier?: ResolvedClassifier; decisionClassifier?: ResolvedClassifier;
   positionSwap: boolean; evaluationMode: EvaluationMode; visualReq?: VisualEvaluationRequest;
   taste?: CompiledTasteGuidance; jmKey: string; reasoning: ThinkingLevel | 'off';
-  loadOutput: (trial: EvalTrial | undefined, evalCase: EvalCase | undefined) => Promise<{ text?: string; artifactKey?: string }>;
+  loadOutput: (trial: EvalTrial | undefined, evalCase: EvalCase | undefined) => Promise<{ text?: string; artifactKey?: string; missingSession?: boolean }>;
   deps: BlindAbDeps;
 };
 
@@ -486,28 +494,32 @@ function resolveCaseOutputsModality(evalCase: EvalCase | undefined, loadedL: { t
   };
 }
 
+function persistOneSided(plan: CaseJudgePlan, outL: string | undefined, modality: Modality, artifactKind: ArtifactKind): AbJudgeCaseResult {
+  const winner: AbWinner = outL ? 'left' : 'right';
+  return persistVerdict(plan, {
+    outcome: winner, winner, score: winner === 'left' ? -1 : 1, resolver: 'one_sided',
+    effectiveJudge: plan.requestedJudge, reason: 'as-requested', compiledInto: 'llm-prompt',
+    note: `[one_sided] ${winner} produced output; other side empty`, visualMeta: null,
+    evaluationMode: 'text', decisionConfidence: null, escalatedFromDecisionModel: false,
+  }, modality, artifactKind);
+}
+
+const hasTrialSource = (t?: EvalTrial) => Boolean(t?.sessionKey || t?.delivered?.length);
+
 async function evaluateCasePlan(plan: CaseJudgePlan): Promise<AbJudgeCaseResult> {
-  const hasAnySource = Boolean(
-    plan.leftTrial?.sessionKey || plan.rightTrial?.sessionKey
-    || plan.leftTrial?.delivered?.length || plan.rightTrial?.delivered?.length,
-  );
-  if (!hasAnySource) return { caseId: plan.caseId, title: plan.title, status: 'skipped', reason: 'missing preserved session key' };
+  if (!hasTrialSource(plan.leftTrial) && !hasTrialSource(plan.rightTrial)) {
+    return { caseId: plan.caseId, title: plan.title, status: 'skipped', reason: 'missing preserved session key' };
+  }
   const [loadedL, loadedR] = await Promise.all([
     plan.loadOutput(plan.leftTrial, plan.evalCase),
     plan.loadOutput(plan.rightTrial, plan.evalCase),
   ]);
   const [outL, outR] = [loadedL.text, loadedR.text];
-  if (!outL && !outR) return { caseId: plan.caseId, title: plan.title, status: 'skipped', reason: 'missing preserved output artifact' };
-  const { isUi, modality, artifactKind } = resolveCaseOutputsModality(plan.evalCase, loadedL, loadedR);
-  if (!outL || !outR) {
-    const winner: AbWinner = outL ? 'left' : 'right';
-    return persistVerdict(plan, {
-      outcome: winner, winner, score: winner === 'left' ? -1 : 1, resolver: 'one_sided',
-      effectiveJudge: plan.requestedJudge, reason: 'as-requested', compiledInto: 'llm-prompt',
-      note: `[one_sided] ${winner} produced output; other side empty`, visualMeta: null,
-      evaluationMode: 'text', decisionConfidence: null, escalatedFromDecisionModel: false,
-    }, modality, artifactKind);
+  if ((!outL && !outR) || (!outL && loadedL.missingSession) || (!outR && loadedR.missingSession)) {
+    return { caseId: plan.caseId, title: plan.title, status: 'skipped', reason: 'missing preserved output artifact' };
   }
+  const { isUi, modality, artifactKind } = resolveCaseOutputsModality(plan.evalCase, loadedL, loadedR);
+  if (!outL || !outR) return persistOneSided(plan, outL, modality, artifactKind);
   const casePlan = plan.taste ? { ...plan, taste: filterTasteForModality(plan.taste, modality) } : plan;
   return persistVerdict(casePlan, await runActiveJudge(casePlan, outL, outR, isUi), modality, artifactKind);
 }
@@ -567,14 +579,16 @@ export async function runBlindAbJudge(req: BlindAbRequest, deps: BlindAbDeps): P
     ? requestedIds.filter((id) => leftByCase.has(id) && rightByCase.has(id))
     : [...leftByCase.keys()].filter((id) => rightByCase.has(id)).sort();
   const shared = req.maxCases && req.maxCases > 0 ? sharedBase.slice(0, req.maxCases) : sharedBase;
-  const loadOutput = async (trial: EvalTrial | undefined, evalCase: EvalCase | undefined): Promise<{ text?: string; artifactKey?: string }> => {
+  const loadOutput = async (trial: EvalTrial | undefined, evalCase: EvalCase | undefined): Promise<{ text?: string; artifactKey?: string; missingSession?: boolean }> => {
     if (deps.readOutput) {
       if (trial?.sessionKey) {
         const text = await deps.readOutput(trial.sessionKey);
         if (text !== undefined) return { text };
       }
       const delivered = extractDeliveredArtifact(trial?.delivered ?? []);
-      return delivered ? { text: delivered.rawContent, artifactKey: delivered.artifactKey } : {};
+      if (delivered) return { text: delivered.rawContent, artifactKey: delivered.artifactKey };
+      const pruned = Boolean(deps.sessionsDir && trial?.sessionKey && !resolveEvalSessionDir(deps.sessionsDir, trial.sessionKey));
+      return pruned ? { missingSession: true } : {};
     }
     return readSessionOutput(deps.sessionsDir, trial, evalCase);
   };

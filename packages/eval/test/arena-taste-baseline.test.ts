@@ -412,6 +412,9 @@ test('Vision/defect cases tagged ui with prose output render as text analysis, n
   const { inferModality } = await import('../src/modality.ts');
   assert.equal(inferModality({ tags: ['mockups'] } as never, 'output', '<div class="card">Hi</div>').renderModality, 'html');
   assert.equal(inferModality({ tags: ['defects'] } as never, 'output', '```ts\nconst x = 1;\n```').modality, 'code');
+  const prReview = inferModality({ tags: ['agent', 'review'] } as never, 'github.review', '## Review\n- Blocking defect in handler.');
+  assert.deepEqual([prReview.modality, prReview.renderModality, prReview.kind], ['code', 'text', 'markdown']);
+  assert.equal(inferModality({ tags: ['digest'] } as never, 'weekly.preview', '## Preview').modality, 'prose');
 });
 
 test('selectSessionArtifact ignores secondary contract.changes audit JSON and Taste synthesis dedupes multi-tag votes cleanly', async () => {

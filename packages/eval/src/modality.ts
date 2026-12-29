@@ -44,6 +44,10 @@ const MODALITY_RULES: Array<{ match: (s: ModalitySignals) => boolean; result: (s
     result: ({ key }) => ({ kind: key.includes('mockup') ? 'mockup' : 'html', renderModality: 'html', modality: 'ui', mediaType: 'text/html' }),
   },
   {
+    match: ({ key, tags }) => /(?:^|[._-])review(?:$|[._-])/.test(key) || hasAnyTag(tags, ['review', 'code-review', 'pr-review']),
+    result: () => ({ kind: 'markdown', renderModality: 'text', modality: 'code', mediaType: 'text/markdown' }),
+  },
+  {
     match: ({ key, tags, title, raw }) => hasAny(key, ['code', 'diff']) || tags.includes('code') || title.includes('code') || /^```[\w-]*\n/.test(raw.trim()),
     result: () => ({ kind: 'code', renderModality: 'code', modality: 'code', mediaType: 'text/plain' }),
   },

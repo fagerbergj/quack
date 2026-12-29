@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, test } from 'node:test';
-import { createModels, fauxProvider } from '@earendil-works/pi-ai';
+import { createModels, fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai';
 import { gateGenerations } from '@quack/sdk';
 import { combineSwappedVerdicts, computeAbAgreement, runBlindAbJudge } from '../src/ab-judge.ts';
 import { runEvalCli } from '../src/cli.ts';
@@ -369,4 +369,50 @@ test('runBlindAbJudge gates both decision-model classify and fallback judge call
     off();
   }
   assert.deepEqual(gated, ['local/clef', `${jm.provider}/${jm.id}`, `${jm.provider}/${jm.id}`]);
+});
+
+test('runBlindAbJudge enforces signed score alignment with winner and skips pruned session dirs instead of fabricating one-sided wins', async () => {
+  const store = h.store();
+  const { runs: [r1, r2] } = seedStoreRuns(store);
+  const c2Left = store.listTrials(r1!.id).find((t) => t.caseId === 'case-2')!;
+  const c2Right = store.listTrials(r2!.id).find((t) => t.caseId === 'case-2')!;
+  store.updateTrial(c2Left.id, { status: 'completed', passed: true, delivered: [] });
+  store.updateTrial(c2Right.id, { status: 'completed', passed: true, delivered: [{ where: 'artifact', text: 'Right delivered output' }] });
+
+  const faux = fauxProvider({ models: [{ id: 'judge-unsigned' }] });
+  const toolReply = (winner: 'A' | 'B' | 'TIE', score: number, reason: string) =>
+    fauxAssistantMessage([{ type: 'toolCall', id: `tc_${winner}`, name: 'record_verdict', arguments: { winner, score, reason } }]);
+  // Pass 1 picks A (left) with unsigned +0.85 confidence; Pass 2 (swapped) picks B (left) with +0.70 confidence.
+  faux.setResponses([
+    () => toolReply('A', 0.85, 'A is tighter and accurate'),
+    () => toolReply('B', 0.7, 'B is tighter and accurate'),
+  ]);
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const jm = faux.getModel();
+
+  const signedReport = await runBlindAbJudge(
+    { leftRunId: r1!.id, rightRunId: r2!.id, judgeModel: { provider: jm.provider, modelId: jm.id }, caseIds: ['case-1'], positionSwap: true, concurrency: 1 },
+    { store, models, readOutput: async (key) => `output for ${key}` },
+  );
+  assert.deepEqual([signedReport.evaluated, signedReport.winsLeft], [1, 1]);
+  assert.equal(signedReport.cases[0]!.winner, 'left');
+  assert.equal(signedReport.cases[0]!.score, -0.775);
+
+  // When sessionsDir is used and one side's session directory was pruned from disk (no delivered fallback), skip instead of awarding one_sided.
+  const prunedReport = await runBlindAbJudge(
+    { leftRunId: r1!.id, rightRunId: r2!.id, judgeModel: { provider: jm.provider, modelId: jm.id }, caseIds: ['case-2'], concurrency: 1 },
+    { store, models, sessionsDir: join(h.dir(), 'empty-sessions') },
+  );
+  assert.deepEqual([prunedReport.evaluated, prunedReport.skipped], [0, 1]);
+  assert.equal(prunedReport.cases[0]!.status, 'skipped');
+  assert.match(prunedReport.cases[0]!.reason ?? '', /missing preserved output artifact/);
+
+  // Same pruned-session skip must hold when callers pass both readOutput and sessionsDir (e.g. ab-jobs/app).
+  const prunedWithReader = await runBlindAbJudge(
+    { leftRunId: r1!.id, rightRunId: r2!.id, judgeModel: { provider: jm.provider, modelId: jm.id }, caseIds: ['case-2'], concurrency: 1 },
+    { store, models, sessionsDir: join(h.dir(), 'empty-sessions'), readOutput: async () => undefined },
+  );
+  assert.deepEqual([prunedWithReader.evaluated, prunedWithReader.skipped], [0, 1]);
+  assert.equal(prunedWithReader.cases[0]!.status, 'skipped');
 });
