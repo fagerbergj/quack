@@ -407,4 +407,12 @@ test('runBlindAbJudge enforces signed score alignment with winner and skips prun
   assert.deepEqual([prunedReport.evaluated, prunedReport.skipped], [0, 1]);
   assert.equal(prunedReport.cases[0]!.status, 'skipped');
   assert.match(prunedReport.cases[0]!.reason ?? '', /missing preserved output artifact/);
+
+  // Same pruned-session skip must hold when callers pass both readOutput and sessionsDir (e.g. ab-jobs/app).
+  const prunedWithReader = await runBlindAbJudge(
+    { leftRunId: r1!.id, rightRunId: r2!.id, judgeModel: { provider: jm.provider, modelId: jm.id }, caseIds: ['case-2'], concurrency: 1 },
+    { store, models, sessionsDir: join(h.dir(), 'empty-sessions'), readOutput: async () => undefined },
+  );
+  assert.deepEqual([prunedWithReader.evaluated, prunedWithReader.skipped], [0, 1]);
+  assert.equal(prunedWithReader.cases[0]!.status, 'skipped');
 });

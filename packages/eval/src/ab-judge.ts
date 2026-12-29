@@ -579,14 +579,16 @@ export async function runBlindAbJudge(req: BlindAbRequest, deps: BlindAbDeps): P
     ? requestedIds.filter((id) => leftByCase.has(id) && rightByCase.has(id))
     : [...leftByCase.keys()].filter((id) => rightByCase.has(id)).sort();
   const shared = req.maxCases && req.maxCases > 0 ? sharedBase.slice(0, req.maxCases) : sharedBase;
-  const loadOutput = async (trial: EvalTrial | undefined, evalCase: EvalCase | undefined): Promise<{ text?: string; artifactKey?: string }> => {
+  const loadOutput = async (trial: EvalTrial | undefined, evalCase: EvalCase | undefined): Promise<{ text?: string; artifactKey?: string; missingSession?: boolean }> => {
     if (deps.readOutput) {
       if (trial?.sessionKey) {
         const text = await deps.readOutput(trial.sessionKey);
         if (text !== undefined) return { text };
       }
       const delivered = extractDeliveredArtifact(trial?.delivered ?? []);
-      return delivered ? { text: delivered.rawContent, artifactKey: delivered.artifactKey } : {};
+      if (delivered) return { text: delivered.rawContent, artifactKey: delivered.artifactKey };
+      const pruned = Boolean(deps.sessionsDir && trial?.sessionKey && !resolveEvalSessionDir(deps.sessionsDir, trial.sessionKey));
+      return pruned ? { missingSession: true } : {};
     }
     return readSessionOutput(deps.sessionsDir, trial, evalCase);
   };
