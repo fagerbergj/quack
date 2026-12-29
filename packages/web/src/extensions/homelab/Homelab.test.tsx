@@ -231,6 +231,40 @@ describe('HomelabPage', () => {
     });
   });
 
+  it('updates a single service from StackDetailDialog via its Update button and confirmation dialog', async () => {
+    let deployAttempt = 0;
+    const fetchSpy = stubHomelab((url, method) => {
+      if (url.endsWith('apps/homelab/overview') && method === 'GET') return jsonRes(SAMPLE_OVERVIEW);
+      if (url.endsWith('apps/homelab/stacks/stk_media') && method === 'GET') return jsonRes(SAMPLE_DETAIL);
+      if (url.endsWith('apps/homelab/stacks/stk_media/deploy') && method === 'POST') {
+        deployAttempt += 1;
+        if (deployAttempt === 1) return jsonRes({ detail: 'Komodo unavailable' }, 502);
+        return jsonRes({ ok: true, updateId: 'upd_deploy', operation: 'DeployStack', status: 'Complete', success: true });
+      }
+      return jsonRes({ detail: `Unhandled ${method} ${url}` }, 404);
+    });
+    render(<HomelabPage />);
+    await waitFor(() => expect(screen.getByText('media')).toBeInTheDocument());
+
+    const stacksList = screen.getByRole('list', { name: 'Homelab stacks' });
+    const mediaRow = within(stacksList).getAllByRole('listitem')[0]!;
+    fireEvent.click(within(mediaRow).getAllByRole('button')[0]!);
+
+    const dialog = await screen.findByRole('dialog', { name: 'media' });
+    const updateBtn = await within(dialog).findByRole('button', { name: 'Update plex' });
+    fireEvent.click(updateBtn);
+
+    const confirm = await screen.findByRole('dialog', { name: 'Update plex?' });
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Update service' }));
+    await waitFor(() => expect(within(confirm).getByRole('alert')).toHaveTextContent('Komodo unavailable'));
+
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Update service' }));
+    await waitFor(() => expect(within(dialog).getByText('Updated plex in media.')).toBeInTheDocument());
+    const deployCall = fetchSpy.mock.calls.find(([u, i]) => urlOf(u).endsWith('apps/homelab/stacks/stk_media/deploy') && i?.method === 'POST');
+    expect(deployCall).toBeDefined();
+    expect(jsonBodyOf(deployCall?.[1])).toEqual({ services: ['plex'] });
+  });
+
   it('deploys a stack via ActionMenu + ConfirmDialog and checks all updates', async () => {
     const fetchSpy = mockHomelabApi();
     render(<HomelabPage />);

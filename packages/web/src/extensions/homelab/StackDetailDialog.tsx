@@ -1,23 +1,38 @@
 import { useId, useState } from 'react';
-import { Dialog } from '../../Dialog.tsx';
+import { ConfirmDialog, Dialog } from '../../Dialog.tsx';
 import { errMsg } from '../../format.ts';
-import { ActionMenu, Alert, Button, Field, IconButton, IconTile, MenuItem, SwitchRow, Textarea } from '../../ui/index.ts';
+import { ActionMenu, Alert, Button, Field, IconButton, IconTile, MenuItem, StatusStrip, SwitchRow, Textarea } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
-import { getHomelabStack, pullHomelabStack, updateHomelabStack, type HomelabStackDetail } from './api.ts';
+import { deployHomelabStack, getHomelabStack, pullHomelabStack, updateHomelabStack, type HomelabStackDetail, type HomelabStackService } from './api.ts';
 import { LayersIcon, stateTone } from './formatters.tsx';
 
-function ServicesSection({ detail }: { detail: HomelabStackDetail }) {
+function ServicesSection({ services, busyService, onUpdateService }: {
+  services: readonly HomelabStackService[];
+  busyService: string | null;
+  onUpdateService: (service: string) => void;
+}) {
   return (
     <section aria-label="Services">
       <h3 className="m-0 mb-1 text-[11px] font-semibold tracking-wider text-muted uppercase">Services</h3>
       <ul className="m-0 list-none divide-y divide-line p-0">
-        {detail.services.map((svc) => (
+        {services.map((svc) => (
           <li key={svc.service} className="flex items-center justify-between gap-3 py-2.5">
             <div className="min-w-0 flex-1">
               <div className="truncate text-[14px] font-medium text-ink">{svc.service}</div>
               <div className="truncate font-mono text-xs text-muted">{svc.image}</div>
             </div>
-            {svc.updateAvailable && <span className="flex-none text-xs font-medium text-info">Update</span>}
+            {svc.updateAvailable && (
+              <Button
+                size="sm"
+                variant="ghost"
+                aria-label={`Update ${svc.service}`}
+                disabled={busyService !== null}
+                onClick={() => onUpdateService(svc.service)}
+                className="flex-none text-link"
+              >
+                {busyService === svc.service ? 'Updating…' : 'Update'}
+              </Button>
+            )}
           </li>
         ))}
       </ul>
@@ -44,8 +59,11 @@ function EnvironmentSection({ keys }: { keys: readonly string[] }) {
 
 const parseSkipServices = (raw: string): string[] => raw.split(',').map((s) => s.trim()).filter(Boolean);
 
-function StackDetailEditor({ initial, onSaved }: {
+function StackDetailEditor({ initial, services, busyService, onUpdateService, onSaved }: {
   initial: HomelabStackDetail;
+  services: readonly HomelabStackService[];
+  busyService: string | null;
+  onUpdateService: (service: string) => void;
   onSaved: (detail: HomelabStackDetail) => void;
 }) {
   const [saved, setSaved] = useState(initial);
@@ -89,7 +107,7 @@ function StackDetailEditor({ initial, onSaved }: {
       <div className="flex flex-1 flex-col gap-4 overflow-y-auto px-5 py-4">
         {error && <Alert tone="danger" onDismiss={() => setError('')}>{error}</Alert>}
         {saved.description && <p className="m-0 text-sm text-ink-2">{saved.description}</p>}
-        <ServicesSection detail={saved} />
+        <ServicesSection services={services} busyService={busyService} onUpdateService={onUpdateService} />
 
         <section aria-label="Updates" className="border-t border-line pt-3.5">
           <h3 className="m-0 mb-1 text-[11px] font-semibold tracking-wider text-muted uppercase">Updates</h3>
@@ -158,21 +176,48 @@ export function StackDetailDialog({ stackId, stackName, onClose, onSaved, onActi
   onActionDone: (message: string) => void;
 }) {
   const headingId = useId();
-  const { data: detail, error } = useLoad(() => getHomelabStack(stackId), [stackId], undefined);
+  const { data: detail, error, reload } = useLoad(() => getHomelabStack(stackId), [stackId], undefined);
   const [pullError, setPullError] = useState('');
   const [pulling, setPulling] = useState(false);
+  const [confirmService, setConfirmService] = useState<string | null>(null);
+  const [updatingService, setUpdatingService] = useState<string | null>(null);
+  const [updateError, setUpdateError] = useState('');
+  const [actionNotice, setActionNotice] = useState('');
 
   const handlePull = async () => {
     if (!detail) return;
     setPulling(true);
     setPullError('');
+    setActionNotice('');
     try {
       await pullHomelabStack(detail.id);
-      onActionDone(`Pulled images for ${detail.name}.`);
+      const msg = `Pulled images for ${detail.name}.`;
+      setActionNotice(msg);
+      onActionDone(msg);
     } catch (err) {
       setPullError(errMsg(err));
     } finally {
       setPulling(false);
+    }
+  };
+
+  const handleConfirmUpdate = async () => {
+    if (!detail || !confirmService) return;
+    const svc = confirmService;
+    setUpdatingService(svc);
+    setUpdateError('');
+    setActionNotice('');
+    try {
+      await deployHomelabStack(detail.id, [svc]);
+      setConfirmService(null);
+      const msg = `Updated ${svc} in ${detail.name}.`;
+      setActionNotice(msg);
+      reload();
+      onActionDone(msg);
+    } catch (err) {
+      setUpdateError(errMsg(err));
+    } finally {
+      setUpdatingService(null);
     }
   };
 
@@ -203,13 +248,40 @@ export function StackDetailDialog({ stackId, stackName, onClose, onSaved, onActi
       </div>
 
       {pullError && <div className="px-5 pt-3"><Alert tone="danger" onDismiss={() => setPullError('')}>{pullError}</Alert></div>}
+      {actionNotice && <div className="px-5 pt-3"><StatusStrip tone="success" message={actionNotice} /></div>}
 
       {detail ? (
-        <StackDetailEditor key={detail.id} initial={detail} onSaved={onSaved} />
+        <StackDetailEditor
+          key={detail.id}
+          initial={detail}
+          services={detail.services}
+          busyService={updatingService}
+          onUpdateService={(svc) => { setUpdateError(''); setConfirmService(svc); }}
+          onSaved={onSaved}
+        />
       ) : (
         <div className="flex flex-1 flex-col gap-3 px-5 py-5">
           {error ? <Alert tone="danger">{error}</Alert> : <p className="m-0 text-sm text-muted">Loading stack details…</p>}
         </div>
+      )}
+
+      {confirmService && detail && (
+        <ConfirmDialog
+          title={`Update ${confirmService}?`}
+          confirmLabel={updatingService ? 'Updating…' : 'Update service'}
+          busy={Boolean(updatingService)}
+          message={(
+            <div className="flex flex-col gap-2">
+              <p className="m-0 leading-relaxed">
+                Pull the latest image and redeploy <span className="font-mono text-ink">{confirmService}</span> in{' '}
+                <span className="font-mono text-ink">{detail.name}</span>.
+              </p>
+              {updateError && <Alert tone="danger">{updateError}</Alert>}
+            </div>
+          )}
+          onCancel={() => { if (!updatingService) { setUpdateError(''); setConfirmService(null); } }}
+          onConfirm={() => void handleConfirmUpdate()}
+        />
       )}
     </Dialog>
   );
