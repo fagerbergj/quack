@@ -34,8 +34,9 @@ test('each notebook shows its ingest state, complete header counts, and only cha
     expect(within(screen.getByLabelText(`Select ${name}`).closest('li')!).getByRole('img', { name: label })).toBeInTheDocument();
   }
   expect(within(screen.getByLabelText('Select Old pad').closest('li')!).queryByRole('img')).toBeNull();
-  expect(screen.getByLabelText('Select Campaign Notes')).toBeChecked();
-  expect(screen.getByLabelText('Select Fresh pad')).not.toBeChecked();
+  expect(screen.getByRole('checkbox', { name: 'Select Campaign Notes' })).toBeChecked();
+  expect(screen.getByRole('checkbox', { name: 'Select Fresh pad' })).not.toBeChecked();
+  expect(screen.queryByRole('switch')).toBeNull();
   expect(screen.getByText('2 selected')).toBeInTheDocument();
 });
 

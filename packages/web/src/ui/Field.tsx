@@ -50,9 +50,10 @@ export function Textarea({ label, hint, grow = true, wrapperClassName = '', clas
 }
 
 /** Checkbox supporting checked, unchecked, and synchronous indeterminate (`mixed`) states. */
-export function TriStateCheckbox({ checked, mixed, disabled, label, onChange, className = 'size-4' }: {
+export function TriStateCheckbox({ id, checked, mixed = false, disabled, label, onChange, className = 'size-4' }: {
+  id?: string;
   checked: boolean;
-  mixed: boolean;
+  mixed?: boolean;
   disabled?: boolean;
   label: string;
   onChange: () => void;
@@ -66,6 +67,7 @@ export function TriStateCheckbox({ checked, mixed, disabled, label, onChange, cl
   return (
     <input
       ref={ref}
+      id={id}
       type="checkbox"
       checked={mixed ? false : checked}
       aria-checked={mixed ? 'mixed' : undefined}

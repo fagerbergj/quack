@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { Design } from '../Design.tsx';
-import { ActionMenu, Badge, Button, DisclosureCard, EmptyState, FilterButton, FilterChip, IconTile, MenuDivider, MenuItem, Meter, SearchBar, Segmented, StatusStrip, Switch, TabBar, ToggleChip, UndoBanner } from './index.ts';
+import { ActionMenu, Badge, Button, DisclosureCard, EmptyState, FilterButton, FilterChip, IconTile, ListCard, MenuDivider, MenuItem, Meter, SearchBar, Segmented, StatusStrip, Switch, TabBar, ToggleChip, UndoBanner } from './index.ts';
 
 afterEach(() => {
   delete document.documentElement.dataset.theme;
@@ -84,6 +84,18 @@ describe('ui primitives', () => {
     expect(toggle.className).toContain('sm:after:inset-0');
     fireEvent.click(toggle);
     expect(onSwitch).toHaveBeenCalledWith(true);
+
+    const { container } = render(
+      <ListCard>
+        <li>
+          <Switch label="Row toggle" checked onChange={onSwitch} />
+          <span>Row label</span>
+        </li>
+      </ListCard>,
+    );
+    const listClass = container.querySelector('ul')!.className;
+    expect(listClass).toContain('[&>li:last-child>button:only-child]:rounded-b-[22px]');
+    expect(listClass).not.toContain('[&>li:last-child>button]:rounded-b-[22px]');
   });
 
   test('TabBar supports keyboard navigation and FilterButton / FilterChip manage filter state', () => {
