@@ -1113,7 +1113,7 @@ describe('@quack/homelab', () => {
       stackId: 'stk-api',
       stack: 'api',
       server: 'jason-server',
-      from: 'running',
+      from: 'unknown',
       to: 'unhealthy',
       services: ['authentik-server'],
       level: 'WARNING',

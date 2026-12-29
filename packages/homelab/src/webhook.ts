@@ -281,7 +281,7 @@ export function createKomodoWebhook(deps: KomodoWebhookDeps) {
     const server = str(alert.payload.server_name) || undefined;
     const services = strList(alert.payload.services);
     emitUnhealthy(
-      { ...(stackId && { stackId }), stack, ...(server && { server }), from: 'running', to: 'unhealthy', level: alert.level },
+      { ...(stackId && { stackId }), stack, ...(server && { server }), from: 'unknown', to: 'unhealthy', level: alert.level },
       services,
     );
     return 'emitted';
