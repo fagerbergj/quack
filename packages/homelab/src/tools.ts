@@ -28,6 +28,9 @@ const CONTAINER_LOGS_SCHEMA = obj({
 const UPDATES_SCHEMA = obj({
   page: opt(int({ minimum: 0, description: 'Zero-based page index (default 0)' })),
 }, { open: true }) as unknown as Record<string, unknown>;
+const UPDATE_ID_SCHEMA = obj({
+  id: str({ minLength: 1, description: 'Komodo update ID from homelab_updates or a deploy result' }),
+}, { open: true }) as unknown as Record<string, unknown>;
 const CHECK_UPDATES_SCHEMA = obj({
   stack: opt(str({ minLength: 1, description: 'Optional stack ID or name; omit to check all stacks (read-only dry check, never auto-deploys)' })),
 }, { open: true }) as unknown as Record<string, unknown>;
@@ -56,6 +59,7 @@ export const HOMELAB_TOOL_INFOS: readonly McpToolInfo[] = [
   { name: 'homelab_containers', description: 'List Docker containers across Komodo servers with optional project, state, or server filters.', inputSchema: CONTAINERS_SCHEMA, annotations: READ_ONLY },
   { name: 'homelab_container_logs', description: 'Fetch recent stdout/stderr logs for a Docker container on a Komodo server.', inputSchema: CONTAINER_LOGS_SCHEMA, annotations: READ_ONLY },
   { name: 'homelab_updates', description: 'List recent Komodo operation and deployment history.', inputSchema: UPDATES_SCHEMA, annotations: READ_ONLY },
+  { name: 'homelab_get_update', description: 'Inspect a Komodo update or deploy by ID including stage stdout/stderr logs (resolved compose config output is redacted).', inputSchema: UPDATE_ID_SCHEMA, annotations: READ_ONLY },
   { name: 'homelab_check_updates', description: 'Dry-check one stack or all Komodo stacks for available container image updates without deploying.', inputSchema: CHECK_UPDATES_SCHEMA, annotations: READ_ONLY },
   { name: 'homelab_apply_safe_update', description: 'Deploy verified safe image updates for services explicitly opted into Komodo auto-update, wait for Komodo deploy completion, and return refreshed container status (refuses stacks with autoUpdate=false, skipped services, or services without a pending update).', inputSchema: SAFE_UPDATE_SCHEMA },
   { name: 'homelab_deploy_stack', description: 'Deploy a Komodo Docker Compose stack (optionally scoped to specific services).', inputSchema: STACK_ACTION_SCHEMA, annotations: MUTATING },
@@ -143,10 +147,13 @@ export function homelabMcpTools(service: HomelabService): McpToolDef[] {
     return jsonText(await service.runStackAction(action, stack, services.value));
   };
 
+  const info = new Map(HOMELAB_TOOL_INFOS.map((t) => [t.name, t]));
+  const def = (name: string) => info.get(name)!;
+
   return [
-    { ...HOMELAB_TOOL_INFOS[0]!, execute: async () => jsonText(await service.getOverview()) },
+    { ...def('homelab_overview'), execute: async () => jsonText(await service.getOverview()) },
     {
-      ...HOMELAB_TOOL_INFOS[1]!,
+      ...def('homelab_get_stack'),
       execute: async (args) => {
         const stack = reqString(args, 'stack');
         if (!stack) return errText('stack is required');
@@ -154,12 +161,12 @@ export function homelabMcpTools(service: HomelabService): McpToolDef[] {
       },
     },
     {
-      ...HOMELAB_TOOL_INFOS[2]!,
+      ...def('homelab_containers'),
       execute: async (args) =>
         jsonText(await service.listContainers({ project: optString(args, 'project'), state: optString(args, 'state'), server: optString(args, 'server') })),
     },
     {
-      ...HOMELAB_TOOL_INFOS[3]!,
+      ...def('homelab_container_logs'),
       execute: async (args) => {
         const container = reqString(args, 'container');
         if (!container) return errText('container is required');
@@ -169,7 +176,7 @@ export function homelabMcpTools(service: HomelabService): McpToolDef[] {
       },
     },
     {
-      ...HOMELAB_TOOL_INFOS[4]!,
+      ...def('homelab_updates'),
       execute: async (args) => {
         const page = parsePageArg(args.page);
         if (!page.ok) return errText(page.error);
@@ -177,7 +184,15 @@ export function homelabMcpTools(service: HomelabService): McpToolDef[] {
       },
     },
     {
-      ...HOMELAB_TOOL_INFOS[5]!,
+      ...def('homelab_get_update'),
+      execute: async (args) => {
+        const id = reqString(args, 'id');
+        if (!id) return errText('id is required');
+        return jsonText(await service.getUpdate(id));
+      },
+    },
+    {
+      ...def('homelab_check_updates'),
       execute: async (args) => {
         const stack = optString(args, 'stack');
         const opts = { skipAutoUpdate: true };
@@ -185,7 +200,7 @@ export function homelabMcpTools(service: HomelabService): McpToolDef[] {
       },
     },
     {
-      ...HOMELAB_TOOL_INFOS[6]!,
+      ...def('homelab_apply_safe_update'),
       execute: async (args) => {
         const stack = reqString(args, 'stack');
         if (!stack) return errText('stack is required');
@@ -194,11 +209,11 @@ export function homelabMcpTools(service: HomelabService): McpToolDef[] {
         return jsonText(await service.applySafeUpdate(stack, services.value, optString(args, 'reason')));
       },
     },
-    { ...HOMELAB_TOOL_INFOS[7]!, execute: execStackAction('deploy') },
-    { ...HOMELAB_TOOL_INFOS[8]!, execute: execStackAction('pull') },
-    { ...HOMELAB_TOOL_INFOS[9]!, execute: execStackAction('restart') },
+    { ...def('homelab_deploy_stack'), execute: execStackAction('deploy') },
+    { ...def('homelab_pull_stack'), execute: execStackAction('pull') },
+    { ...def('homelab_restart_stack'), execute: execStackAction('restart') },
     {
-      ...HOMELAB_TOOL_INFOS[10]!,
+      ...def('homelab_container_action'),
       execute: async (args) => {
         const container = reqString(args, 'container');
         if (!container) return errText('container is required');
@@ -208,7 +223,7 @@ export function homelabMcpTools(service: HomelabService): McpToolDef[] {
       },
     },
     {
-      ...HOMELAB_TOOL_INFOS[11]!,
+      ...def('homelab_update_stack_config'),
       execute: async (args) => {
         const stack = reqString(args, 'stack');
         if (!stack) return errText('stack is required');

@@ -178,6 +178,12 @@ async function handleTopLevelRoute(service: HomelabService, url: URL, method: st
     http.send(res, 200, await service.listUpdates(page));
     return true;
   }
+  const updateDetailMatch = /^\/updates\/([^/]+)$/.exec(url.pathname);
+  if (updateDetailMatch) {
+    if (method !== 'GET') { methodNotAllowed(res, 'GET'); return true; }
+    http.send(res, 200, await service.getUpdate(decodeSegment(updateDetailMatch[1]!, 'update id')));
+    return true;
+  }
   if (url.pathname === '/backup') {
     if (method !== 'POST') { methodNotAllowed(res, 'POST'); return true; }
     http.send(res, 200, await service.backupDatabase());

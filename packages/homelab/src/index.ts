@@ -20,6 +20,8 @@ export type {
   HomelabStackConfigPatch,
   HomelabStackDetail,
   HomelabStackService,
+  HomelabUpdateDetail,
+  HomelabUpdateLog,
   HomelabUpdatesResponse,
   HomelabUpdateSummary,
   StackAction,
