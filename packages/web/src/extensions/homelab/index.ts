@@ -41,6 +41,7 @@ export const homelabExtension: Extension = {
     homelab_containers: (a) => (textArg(a, 'project') ? `Listing containers in "${textArg(a, 'project')}"` : 'Listing Docker containers'),
     homelab_container_logs: (a) => (textArg(a, 'container') ? `Reading logs for "${textArg(a, 'container')}"` : 'Reading container logs'),
     homelab_updates: () => 'Listing Komodo activity',
+    homelab_get_update: () => 'Inspecting Komodo update',
     homelab_check_updates: (a) => (textArg(a, 'stack') ? `Checking updates for "${textArg(a, 'stack')}"` : 'Checking homelab image updates'),
     homelab_apply_safe_update: (a) => (textArg(a, 'stack') ? `Applying safe updates to "${textArg(a, 'stack')}"` : 'Applying safe homelab updates'),
     homelab_deploy_stack: (a) => (textArg(a, 'stack') ? `Deploying stack "${textArg(a, 'stack')}"` : 'Deploying Komodo stack'),

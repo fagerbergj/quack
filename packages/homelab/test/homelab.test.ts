@@ -331,6 +331,7 @@ describe('@quack/homelab', () => {
     assert.equal(matchesPage('GET', '/containers/radarr/logs'), true);
     assert.equal(matchesPage('POST', '/containers/radarr/restart'), true);
     assert.equal(matchesPage('GET', '/updates'), true);
+    assert.equal(matchesPage('GET', '/updates/upd-1'), true);
     assert.equal(matchesPage('POST', '/backup'), true);
     assert.equal(matchesPage('POST', '/webhook'), true);
     assert.equal(matchesPage('POST', '/mcp'), false);
@@ -348,6 +349,7 @@ describe('@quack/homelab', () => {
       ['GET', '/containers/radarr/logs'],
       ['POST', '/containers/radarr/restart'],
       ['GET', '/updates'],
+      ['GET', '/updates/upd-1'],
       ['POST', '/backup'],
     ] as const) {
       const res = await client.req(method, path);
@@ -562,13 +564,13 @@ describe('@quack/homelab', () => {
     assert.equal(unknownRes.status, 404);
   });
 
-  it('exposes all 12 MCP tools with secret masking, policy-enforced safe updates, and mutation gating', async () => {
+  it('exposes all 13 MCP tools with secret masking, policy-enforced safe updates, and mutation gating', async () => {
     const { mcp, calls, events } = makeHarness();
     const init = await mcp.initialize();
     assert.equal(init.serverInfo.name, 'quack-homelab');
 
     const listed = await mcp.listTools();
-    assert.equal(listed.length, 12);
+    assert.equal(listed.length, 13);
     assert.deepEqual(listed.map((t) => t.name), HOMELAB_TOOL_INFOS.map((t) => t.name));
 
     const overviewRes = await mcp.callTool('homelab_overview', {});
@@ -635,14 +637,14 @@ describe('@quack/homelab', () => {
     assert.equal(cfgRes.text.includes(SECRET_VALUE), false);
     assert.equal(calls.find((c) => c.path === '/write/UpdateStack')?.body.id, 'stk-2');
 
-    // Verify session gating: 6 read-only + policy-enforced safe update ungated; 5 manual mutations gated.
+    // Verify session gating: 7 read-only + policy-enforced safe update ungated; 5 manual mutations gated.
     const exts = homelabSessionExtensions({ deferred: true });
     assert.equal(exts.length, 2);
     const tools = (exts[0] as { tools?: Array<{ name: string; description: string; deferred?: boolean }> }).tools ?? [];
-    assert.equal(tools.length, 12);
+    assert.equal(tools.length, 13);
     const ungated = new Set([
       'homelab_overview', 'homelab_get_stack', 'homelab_containers', 'homelab_container_logs',
-      'homelab_updates', 'homelab_check_updates', 'homelab_apply_safe_update',
+      'homelab_updates', 'homelab_get_update', 'homelab_check_updates', 'homelab_apply_safe_update',
     ]);
     for (const tool of tools) {
       assert.equal(tool.deferred, true);
@@ -1182,5 +1184,128 @@ describe('@quack/homelab', () => {
     assert.deepEqual(immHealth.json, { ok: true, action: 'emitted', alertType: 'StackStateChange' });
     assert.equal(immediateClock.pendingCount(), 0);
     assert.deepEqual(immediate.events.map((e) => e.type), ['homelab.updates.detected', 'homelab.stack.unhealthy']);
+  });
+
+  it('fetches Komodo update details with stage logs while redacting compose config secrets and truncating oversized output', async () => {
+    const hugeStderr = `${'x'.repeat(5_000)}TAIL_REGISTRY_RATE_LIMIT_ERROR`;
+    const { client, mcp } = makeHarness({
+      overrides: {
+        '/read/GetUpdate': (body) => {
+          if (body.id === 'missing') return jsonRes({ error: 'update not found' }, 404);
+          if (body.id === 'upd-empty') {
+            return jsonRes({ _id: { $oid: 'upd-empty' }, operation: 'BackupCoreDatabase', status: 'Complete', success: true, start_ts: 100 });
+          }
+          return jsonRes({
+            _id: { $oid: String(body.id) },
+            operation: 'DeployStackService',
+            target: { type: 'Stack', id: 'stk-1' },
+            status: 'Complete',
+            success: false,
+            operator: '000000000000000000000004',
+            start_ts: 1_798_531_240_274,
+            end_ts: 1_798_531_244_565,
+            no_op: false,
+            logs: [
+              {
+                stage: 'Service/s',
+                command: '',
+                stdout: 'Execution requested for Stack service/s radarr',
+                stderr: '',
+                success: true,
+                start_ts: 1_798_531_240_276,
+                end_ts: 1_798_531_240_276,
+              },
+              {
+                stage: 'Compose Config',
+                command: 'docker compose -p torrent -f compose.yaml --env-file .env config',
+                stdout: `services:\n  gluetun:\n    environment:\n      WIREGUARD_PRIVATE_KEY: ${SECRET_VALUE}\n`,
+                stderr: 'warning: minor compose warning',
+                success: true,
+                start_ts: 1_798_531_240_281,
+                end_ts: 1_798_531_240_413,
+              },
+              {
+                stage: 'Stack Config',
+                command: 'docker stack config -c compose.yaml',
+                stdout: `services:\n  api:\n    environment:\n      TOKEN: ${SECRET_VALUE}\n`,
+                stderr: '',
+                success: true,
+                start_ts: 1_798_531_240_414,
+                end_ts: 1_798_531_240_415,
+              },
+              {
+                stage: 'Custom Check',
+                command: 'docker compose -p torrent config --services',
+                stdout: `LEAKED=${SECOND_SECRET}`,
+                stderr: '',
+                success: true,
+                start_ts: 1_798_531_240_415,
+                end_ts: 1_798_531_240_416,
+              },
+              {
+                stage: 'Compose Pull',
+                command: 'docker compose -p torrent pull -- radarr',
+                stdout: '',
+                stderr: hugeStderr,
+                success: false,
+                start_ts: 1_798_531_240_416,
+                end_ts: 1_798_531_244_108,
+              },
+            ],
+          });
+        },
+      },
+    });
+
+    const httpRes = await client.get('/updates/upd-radarr-fail');
+    assert.equal(httpRes.status, 200);
+    const detail = httpRes.json as {
+      id: string;
+      operation: string;
+      targetType: string;
+      targetId: string;
+      success: boolean;
+      username: string;
+      noOp?: boolean;
+      logs: Array<{ stage: string; command: string; stdout: string; stderr: string; success: boolean }>;
+    };
+    assert.equal(detail.id, 'upd-radarr-fail');
+    assert.equal(detail.operation, 'DeployStackService');
+    assert.equal(detail.targetType, 'Stack');
+    assert.equal(detail.targetId, 'stk-1');
+    assert.equal(detail.success, false);
+    assert.equal(detail.username, '000000000000000000000004');
+    assert.equal(detail.noOp, false);
+    assert.equal(detail.logs.length, 5);
+    assert.equal(detail.logs[0]!.stdout, 'Execution requested for Stack service/s radarr');
+    assert.match(detail.logs[1]!.stdout, /redacted/i);
+    assert.equal(detail.logs[1]!.stderr, 'warning: minor compose warning');
+    assert.match(detail.logs[2]!.stdout, /redacted/i);
+    assert.match(detail.logs[3]!.stdout, /redacted/i);
+    assert.equal(httpRes.text.includes(SECRET_VALUE), false);
+    assert.equal(httpRes.text.includes(SECOND_SECRET), false);
+    assert.match(detail.logs[4]!.stderr, /^\.\.\.\[truncated\]\n/);
+    assert.match(detail.logs[4]!.stderr, /TAIL_REGISTRY_RATE_LIMIT_ERROR$/);
+    assert.equal(detail.logs[4]!.success, false);
+
+    const mcpRes = await mcp.callTool('homelab_get_update', { id: 'upd-radarr-fail' });
+    assert.equal(mcpRes.isError, false);
+    assert.equal(mcpRes.text.includes(SECRET_VALUE), false);
+    assert.equal(mcpRes.text.includes(SECOND_SECRET), false);
+    assert.match(mcpRes.text, /TAIL_REGISTRY_RATE_LIMIT_ERROR/);
+
+    const emptyRes = await mcp.callTool('homelab_get_update', { id: 'upd-empty' });
+    assert.equal(emptyRes.isError, false);
+    assert.deepEqual((JSON.parse(emptyRes.text) as { logs: unknown[] }).logs, []);
+
+    const badArgRes = await mcp.callTool('homelab_get_update', { id: '   ' });
+    assert.equal(badArgRes.isError, true);
+    assert.match(badArgRes.text, /id is required/);
+
+    const missingRes = await client.get('/updates/missing');
+    assert.equal(missingRes.status, 404);
+
+    const wrongMethod = await client.post('/updates/upd-radarr-fail', {});
+    assert.equal(wrongMethod.status, 405);
   });
 });

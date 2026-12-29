@@ -92,12 +92,29 @@ export type KomodoContainerLogRaw = {
   success?: boolean;
 };
 
+export type KomodoUpdateLogRaw = {
+  stage?: string;
+  command?: string;
+  stdout?: string;
+  stderr?: string;
+  success?: boolean;
+  start_ts?: number;
+  end_ts?: number | null;
+};
+
 export type KomodoUpdateRaw = {
   _id?: KomodoOid;
   id?: string;
   operation?: string;
   status?: string;
   success?: boolean;
+  username?: string;
+  operator?: string;
+  start_ts?: number;
+  end_ts?: number | null;
+  no_op?: boolean;
+  target?: { type?: string; id?: string } | null;
+  logs?: KomodoUpdateLogRaw[] | null;
 };
 
 export type KomodoUpdateListItemRaw = {
@@ -260,6 +277,21 @@ export type HomelabUpdateSummary = {
   username: string;
   startTs: number;
   endTs?: number;
+};
+
+export type HomelabUpdateLog = {
+  stage: string;
+  command: string;
+  stdout: string;
+  stderr: string;
+  success: boolean;
+  startTs?: number;
+  endTs?: number;
+};
+
+export type HomelabUpdateDetail = HomelabUpdateSummary & {
+  noOp?: boolean;
+  logs: HomelabUpdateLog[];
 };
 
 export type HomelabUpdatesResponse = {

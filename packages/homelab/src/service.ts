@@ -14,6 +14,7 @@ import type {
   HomelabStackCheckResult,
   HomelabStackConfigPatch,
   HomelabStackDetail,
+  HomelabUpdateDetail,
   HomelabUpdatesResponse,
   StackAction,
 } from './types.ts';
@@ -34,6 +35,7 @@ export type HomelabService = {
   getContainerLogs: (container: string, opts?: { server?: string; tail?: number }) => Promise<HomelabContainerLogs>;
   runContainerAction: (action: ContainerAction, container: string, server?: string) => Promise<HomelabActionResult>;
   listUpdates: (page?: number) => Promise<HomelabUpdatesResponse>;
+  getUpdate: (id: string) => Promise<HomelabUpdateDetail>;
   backupDatabase: () => Promise<HomelabActionResult>;
 };
 
@@ -354,6 +356,7 @@ export function createHomelabService(deps: HomelabServiceDeps): HomelabService {
       return requireClient().containerAction(action, target, container);
     },
     listUpdates: (page = 0) => requireClient().listUpdates(page),
+    getUpdate: (id) => requireClient().getUpdateDetail(id),
     backupDatabase: () => requireClient().backupCoreDatabase(),
   };
 }

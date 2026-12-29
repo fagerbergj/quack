@@ -10,6 +10,8 @@ import type {
   HomelabStackConfigPatch,
   HomelabStackDetail,
   HomelabStackService,
+  HomelabUpdateDetail,
+  HomelabUpdateLog,
   HomelabUpdatesResponse,
   KomodoCheckUpdateRaw,
   KomodoContainerLogRaw,
@@ -19,6 +21,7 @@ import type {
   KomodoStackDetailRaw,
   KomodoStackListItemRaw,
   KomodoStackServiceRaw,
+  KomodoUpdateLogRaw,
   KomodoUpdateRaw,
   KomodoUpdatesPageRaw,
 } from './types.ts';
@@ -53,6 +56,7 @@ export type KomodoClient = {
   getContainerLog: (server: string, container: string, tail: number) => Promise<HomelabContainerLogs>;
   listUpdates: (page?: number) => Promise<HomelabUpdatesResponse>;
   getUpdate: (id: string) => Promise<HomelabActionResult>;
+  getUpdateDetail: (id: string) => Promise<HomelabUpdateDetail>;
   waitForUpdate: (id: string, opts?: WaitForUpdateOptions) => Promise<HomelabActionResult>;
   checkStackForUpdate: (stack: string, opts?: { skipAutoUpdate?: boolean }) => Promise<HomelabStackCheckResult>;
   deployStack: (stack: string, services?: string[]) => Promise<HomelabActionResult>;
@@ -239,6 +243,57 @@ function normalizeContainer(raw: KomodoContainerRaw, fallbackServer: string): Ho
   };
 }
 
+const MAX_UPDATE_LOG_CHARS = 4_000;
+const REDACTED_FILE_CONTENTS = '[redacted: Komodo file/config stage output may contain resolved environment secrets]';
+const FILE_CONTENTS_STAGES = new Set([
+  'compose config',
+  'stack config',
+  'file contents to write',
+  'file contents',
+  'dockerfile to write',
+]);
+
+function isFileContentsStage(stage: string, command: string): boolean {
+  return FILE_CONTENTS_STAGES.has(stage.trim().toLowerCase()) || /\b(?:compose|stack)\b.*\bconfig\b/i.test(command);
+}
+
+function truncateTail(text: string): string {
+  if (text.length <= MAX_UPDATE_LOG_CHARS) return text;
+  return `...[truncated]\n${text.slice(-MAX_UPDATE_LOG_CHARS)}`;
+}
+
+function normalizeUpdateLog(raw: KomodoUpdateLogRaw): HomelabUpdateLog {
+  const stage = raw.stage ?? '';
+  const command = raw.command ?? '';
+  const rawStdout = raw.stdout ?? '';
+  const stdout = rawStdout && isFileContentsStage(stage, command) ? REDACTED_FILE_CONTENTS : truncateTail(rawStdout);
+  return {
+    stage,
+    command,
+    stdout,
+    stderr: truncateTail(raw.stderr ?? ''),
+    success: Boolean(raw.success),
+    ...(typeof raw.start_ts === 'number' ? { startTs: raw.start_ts } : {}),
+    ...(typeof raw.end_ts === 'number' ? { endTs: raw.end_ts } : {}),
+  };
+}
+
+function normalizeUpdateDetail(raw: KomodoUpdateRaw): HomelabUpdateDetail {
+  return {
+    id: extractId(raw),
+    operation: raw.operation ?? '',
+    targetType: raw.target?.type ?? '',
+    targetId: raw.target?.id ?? '',
+    status: raw.status ?? '',
+    success: Boolean(raw.success),
+    username: raw.username ?? raw.operator ?? '',
+    startTs: raw.start_ts ?? 0,
+    ...(typeof raw.end_ts === 'number' ? { endTs: raw.end_ts } : {}),
+    ...(typeof raw.no_op === 'boolean' ? { noOp: raw.no_op } : {}),
+    logs: Array.isArray(raw.logs) ? raw.logs.map(normalizeUpdateLog) : [],
+  };
+}
+
 function normalizeActionResult(raw: KomodoUpdateRaw, fallbackOp: string): HomelabActionResult {
   return {
     ok: true,
@@ -324,6 +379,9 @@ export function createKomodoClient(opts: KomodoClientOptions): KomodoClient {
   const getUpdate = async (id: string): Promise<HomelabActionResult> =>
     normalizeActionResult(await call<KomodoUpdateRaw>('read', 'GetUpdate', { id }), 'Update');
 
+  const getUpdateDetail = async (id: string): Promise<HomelabUpdateDetail> =>
+    normalizeUpdateDetail(await call<KomodoUpdateRaw>('read', 'GetUpdate', { id }));
+
   async function waitForUpdate(id: string, waitOpts: WaitForUpdateOptions = {}): Promise<HomelabActionResult> {
     const pollMs = Math.max(1, waitOpts.pollIntervalMs ?? basePollMs);
     const timeoutMs = Math.max(0, waitOpts.timeoutMs ?? baseTimeoutMs);
@@ -396,6 +454,7 @@ export function createKomodoClient(opts: KomodoClientOptions): KomodoClient {
       return { updates, nextPage: typeof raw.next_page === 'number' ? raw.next_page : null };
     },
     getUpdate,
+    getUpdateDetail,
     waitForUpdate,
     checkStackForUpdate: async (stack, opts) => {
       const raw = await call<KomodoCheckUpdateRaw>('write', 'CheckStackForUpdate', {
