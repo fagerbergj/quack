@@ -338,13 +338,20 @@ export function resolveExtensions(selected: readonly string[], catalog: Catalog)
   return { order, problems };
 }
 
-// Extensions a pinned snapshot may still select after they were removed; they load nothing.
+// Extensions and retired workflows a pinned snapshot may still select after removal; they load nothing.
 const REMOVED_EXTENSIONS: Record<string, string> = { lsp: 'cut 2026-11-03 (#2086)', messages: 'removed 2026-12-09 (#2648)', schedules: 'renamed to automations 2026-12-24' };
+const REMOVED_WORKFLOWS: Record<string, string> = { 'news.publish': 'replaced by agentic news-curator skill 2026-12-28 (#2838)' };
 
 function withoutRemoved(raw: Record<string, unknown>): Record<string, unknown> {
   if (!isPlainObject(raw.extensions)) return raw;
   const gone = Object.keys(raw.extensions).filter((name) => name in REMOVED_EXTENSIONS);
   for (const name of gone) console.error(`agent ${String(raw.name)}: extension ${name} was removed (${REMOVED_EXTENSIONS[name]}) and is ignored`);
+  const wfCfg = isPlainObject(raw.extensions.workflows) ? raw.extensions.workflows : undefined;
+  const wfName = typeof wfCfg?.workflow === 'string' ? wfCfg.workflow : undefined;
+  if (wfName && wfName in REMOVED_WORKFLOWS) {
+    console.error(`agent ${String(raw.name)}: workflow ${wfName} was removed (${REMOVED_WORKFLOWS[wfName]}) and is ignored`);
+    gone.push('workflows');
+  }
   return gone.length ? { ...raw, extensions: Object.fromEntries(Object.entries(raw.extensions).filter(([name]) => !gone.includes(name))) } : raw;
 }
 

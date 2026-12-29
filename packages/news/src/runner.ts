@@ -37,9 +37,9 @@ const SUMMARY_PREVIEW_LIMIT = 600;
 
 /** Resolves the session key hosting News Report curation turns and sealed `news.report` artifacts. */
 export function reportSessionKey(principal: string): string {
-  if (!principal || principal === 'tailnet') return 'news:reports';
+  if (!principal || principal === 'tailnet') return 'news:curator';
   const slug = principal.replace(/^person:/, '').replace(/[^A-Za-z0-9._-]+/g, '-');
-  return `news:reports-${slug || 'user'}`;
+  return `news:curator-${slug || 'user'}`;
 }
 
 const toSourceError = (err: unknown): SourceError =>

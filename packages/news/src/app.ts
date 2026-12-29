@@ -28,7 +28,7 @@ async function lookupLinkedAutomation(peerFetch: AppContext['peerFetch']): Promi
   if (!res.ok) return undefined;
   const body = (await res.json()) as { automations?: AutoRow[] };
   const list = Array.isArray(body.automations) ? body.automations : [];
-  const hit = list.find((a) => a.sessionKey === 'news:reports' || a.action === 'news.run' || a.id?.startsWith('news'));
+  const hit = list.find((a) => a.sessionKey === 'news:curator' || a.sessionKey === 'news:reports' || a.action === 'news.run' || a.id?.startsWith('news'));
   if (!hit?.id) return undefined;
   return {
     automationId: hit.id,
