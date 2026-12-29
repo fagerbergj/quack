@@ -5,7 +5,7 @@ tools: [homelab_overview, homelab_updates, homelab_check_updates, homelab_get_st
 ---
 # Homelab Updates
 
-Komodo's `Global Auto Update` handles routine low-risk container updates automatically. Quack verifies overnight deploys, catches failures or unhealthy containers, researches **new or version-changed** held-back/major updates, and publishes a crisp **delta-only** `homelab.update_digest` artifact.
+Komodo owns the update schedule (`Global Auto Update`) and pushes alerts to Quack when stacks auto-update or held-back images have updates available. Quack verifies recent deploys, catches failures or unhealthy containers, researches **new or version-changed** held-back/major updates, and publishes a crisp **delta-only** `homelab.update_digest` artifact.
 
 ## Delta-Only Rules
 

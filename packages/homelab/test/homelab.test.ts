@@ -231,8 +231,12 @@ function makeHarness(opts: {
   overrides?: Record<string, KomodoHandler>;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
+  setTimer?: (fn: () => void, ms: number) => () => void;
   updatePollIntervalMs?: number;
   updateTimeoutMs?: number;
+  webhookDebounceMs?: number;
+  webhookMaxWaitMs?: number;
+  unhealthyGraceMs?: number;
 } = {}) {
   const calls: KomodoCall[] = [];
   const events: DomainEvent[] = [];
@@ -256,26 +260,67 @@ function makeHarness(opts: {
     fetch: komodoFetch,
     now: opts.now ?? (() => 1_700_000_123_000),
     sleep: opts.sleep,
+    setTimer: opts.setTimer,
     updatePollIntervalMs: opts.updatePollIntervalMs,
     updateTimeoutMs: opts.updateTimeoutMs,
+    webhookDebounceMs: opts.webhookDebounceMs,
+    webhookMaxWaitMs: opts.webhookMaxWaitMs,
+    unhealthyGraceMs: opts.unhealthyGraceMs,
   });
   const client = appClient(app);
   const mcp = createMcpClient({ url: 'http://app.test/mcp', fetch: inProcessFetch((req, res) => app.handle(req, res)) });
   return { app, client, mcp, calls, events };
 }
 
+function makeFakeClock(start = 1_700_000_000_000) {
+  let time = start;
+  let nextId = 1;
+  const timers = new Map<number, { at: number; fn: () => void }>();
+  const setTimer = (fn: () => void, ms: number) => {
+    const id = nextId++;
+    timers.set(id, { at: time + ms, fn });
+    return () => { timers.delete(id); };
+  };
+  const advance = (ms: number) => {
+    const target = time + ms;
+    while (true) {
+      let earliestId: number | undefined;
+      let earliestAt = Infinity;
+      for (const [id, entry] of timers) {
+        if (entry.at <= target && entry.at < earliestAt) {
+          earliestAt = entry.at;
+          earliestId = id;
+        }
+      }
+      if (earliestId === undefined) break;
+      const entry = timers.get(earliestId)!;
+      timers.delete(earliestId);
+      time = entry.at;
+      entry.fn();
+    }
+    time = target;
+  };
+  return { now: () => time, setTimer, advance, pendingCount: () => timers.size };
+}
+
 describe('@quack/homelab', () => {
   it('validates settings and exposes complete manifest metadata without exposing /mcp as a page', () => {
     assert.deepEqual(homelabSettingsProblems(undefined), []);
-    assert.deepEqual(homelabSettingsProblems({ komodoUrl: 'http://komodo-core:9120', defaultServer: 'jason-server' }), []);
+    assert.deepEqual(homelabSettingsProblems({ komodoUrl: 'http://komodo-core:9120', defaultServer: 'jason-server', webhookDebounceMs: 60_000, unhealthyGraceMs: 30_000 }), []);
     assert.equal(homelabSettingsProblems('bad').length, 1);
-    assert.equal(homelabSettingsProblems({ komodoUrl: 'ftp://bad', defaultServer: '   ' }).length, 2);
+    assert.equal(homelabSettingsProblems({ komodoUrl: 'ftp://bad', defaultServer: '   ', webhookDebounceMs: -1, unhealthyGraceMs: 700_000 }).length, 4);
 
     assert.equal(manifest.name, 'homelab');
     assert.equal(manifest.env, undefined);
-    assert.deepEqual(manifest.configSchema?.map((f) => f.key), ['komodoUrl', 'defaultServer', 'komodoApiKey', 'komodoApiSecret']);
+    assert.deepEqual(manifest.configSchema?.map((f) => f.key), ['komodoUrl', 'defaultServer', 'komodoApiKey', 'komodoApiSecret', 'webhookSecret']);
     assert.deepEqual(manifest.triggerActions?.map((a) => a.name), ['check_updates', 'backup_db']);
-    assert.deepEqual(manifest.emits?.map((e) => e.type), ['homelab.updates.available', 'homelab.stack.deployed']);
+    assert.deepEqual(manifest.emits?.map((e) => e.type), [
+      'homelab.updates.available',
+      'homelab.updates.detected',
+      'homelab.stack.deployed',
+      'homelab.stack.unhealthy',
+      'homelab.server.unreachable',
+    ]);
     const matchesPage = (method: string, path: string) =>
       (manifest.pages ?? []).some((p) => p.method === method && (typeof p.path === 'string' ? p.path === path : p.path.test(path)));
     assert.equal(matchesPage('GET', '/overview'), true);
@@ -287,6 +332,7 @@ describe('@quack/homelab', () => {
     assert.equal(matchesPage('POST', '/containers/radarr/restart'), true);
     assert.equal(matchesPage('GET', '/updates'), true);
     assert.equal(matchesPage('POST', '/backup'), true);
+    assert.equal(matchesPage('POST', '/webhook'), true);
     assert.equal(matchesPage('POST', '/mcp'), false);
   });
 
@@ -886,5 +932,199 @@ describe('@quack/homelab', () => {
     // 503 when no server is available and defaultServer is unset
     const emptyServers = makeHarness({ overrides: { '/read/ListServers': () => jsonRes([]) } });
     assert.equal((await emptyServers.client.get('/containers/radarr/logs')).status, 503);
+  });
+
+  it('authenticates Komodo webhooks and enforces 503/405/401/400 boundaries', async () => {
+    const unconfigured = makeHarness({ env: DEFAULT_ENV });
+    assert.equal((await unconfigured.client.post('/webhook', { data: { type: 'Test', data: {} } })).status, 503);
+
+    const { client, events } = makeHarness({ env: { ...DEFAULT_ENV, HOMELAB_WEBHOOK_SECRET: 'komodo-secret-123' } });
+    assert.equal((await client.get('/webhook')).status, 405);
+    assert.equal((await client.post('/webhook', { data: { type: 'Test', data: {} } })).status, 401);
+    assert.equal((await client.post('/webhook?token=wrong', { data: { type: 'Test', data: {} } })).status, 401);
+    assert.equal((await client.post('/webhook?token=komodo-secret-123', { level: 'OK' })).status, 400);
+
+    // Query token, query secret, Bearer header, and X-Komodo-Webhook-Secret header all authenticate.
+    for (const [path, headers] of [
+      ['/webhook?token=komodo-secret-123', {}],
+      ['/webhook?secret=komodo-secret-123', {}],
+      ['/webhook', { authorization: 'Bearer komodo-secret-123' }],
+      ['/webhook', { 'x-komodo-webhook-secret': 'komodo-secret-123' }],
+    ] as Array<[string, Record<string, string>]>) {
+      const res = await client.post(path, { level: 'OK', resolved: false, data: { type: 'Test', data: { name: 'quack' } } }, headers);
+      assert.equal(res.status, 200);
+      assert.deepEqual(res.json, { ok: true, action: 'ignored', alertType: 'Test' });
+    }
+    assert.equal(events.length, 0);
+  });
+
+  it('coalesces Komodo update bursts into one homelab.updates.detected event and respects max wait cap', async () => {
+    const clock = makeFakeClock();
+    const { client, events } = makeHarness({
+      env: { ...DEFAULT_ENV, HOMELAB_WEBHOOK_SECRET: 'sec' },
+      now: clock.now,
+      setTimer: clock.setTimer,
+      webhookDebounceMs: 60_000,
+      webhookMaxWaitMs: 150_000,
+    });
+
+    const r1 = await client.post('/webhook?token=sec', {
+      level: 'OK',
+      resolved: true,
+      data: {
+        type: 'StackAutoUpdated',
+        data: { id: 'stk-torrent', name: 'torrent', server_name: 'jason-server', images: ['lscr.io/linuxserver/sonarr:latest'] },
+      },
+    });
+    assert.equal(r1.status, 202);
+    assert.equal(events.length, 0);
+
+    clock.advance(40_000);
+    // Duplicate stack auto-update merges images; resolved=true StackImageUpdateAvailable (Komodo v2.4 behavior) is kept.
+    await client.post('/webhook?token=sec', {
+      level: 'OK',
+      resolved: true,
+      data: {
+        type: 'StackAutoUpdated',
+        data: { id: 'stk-torrent', name: 'torrent', server_name: 'jason-server', images: ['lscr.io/linuxserver/radarr:latest'] },
+      },
+    });
+    await client.post('/webhook?token=sec', {
+      level: 'OK',
+      resolved: true,
+      data: {
+        type: 'StackImageUpdateAvailable',
+        data: { id: 'stk-plex', name: 'plex', server_name: 'jason-server', service: 'plex', image: 'lscr.io/linuxserver/plex:latest' },
+      },
+    });
+    await client.post('/webhook?token=sec', {
+      level: 'OK',
+      resolved: true,
+      data: {
+        type: 'StackImageUpdateAvailable',
+        data: { id: 'stk-plex', name: 'plex', server_name: 'jason-server', service: 'plex', image: 'lscr.io/linuxserver/plex:latest' },
+      },
+    });
+
+    // Sliding debounce pushed flush to t=100s; nothing emitted at t=80s.
+    clock.advance(40_000);
+    assert.equal(events.length, 0);
+
+    clock.advance(20_000);
+    assert.equal(events.length, 1);
+    const ev = events[0]!;
+    assert.equal(ev.type, 'homelab.updates.detected');
+    assert.equal(ev.data.autoUpdatedCount, 1);
+    assert.equal(ev.data.pendingUpdateCount, 1);
+    assert.equal(ev.data.alertCount, 4);
+    assert.deepEqual(ev.data.autoUpdatedStacks, ['torrent']);
+    assert.deepEqual(ev.data.pendingStacks, ['plex']);
+    assert.equal(ev.data.summary, 'Auto-updated: torrent; Pending: plex (plex)');
+    const autoList = ev.data.autoUpdated as Array<{ stack: string; images: string[] }>;
+    assert.deepEqual(autoList[0]?.images, ['lscr.io/linuxserver/sonarr:latest', 'lscr.io/linuxserver/radarr:latest']);
+
+    // Verify max wait cap prevents starvation under continuous alerts.
+    await client.post('/webhook?token=sec', { data: { type: 'StackImageUpdateAvailable', data: { name: 'api', service: 'postgres', image: 'pg:16' } } });
+    clock.advance(50_000);
+    await client.post('/webhook?token=sec', { data: { type: 'StackImageUpdateAvailable', data: { name: 'api', service: 'redis', image: 'redis:7' } } });
+    clock.advance(50_000);
+    await client.post('/webhook?token=sec', { data: { type: 'StackImageUpdateAvailable', data: { name: 'api', service: 'worker', image: 'auth:1' } } });
+    clock.advance(50_000);
+    assert.equal(events.length, 2);
+    assert.equal(events[1]!.data.pendingUpdateCount, 3);
+  });
+
+  it('suppresses deploy-flicker StackStateChange, emits sustained unhealthy + ServerUnreachable, and cancels timers on stop', async () => {
+    const clock = makeFakeClock();
+    const { app, client, events } = makeHarness({
+      env: { ...DEFAULT_ENV, HOMELAB_WEBHOOK_SECRET: 'sec' },
+      now: clock.now,
+      setTimer: clock.setTimer,
+      unhealthyGraceMs: 60_000,
+    });
+
+    // Brief deploy flicker: running -> unhealthy -> running within 20s emits nothing.
+    const flicker = await client.post('/webhook?token=sec', {
+      level: 'WARNING',
+      resolved: true,
+      data: { type: 'StackStateChange', data: { id: 'stk-q', name: 'quack', server_name: 'jason-server', from: 'running', to: 'unhealthy' } },
+    });
+    assert.equal(flicker.status, 202);
+    clock.advance(20_000);
+    const recover = await client.post('/webhook?token=sec', {
+      level: 'WARNING',
+      resolved: true,
+      data: { type: 'StackStateChange', data: { id: 'stk-q', name: 'quack', server_name: 'jason-server', from: 'unhealthy', to: 'running' } },
+    });
+    assert.equal(recover.status, 200);
+    clock.advance(60_000);
+    assert.equal(events.length, 0);
+
+    // Benign stop transition is ignored.
+    const stopped = await client.post('/webhook?token=sec', {
+      level: 'WARNING',
+      resolved: true,
+      data: { type: 'StackStateChange', data: { id: 'stk-p', name: 'plex', from: 'running', to: 'stopped' } },
+    });
+    assert.equal(stopped.status, 200);
+    assert.equal(events.length, 0);
+
+    // Sustained unhealthy escalates to dead and emits after grace window.
+    await client.post('/webhook?token=sec', {
+      level: 'WARNING',
+      resolved: true,
+      data: { type: 'StackStateChange', data: { id: 'stk-p', name: 'plex', server_name: 'jason-server', from: 'running', to: 'unhealthy' } },
+    });
+    clock.advance(30_000);
+    await client.post('/webhook?token=sec', {
+      level: 'CRITICAL',
+      resolved: true,
+      data: { type: 'StackStateChange', data: { id: 'stk-p', name: 'plex', server_name: 'jason-server', from: 'unhealthy', to: 'dead' } },
+    });
+    clock.advance(30_000);
+    assert.equal(events.length, 1);
+    assert.equal(events[0]!.type, 'homelab.stack.unhealthy');
+    assert.deepEqual(events[0]!.data, {
+      stackId: 'stk-p',
+      stack: 'plex',
+      server: 'jason-server',
+      from: 'running',
+      to: 'dead',
+      level: 'CRITICAL',
+    });
+
+    // ServerUnreachable emits immediately when unresolved, ignores when resolved.
+    const down = await client.post('/webhook?token=sec', {
+      level: 'CRITICAL',
+      resolved: false,
+      data: { type: 'ServerUnreachable', data: { id: 'srv-1', name: 'jason-server', region: 'home', err: { error: 'connection refused' } } },
+    });
+    assert.equal(down.status, 200);
+    assert.equal(events.length, 2);
+    assert.equal(events[1]!.type, 'homelab.server.unreachable');
+    assert.deepEqual(events[1]!.data, {
+      serverId: 'srv-1',
+      server: 'jason-server',
+      region: 'home',
+      error: 'connection refused',
+      level: 'CRITICAL',
+    });
+
+    const backUp = await client.post('/webhook?token=sec', {
+      level: 'OK',
+      resolved: true,
+      data: { type: 'ServerUnreachable', data: { id: 'srv-1', name: 'jason-server' } },
+    });
+    assert.equal(backUp.status, 200);
+    assert.equal(events.length, 2);
+
+    // Pending timers are cleared on app.stop() with no emissions afterwards.
+    await client.post('/webhook?token=sec', { data: { type: 'StackAutoUpdated', data: { name: 'torrent', images: ['sonarr:latest'] } } });
+    await client.post('/webhook?token=sec', { data: { type: 'StackStateChange', data: { name: 'api', from: 'running', to: 'unhealthy' } } });
+    assert.equal(clock.pendingCount(), 2);
+    await app.stop?.();
+    assert.equal(clock.pendingCount(), 0);
+    clock.advance(600_000);
+    assert.equal(events.length, 2);
   });
 });

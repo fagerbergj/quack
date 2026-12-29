@@ -18,14 +18,19 @@ import { createKomodoClient, type KomodoClient } from './komodo.ts';
 import { createHomelabService, homelabSettingsProblems, type HomelabService } from './service.ts';
 import { homelabMcpTools } from './tools.ts';
 import type { ContainerAction, HomelabSettings, HomelabStackConfigPatch, StackAction } from './types.ts';
+import { createKomodoWebhook, type WebhookSetTimer } from './webhook.ts';
 
 export type HomelabAppDeps = {
   fetch?: typeof fetch;
   client?: KomodoClient;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
+  setTimer?: WebhookSetTimer;
   updatePollIntervalMs?: number;
   updateTimeoutMs?: number;
+  webhookDebounceMs?: number;
+  webhookMaxWaitMs?: number;
+  unhealthyGraceMs?: number;
 };
 
 const http = serviceHttp();
@@ -197,6 +202,15 @@ export function createHomelabApp(
     updatePollIntervalMs: deps.updatePollIntervalMs,
     updateTimeoutMs: deps.updateTimeoutMs,
   });
+  const webhook = createKomodoWebhook({
+    secret: ctx.env.HOMELAB_WEBHOOK_SECRET,
+    emit: ctx.emit,
+    now: deps.now,
+    setTimer: deps.setTimer,
+    updateDebounceMs: deps.webhookDebounceMs ?? settings.webhookDebounceMs,
+    updateMaxWaitMs: deps.webhookMaxWaitMs,
+    unhealthyGraceMs: deps.unhealthyGraceMs ?? settings.unhealthyGraceMs,
+  });
   const mcp = createMcpHandler({
     name: 'quack-homelab',
     version: '1.0.0',
@@ -208,6 +222,11 @@ export function createHomelabApp(
     if (url.pathname === '/mcp') return mcp(req, res);
     const method = (req.method ?? 'GET').toUpperCase();
     try {
+      if (url.pathname === '/webhook') {
+        if (method !== 'POST') { methodNotAllowed(res, 'POST'); return; }
+        await webhook.handle(req, url, res);
+        return;
+      }
       if (await handleTopLevelRoute(service, url, method, res)) return;
       if (await handleStackRoute(service, url.pathname, method, req, res)) return;
       if (await handleContainerRoute(service, url, method, req, res)) return;
@@ -234,5 +253,5 @@ export function createHomelabApp(
     }
   }
 
-  return { handle, invokeAction };
+  return { handle, invokeAction, stop: () => webhook.stop() };
 }
