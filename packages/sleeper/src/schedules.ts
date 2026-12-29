@@ -1,8 +1,22 @@
+import type { SleeperClient, SleeperLeague, SleeperState } from './ports.ts';
+
 /** `url` is a base URL that `fetch` resolves to the automations app, whose routes are `/` and `/<id>`. */
 export type ScheduleConfig = { url: string; fetch?: typeof fetch };
 
 /** One job's registration: a single run at `at`, useful until `deadline`, or a cron in `tz`. */
 export type ScheduleDef = { id: string; workflow: string; sessionKey: string; input: object } & ({ at: number; deadline: number } | { cron: string; tz: string });
+
+/** Returns the active NFL state and league when both are still in play, or null outside the NFL regular season or after the league completes. */
+export async function activeRegularWeek(
+  client: SleeperClient,
+  leagueId: string,
+): Promise<{ state: SleeperState; league: SleeperLeague } | null> {
+  const state = await client.state();
+  if (state.season_type !== 'regular') return null;
+  const league = await client.league(leagueId);
+  if (league.status === 'complete') return null;
+  return { state, league };
+}
 
 const iso = (ms: number) => new Date(ms).toISOString();
 

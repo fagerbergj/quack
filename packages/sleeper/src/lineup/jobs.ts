@@ -1,7 +1,7 @@
 import type { SleeperClient } from '../client.ts';
 import { startJob, type StartConfig } from '../jobs.ts';
 import { kickoffTimes } from '../games.ts';
-import { registerSchedule, type ScheduleConfig } from '../schedules.ts';
+import { activeRegularWeek, registerSchedule, type ScheduleConfig } from '../schedules.ts';
 import type { LineupInput } from './facts.ts';
 
 const LINEUP_WORKFLOW = 'sleeper.lineup';
@@ -40,8 +40,9 @@ export function lineupRuns(kickoffs: number[]): Array<{ id: 'wed' | 'sun'; at: n
 
 /** Registers this week's two lineup runs with the schedules service; re-registering an id replaces it, so it is safe to repeat. */
 export async function registerLineupSchedules(config: ScheduleConfig, client: SleeperClient, league: string, owner: string): Promise<string[]> {
-  const state = await client.state();
-  if (state.season_type !== 'regular') return [];
+  const active = await activeRegularWeek(client, league);
+  if (!active) return [];
+  const { state } = active;
   const input: LineupInput = { league, week: state.week, owner };
   const ids: string[] = [];
   for (const run of lineupRuns(kickoffTimes(await client.scores(state.season, state.week)))) {

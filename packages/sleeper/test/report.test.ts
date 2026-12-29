@@ -223,6 +223,9 @@ test('the schedules service lists the two digest runs with their session keys an
     assert.equal(listed.length, 2);
     assert.partialDeepStrictEqual(listed.find((s) => s.id === 'sleeper/digest/L1/9/recap'), { workflow: 'sleeper.digest', times: ['2026-11-10T06:15:00.000Z'], deadline: '2026-11-13T06:15:00.000Z', sessionKey: 'sleeper:L1:9:digest', input: JSON.stringify(RECAP) });
     assert.deepEqual(await registerReportSchedules({ url }, clientOf({ ...week9, '/v1/state/nfl': { ...stateFixture, week: 9, season_type: 'post' } }), 'L1', 'mallard'), []);
+    const league = fixtures['/v1/league/L1'] as Record<string, unknown>;
+    assert.deepEqual(await registerReportSchedules({ url }, clientOf({ ...week9, '/v1/state/nfl': { ...stateFixture, week: 10 }, '/v1/league/L1': { ...league, status: 'complete' } }), 'L1', 'mallard'), []);
+    assert.ok((await list()).some((s) => s.id === 'sleeper/digest/L1/9/recap'), 'existing week recap remains scheduled after league completes');
   });
 });
 

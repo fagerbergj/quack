@@ -428,6 +428,8 @@ test('the schedules service lists the waivers run with its session key and deadl
       console.error = orig;
     }
     assert.match(String(logged[0]), /league L1 has daily waivers/);
+    assert.deepEqual(await registerWaiversSchedules({ url }, clientOf({ ...base, '/v1/league/L1': { ...baseLeague, status: 'complete' } }), 'L1', 'mallard', now), []);
+    assert.deepEqual(await list(), [], 'removes pending waivers schedule once the league completes');
   });
 });
 

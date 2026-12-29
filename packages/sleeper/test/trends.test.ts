@@ -162,14 +162,19 @@ test('with a news source the conflict, original-source and context checks are sc
 });
 
 test('the schedules service lists one daily run after the snapshot, replaced by the next week and removed outside the season', async () => {
-  const stateOf = (state: object) => createSleeperClient({ fetch: (async () => new Response(JSON.stringify(state))) as unknown as typeof fetch });
+  const stateOf = (state: object, league: object = { status: 'in_season' }) => createSleeperClient({
+    fetch: (async (u: string | URL) => new Response(JSON.stringify(String(u).includes('/v1/league/') ? league : state))) as unknown as typeof fetch,
+  });
   await withSchedules(async ({ url, list }) => {
-    const regular = (week: number) => stateOf({ week, season: '2026', season_type: 'regular' });
+    const regular = (week: number, status = 'in_season') => stateOf({ week, season: '2026', season_type: 'regular' }, { status });
     assert.deepEqual(await registerTrendsSchedules({ url }, regular(9), 'L1', 'mallard'), ['sleeper/trends/L1']);
-    await registerTrendsSchedules({ url }, regular(10), 'L1', 'mallard');
+    await registerTrendsSchedules({ url }, regular(10, 'post_season'), 'L1', 'mallard');
     const listed = await list();
     assert.equal(listed.length, 1);
     assert.partialDeepStrictEqual(listed[0], { id: 'sleeper/trends/L1', workflow: 'sleeper.trends', cron: '30 4 * * *', tz: 'America/New_York', sessionKey: 'sleeper:L1:10:trends', input: JSON.stringify({ league: 'L1', week: 10, owner: 'mallard' }) });
+    assert.deepEqual(await registerTrendsSchedules({ url }, regular(18, 'complete'), 'L1', 'mallard'), []);
+    assert.deepEqual(await list(), [], 'removes daily trends cron once the fantasy league completes even during NFL regular season');
+    assert.deepEqual(await registerTrendsSchedules({ url }, regular(10), 'L1', 'mallard'), ['sleeper/trends/L1']);
     assert.deepEqual(await registerTrendsSchedules({ url }, stateOf({ week: 1, season_type: 'off' }), 'L1', 'mallard'), []);
     assert.deepEqual(await list(), []);
     assert.deepEqual(await registerTrendsSchedules({ url }, stateOf({ week: 1, season_type: 'off' }), 'L1', 'mallard'), [], 'nothing to remove is fine');

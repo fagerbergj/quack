@@ -1,7 +1,7 @@
 import type { SleeperClient } from '../client.ts';
 import { startJob, type StartConfig } from '../jobs.ts';
 import { etDate } from '../lineup/jobs.ts';
-import { registerSchedule, type ScheduleConfig } from '../schedules.ts';
+import { activeRegularWeek, registerSchedule, type ScheduleConfig } from '../schedules.ts';
 import { nextProcessing } from '../waivers/jobs.ts';
 import type { FinderInput } from './facts.ts';
 
@@ -26,9 +26,10 @@ const pastTradeDeadline = (settings: { trade_deadline?: number } | undefined, we
 
 /** Registers the next trade-finder run; skips automatically once the league's trade deadline has passed. */
 export async function registerFinderSchedules(config: ScheduleConfig, client: SleeperClient, league: string, owner: string, now: () => number = Date.now): Promise<string[]> {
-  const { season_type, week } = await client.state();
-  if (season_type !== 'regular') return [];
-  const { settings } = await client.league(league);
+  const active = await activeRegularWeek(client, league);
+  if (!active) return [];
+  const { week } = active.state;
+  const { settings } = active.league;
   const run = pastTradeDeadline(settings, week) ? null : finderRun(now(), settings);
   if (!run) return [];
   const id = `sleeper/trade-finder/${league}/${etDate(run.at)}`;
