@@ -57,7 +57,13 @@ function isValidHttpUrl(raw: string): boolean {
   }
 }
 
-/** Validates optional `extensions.homelab.settings` (`komodoUrl`, `defaultServer`). */
+const MAX_WEBHOOK_WINDOW_MS = 600_000;
+
+function isValidMsWindow(raw: unknown): boolean {
+  return typeof raw === 'number' && Number.isSafeInteger(raw) && raw >= 0 && raw <= MAX_WEBHOOK_WINDOW_MS;
+}
+
+/** Validates optional `extensions.homelab.settings` (`komodoUrl`, `defaultServer`, webhook timers). */
 export function homelabSettingsProblems(raw: unknown): string[] {
   if (raw === undefined || raw === null) return [];
   if (!isPlainObject(raw)) return ['homelab settings must be an object'];
@@ -67,6 +73,12 @@ export function homelabSettingsProblems(raw: unknown): string[] {
   }
   if (raw.defaultServer !== undefined && (typeof raw.defaultServer !== 'string' || !raw.defaultServer.trim())) {
     problems.push('homelab.defaultServer must be a non-empty string');
+  }
+  if (raw.webhookDebounceMs !== undefined && !isValidMsWindow(raw.webhookDebounceMs)) {
+    problems.push(`homelab.webhookDebounceMs must be an integer between 0 and ${MAX_WEBHOOK_WINDOW_MS}`);
+  }
+  if (raw.unhealthyGraceMs !== undefined && !isValidMsWindow(raw.unhealthyGraceMs)) {
+    problems.push(`homelab.unhealthyGraceMs must be an integer between 0 and ${MAX_WEBHOOK_WINDOW_MS}`);
   }
   return problems;
 }

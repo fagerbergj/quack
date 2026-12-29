@@ -44,6 +44,16 @@ const HOMELAB_CONFIG_SCHEMA: readonly ConfigFieldDef[] = [
     envOnly: true,
     aliases: ['komodo secret', 'api secret'],
   },
+  {
+    key: 'webhookSecret',
+    label: 'Komodo webhook secret',
+    description: 'Shared secret authenticating Komodo Custom Alerter webhooks on /apps/homelab/webhook.',
+    kind: 'secret',
+    section: 'advanced',
+    envVar: 'HOMELAB_WEBHOOK_SECRET',
+    envOnly: true,
+    aliases: ['komodo webhook', 'alerter secret'],
+  },
 ];
 
 /** Homelab extension: manages Docker Compose stacks, containers, logs, updates, and backups via Komodo Core. */
@@ -69,9 +79,24 @@ export const manifest: ExtensionManifest = {
       fields: ['checked', 'updatesAvailable', 'stacks'],
     },
     {
+      type: 'homelab.updates.detected',
+      description: 'Komodo reported auto-updated stacks and/or pending container image updates via webhook.',
+      fields: ['autoUpdatedCount', 'pendingUpdateCount', 'alertCount', 'autoUpdatedStacks', 'pendingStacks', 'summary', 'autoUpdated', 'pending'],
+    },
+    {
       type: 'homelab.stack.deployed',
       description: 'A Komodo Docker Compose stack was deployed.',
       fields: ['stack', 'services', 'updateId', 'status', 'success'],
+    },
+    {
+      type: 'homelab.stack.unhealthy',
+      description: 'A Komodo stack entered an unhealthy or down state and did not recover during the grace window.',
+      fields: ['stackId', 'stack', 'server', 'from', 'to', 'services', 'level'],
+    },
+    {
+      type: 'homelab.server.unreachable',
+      description: 'Komodo reported a managed Periphery server as unreachable.',
+      fields: ['serverId', 'server', 'region', 'error', 'level'],
     },
   ],
   artifactNotifications: [
@@ -90,6 +115,7 @@ export const manifest: ExtensionManifest = {
     { method: 'POST', path: /^\/containers\/[^/]+\/(start|stop|restart)$/ },
     { method: 'GET', path: '/updates' },
     { method: 'POST', path: '/backup' },
+    { method: 'POST', path: '/webhook' },
   ],
   app: (ctx) => createHomelabApp(ctx),
   session: (config) => homelabSessionExtensions({ deferred: deferredFromConfig(config) }),

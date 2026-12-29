@@ -1,6 +1,8 @@
 export type HomelabSettings = {
   komodoUrl?: string;
   defaultServer?: string;
+  webhookDebounceMs?: number;
+  unhealthyGraceMs?: number;
 };
 
 export type KomodoOid = { $oid?: string } | string;
