@@ -1,7 +1,7 @@
 import { createContext, useContext, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { decideApproval, type Approval } from '../../api.ts';
 import { errMsg, plural } from '../../format.ts';
-import { ActionMenu, Badge, Button, Card, IconButton, MenuItem, StatusMark, StatusStrip, Switch, Textarea, type Mark } from '../../ui/index.ts';
+import { ActionMenu, Badge, Button, Card, IconButton, MenuItem, StatusMark, StatusStrip, Textarea, TriStateCheckbox, type Mark } from '../../ui/index.ts';
 import { useMedia } from '../../useDesktop.ts';
 import { useLoad } from '../../useLoad.ts';
 import {
@@ -197,7 +197,7 @@ function Draft({ sessionKey, c, held, checked, onToggle }: { sessionKey: string;
   return (
     <li className="flex flex-col gap-1.5 border-t border-line py-3 first:border-t-0">
       <div className="flex items-center gap-2">
-        {onToggle && <Switch checked={Boolean(checked)} onChange={onToggle} label={`Include comment on ${name}`} />}
+        {onToggle && <TriStateCheckbox checked={Boolean(checked)} onChange={onToggle} label={`Include comment on ${name}`} />}
         <Badge shape="tag" tone="neutral">{tag}</Badge>
         <code className="min-w-0 flex-1 font-mono text-[13px] font-semibold [overflow-wrap:anywhere]">{name}</code>
         {!held && editing === undefined && (

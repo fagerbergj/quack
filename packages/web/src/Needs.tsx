@@ -7,7 +7,7 @@ import { titleOf } from './kinds.ts';
 import { askTag, syncNotifications } from './notifications.ts';
 import { QuestionCard } from './Questions.tsx';
 import { age, failedLine, needId, type Row } from './sessions.ts';
-import { Alert, Badge, Button, Card, EmptyState, Field, ListCard, StatusMark, StatusStrip, Switch, TabBar, type BadgeTone, type Mark } from './ui/index.ts';
+import { Alert, Badge, Button, Card, EmptyState, Field, ListCard, StatusMark, StatusStrip, TabBar, TriStateCheckbox, type BadgeTone, type Mark } from './ui/index.ts';
 import { useLoad } from './useLoad.ts';
 
 export type ApprovalRisk = 'high' | 'routine';
@@ -143,7 +143,7 @@ export function ApprovalCard({ sessionKey, title, a, now, done, inSession = fals
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             {risk === 'routine' && onToggleSelect && (
-              <Switch checked={Boolean(selected)} onChange={() => onToggleSelect()} label={`Select approval ${headline ?? title}`} />
+              <TriStateCheckbox checked={Boolean(selected)} onChange={() => onToggleSelect()} label={`Select approval ${headline ?? title}`} />
             )}
             <Badge tone={meta.tone} shape="tag">{meta.badge}</Badge>
           </div>

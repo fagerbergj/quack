@@ -257,7 +257,7 @@ export function StackDetailDialog({ stackId, stackName, onClose, onSaved, onActi
           services={detail.services}
           busyService={updatingService}
           onUpdateService={(svc) => { setUpdateError(''); setConfirmService(svc); }}
-          onSaved={onSaved}
+          onSaved={(updated) => { reload(); onSaved(updated); }}
         />
       ) : (
         <div className="flex flex-1 flex-col gap-3 px-5 py-5">

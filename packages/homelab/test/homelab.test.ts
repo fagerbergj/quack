@@ -1034,7 +1034,7 @@ describe('@quack/homelab', () => {
     assert.equal(events[1]!.data.pendingUpdateCount, 3);
   });
 
-  it('suppresses deploy-flicker StackStateChange, emits sustained unhealthy + ServerUnreachable, and cancels timers on stop', async () => {
+  it('handles StackStateChange grace/cancellation, StackUnhealthy, ServerUnreachable, zero-window emits, and stop() cleanup', async () => {
     const clock = makeFakeClock();
     const { app, client, events } = makeHarness({
       env: { ...DEFAULT_ENV, HOMELAB_WEBHOOK_SECRET: 'sec' },

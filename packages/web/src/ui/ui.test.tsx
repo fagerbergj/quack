@@ -94,8 +94,13 @@ describe('ui primitives', () => {
       </ListCard>,
     );
     const listClass = container.querySelector('ul')!.className;
-    expect(listClass).toContain('[&>li:last-child>button:only-child]:rounded-b-[22px]');
-    expect(listClass).not.toContain('[&>li:last-child>button]:rounded-b-[22px]');
+    for (const edge of ['first-child', 'last-child'] as const) {
+      const radius = edge === 'first-child' ? 'rounded-t-[22px]' : 'rounded-b-[22px]';
+      for (const tag of ['a', 'button'] as const) {
+        expect(listClass).toContain(`[&>li:${edge}>${tag}:only-child]:${radius}`);
+        expect(listClass).not.toContain(`[&>li:${edge}>${tag}]:${radius}`);
+      }
+    }
   });
 
   test('TabBar supports keyboard navigation and FilterButton / FilterChip manage filter state', () => {

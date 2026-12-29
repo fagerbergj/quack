@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useState } from 'react';
 import { Dialog } from '../../Dialog.tsx';
 import { errMsg } from '../../format.ts';
-import { Alert, Button, Switch, TriStateCheckbox } from '../../ui/index.ts';
+import { Alert, Button, TriStateCheckbox } from '../../ui/index.ts';
 import { confirmDoctorCleanup, DoctorApiError, formatBytes, previewDoctorCleanup, relativeTime, type CleanupJob, type CleanupPreview, type CleanupTarget } from './api.ts';
 
 const MODAL_CLASS = 'fixed inset-x-0 bottom-0 z-50 flex max-h-[92dvh] w-full flex-col overflow-auto rounded-t-[24px] border border-line bg-surface p-5 shadow-float sm:inset-auto sm:top-1/2 sm:left-1/2 sm:w-[min(560px,calc(100vw-2rem))] sm:max-h-[88vh] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-[24px]';
@@ -32,7 +32,7 @@ function TargetRow({ target, checked, onToggle }: { target: CleanupTarget; check
   const id = useId();
   return (
     <div className="flex items-start gap-3 py-2.5">
-      <Switch id={id} checked={checked} onChange={onToggle} label={target.path} className="mt-0.5" />
+      <TriStateCheckbox id={id} checked={checked} onChange={onToggle} label={target.path} className="mt-0.5 h-[18px] w-[18px]" />
       <label htmlFor={id} className="min-w-0 flex-1 cursor-pointer">
         <span title={target.path} className="block truncate font-mono text-[13px] font-semibold text-ink">{basenameOf(target.path)}</span>
         <span className="block truncate text-[12.5px] text-muted">{target.reason}</span>
