@@ -244,10 +244,17 @@ function normalizeContainer(raw: KomodoContainerRaw, fallbackServer: string): Ho
 }
 
 const MAX_UPDATE_LOG_CHARS = 4_000;
-const REDACTED_COMPOSE_CONFIG = '[redacted: docker compose config output may contain resolved environment secrets]';
+const REDACTED_FILE_CONTENTS = '[redacted: Komodo file/config stage output may contain resolved environment secrets]';
+const FILE_CONTENTS_STAGES = new Set([
+  'compose config',
+  'stack config',
+  'file contents to write',
+  'file contents',
+  'dockerfile to write',
+]);
 
-function isComposeConfigStage(stage: string, command: string): boolean {
-  return stage.trim().toLowerCase() === 'compose config' || /\bcompose\b.*\bconfig\b/i.test(command);
+function isFileContentsStage(stage: string, command: string): boolean {
+  return FILE_CONTENTS_STAGES.has(stage.trim().toLowerCase()) || /\b(?:compose|stack)\b.*\bconfig\b/i.test(command);
 }
 
 function truncateTail(text: string): string {
@@ -259,7 +266,7 @@ function normalizeUpdateLog(raw: KomodoUpdateLogRaw): HomelabUpdateLog {
   const stage = raw.stage ?? '';
   const command = raw.command ?? '';
   const rawStdout = raw.stdout ?? '';
-  const stdout = rawStdout && isComposeConfigStage(stage, command) ? REDACTED_COMPOSE_CONFIG : truncateTail(rawStdout);
+  const stdout = rawStdout && isFileContentsStage(stage, command) ? REDACTED_FILE_CONTENTS : truncateTail(rawStdout);
   return {
     stage,
     command,

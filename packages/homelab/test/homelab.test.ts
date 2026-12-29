@@ -331,6 +331,7 @@ describe('@quack/homelab', () => {
     assert.equal(matchesPage('GET', '/containers/radarr/logs'), true);
     assert.equal(matchesPage('POST', '/containers/radarr/restart'), true);
     assert.equal(matchesPage('GET', '/updates'), true);
+    assert.equal(matchesPage('GET', '/updates/upd-1'), true);
     assert.equal(matchesPage('POST', '/backup'), true);
     assert.equal(matchesPage('POST', '/webhook'), true);
     assert.equal(matchesPage('POST', '/mcp'), false);
@@ -348,6 +349,7 @@ describe('@quack/homelab', () => {
       ['GET', '/containers/radarr/logs'],
       ['POST', '/containers/radarr/restart'],
       ['GET', '/updates'],
+      ['GET', '/updates/upd-1'],
       ['POST', '/backup'],
     ] as const) {
       const res = await client.req(method, path);
@@ -1223,13 +1225,22 @@ describe('@quack/homelab', () => {
                 end_ts: 1_798_531_240_413,
               },
               {
+                stage: 'Stack Config',
+                command: 'docker stack config -c compose.yaml',
+                stdout: `services:\n  api:\n    environment:\n      TOKEN: ${SECRET_VALUE}\n`,
+                stderr: '',
+                success: true,
+                start_ts: 1_798_531_240_414,
+                end_ts: 1_798_531_240_415,
+              },
+              {
                 stage: 'Custom Check',
                 command: 'docker compose -p torrent config --services',
                 stdout: `LEAKED=${SECOND_SECRET}`,
                 stderr: '',
                 success: true,
-                start_ts: 1_798_531_240_414,
-                end_ts: 1_798_531_240_415,
+                start_ts: 1_798_531_240_415,
+                end_ts: 1_798_531_240_416,
               },
               {
                 stage: 'Compose Pull',
@@ -1265,16 +1276,17 @@ describe('@quack/homelab', () => {
     assert.equal(detail.success, false);
     assert.equal(detail.username, '000000000000000000000004');
     assert.equal(detail.noOp, false);
-    assert.equal(detail.logs.length, 4);
+    assert.equal(detail.logs.length, 5);
     assert.equal(detail.logs[0]!.stdout, 'Execution requested for Stack service/s radarr');
     assert.match(detail.logs[1]!.stdout, /redacted/i);
     assert.equal(detail.logs[1]!.stderr, 'warning: minor compose warning');
     assert.match(detail.logs[2]!.stdout, /redacted/i);
+    assert.match(detail.logs[3]!.stdout, /redacted/i);
     assert.equal(httpRes.text.includes(SECRET_VALUE), false);
     assert.equal(httpRes.text.includes(SECOND_SECRET), false);
-    assert.match(detail.logs[3]!.stderr, /^\.\.\.\[truncated\]\n/);
-    assert.match(detail.logs[3]!.stderr, /TAIL_REGISTRY_RATE_LIMIT_ERROR$/);
-    assert.equal(detail.logs[3]!.success, false);
+    assert.match(detail.logs[4]!.stderr, /^\.\.\.\[truncated\]\n/);
+    assert.match(detail.logs[4]!.stderr, /TAIL_REGISTRY_RATE_LIMIT_ERROR$/);
+    assert.equal(detail.logs[4]!.success, false);
 
     const mcpRes = await mcp.callTool('homelab_get_update', { id: 'upd-radarr-fail' });
     assert.equal(mcpRes.isError, false);

@@ -114,6 +114,7 @@ export const manifest: ExtensionManifest = {
     { method: 'GET', path: /^\/containers\/[^/]+\/logs$/ },
     { method: 'POST', path: /^\/containers\/[^/]+\/(start|stop|restart)$/ },
     { method: 'GET', path: '/updates' },
+    { method: 'GET', path: /^\/updates\/[^/]+$/ },
     { method: 'POST', path: '/backup' },
     { method: 'POST', path: '/webhook' },
   ],
