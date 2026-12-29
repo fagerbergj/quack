@@ -2,7 +2,7 @@ import type { SleeperClient } from '../client.ts';
 import { startJob, type StartConfig } from '../jobs.ts';
 import { ET } from '../lineup/jobs.ts';
 import type { LineupInput } from '../lineup/facts.ts';
-import { registerSchedule, removeSchedule, type ScheduleConfig } from '../schedules.ts';
+import { activeRegularWeek, registerSchedule, removeSchedule, type ScheduleConfig } from '../schedules.ts';
 
 const TRENDS_WORKFLOW = 'sleeper.trends';
 // The facts step takes today's snapshot itself; the default window runs to the next occurrence.
@@ -14,12 +14,13 @@ const scheduleId = (league: string) => `sleeper/trends/${league}`;
 
 /** Registers the daily run for the current week; re-registering the id replaces it (carrying the new week's key), and outside the regular season it is removed. */
 export async function registerTrendsSchedules(config: ScheduleConfig, client: SleeperClient, league: string, owner: string): Promise<string[]> {
-  const state = await client.state();
+  const active = await activeRegularWeek(client, league);
   const id = scheduleId(league);
-  if (state.season_type !== 'regular') {
+  if (!active) {
     await removeSchedule(config, id);
     return [];
   }
+  const { state } = active;
   const input: LineupInput = { league, week: state.week, owner };
   return [await registerSchedule(config, { id, workflow: TRENDS_WORKFLOW, cron: CRON, tz: ET, sessionKey: trendsKey(league, state.week), input })];
 }

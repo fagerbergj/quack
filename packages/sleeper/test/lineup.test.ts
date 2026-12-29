@@ -247,6 +247,9 @@ test('the schedules service lists the week with the lineup session key and deadl
       id: 'sleeper/lineup/L1/9/wed', workflow: 'sleeper.lineup', times: ['2026-11-04T22:00:00.000Z'], deadline: '2026-11-06T00:15:00.000Z', sessionKey: 'sleeper:L1:9:lineup', input: JSON.stringify(INPUT),
     });
     assert.partialDeepStrictEqual(listed[0], { id: 'sleeper/lineup/L1/9/sun', times: ['2026-11-08T14:00:00.000Z'], deadline: '2026-11-08T17:00:00.000Z', sessionKey: 'sleeper:L1:9:lineup' });
+    const league = fixtures['/v1/league/L1'] as Record<string, unknown>;
+    assert.deepEqual(await registerLineupSchedules({ url }, client({ ...fixtures, '/v1/league/L1': { ...league, status: 'post_season' } }), 'L1', 'mallard'), ['sleeper/lineup/L1/9/wed', 'sleeper/lineup/L1/9/sun']);
+    assert.deepEqual(await registerLineupSchedules({ url }, client({ ...fixtures, '/v1/league/L1': { ...league, status: 'complete' } }), 'L1', 'mallard'), []);
   });
 });
 

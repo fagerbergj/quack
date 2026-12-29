@@ -2,7 +2,7 @@ import type { SleeperClient } from '../client.ts';
 import { startJob, type StartConfig } from '../jobs.ts';
 import { etDate, etParts, etWall, MARGIN_MS, WEEKDAYS } from '../lineup/jobs.ts';
 import type { LineupInput } from '../lineup/facts.ts';
-import { registerSchedule, type ScheduleConfig } from '../schedules.ts';
+import { activeRegularWeek, registerSchedule, removeSchedule, type ScheduleConfig } from '../schedules.ts';
 
 const WAIVERS_WORKFLOW = 'sleeper.waivers';
 /** How long before processing the scheduled run starts, so the owner can still act on it. */
@@ -43,15 +43,20 @@ export function waiversRun(now: number, settings: WaiverSettings | undefined) {
 
 /** Registers the next waiver run with the schedules service; re-registering an id replaces it, so it is safe to repeat. */
 export async function registerWaiversSchedules(config: ScheduleConfig, client: SleeperClient, league: string, owner: string, now: () => number = Date.now): Promise<string[]> {
-  const state = await client.state();
-  if (state.season_type !== 'regular') return [];
-  const settings = (await client.league(league)).settings;
+  const id = `sleeper/waivers/${league}`;
+  const active = await activeRegularWeek(client, league);
+  if (!active) {
+    await removeSchedule(config, id);
+    return [];
+  }
+  const { state, league: info } = active;
+  const settings = info.settings;
   const run = waiversRun(now(), settings);
   if (settings?.daily_waivers === 1) console.error(`sleeper: league ${league} has daily waivers, which are not understood; no waivers run is scheduled`);
   if (!run) return [];
   // One pending run per league: re-registering replaces its time and input, even after the processing day or the NFL week changes.
   const input: LineupInput = { league, week: state.week, owner };
-  return [await registerSchedule(config, { id: `sleeper/waivers/${league}`, workflow: WAIVERS_WORKFLOW, at: run.at, deadline: run.deadline, sessionKey: waiversKey(league, state.week), input })];
+  return [await registerSchedule(config, { id, workflow: WAIVERS_WORKFLOW, at: run.at, deadline: run.deadline, sessionKey: waiversKey(league, state.week), input })];
 }
 
 /** On-demand start: the "Run now" path; each call is its own submission under the week's session key. */
