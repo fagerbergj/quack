@@ -90,7 +90,7 @@ jobs:
     steps:
       - run: test "${{ needs.typecheck.result }}${{ needs.lint.result }}${{ needs.web.result }}${{ needs.node.result }}" = successsuccesssuccesssuccess
 
-  # Each trunk push publishes an image the home server pins by commit, under the public quack package.
+  # Each trunk push publishes an immutable commit tag and updates the moving v1 channel tag under the public quack package.
   image:
     if: github.event_name == 'push'
     needs: [check]
@@ -120,7 +120,9 @@ jobs:
         with:
           context: .
           push: true
-          tags: ghcr.io/${{ github.repository_owner }}/quack:v1-${{ github.sha }}
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/quack:v1-${{ github.sha }}
+            ghcr.io/${{ github.repository_owner }}/quack:v1
           build-args: |
             QUACK_COMMIT=${{ github.sha }}
             QUACK_BUILT_AT=${{ steps.built.outputs.at }}
