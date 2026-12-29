@@ -91,7 +91,7 @@ export const manifest: ExtensionManifest = {
     {
       type: 'homelab.stack.unhealthy',
       description: 'A Komodo stack entered an unhealthy or down state and did not recover during the grace window.',
-      fields: ['stackId', 'stack', 'server', 'from', 'to', 'level'],
+      fields: ['stackId', 'stack', 'server', 'from', 'to', 'services', 'level'],
     },
     {
       type: 'homelab.server.unreachable',

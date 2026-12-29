@@ -1,6 +1,6 @@
-import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { badRequest, HttpError, isPlainObject, serviceHttp, type DomainEvent } from '@quack/sdk';
+import { badRequest, HttpError, isPlainObject, safeEqual, serviceHttp, type DomainEvent } from '@quack/sdk';
 
 export type WebhookSetTimer = (fn: () => void, ms: number) => () => void;
 
@@ -66,12 +66,6 @@ function extractErrorText(raw: unknown): string {
     if (primary) return primary;
   }
   return '';
-}
-
-function constantTimeMatch(candidate: string, expected: string): boolean {
-  const a = Buffer.from(candidate, 'utf8');
-  const b = Buffer.from(expected, 'utf8');
-  return a.length === b.length && timingSafeEqual(a, b);
 }
 
 function presentedSecret(req: IncomingMessage, url: URL): string {
@@ -220,7 +214,7 @@ export function createKomodoWebhook(deps: KomodoWebhookDeps) {
     return scheduleUpdateFlush();
   }
 
-  function emitUnhealthy(entry: Omit<PendingUnhealthy, 'cancel'>): void {
+  function emitUnhealthy(entry: Omit<PendingUnhealthy, 'cancel'>, services?: readonly string[]): void {
     deps.emit?.({
       id: `homelab.stack.unhealthy:${randomUUID()}`,
       type: 'homelab.stack.unhealthy',
@@ -231,9 +225,17 @@ export function createKomodoWebhook(deps: KomodoWebhookDeps) {
         ...(entry.server && { server: entry.server }),
         from: entry.from,
         to: entry.to,
+        ...(services?.length && { services: [...services] }),
         level: entry.level,
       },
     });
+  }
+
+  function clearPendingUnhealthy(key: string): void {
+    const existing = pendingUnhealthy.get(key);
+    if (!existing) return;
+    existing.cancel();
+    pendingUnhealthy.delete(key);
   }
 
   function handleStackStateChange(alert: ParsedKomodoAlert): 'emitted' | 'queued' | 'ignored' {
@@ -242,15 +244,10 @@ export function createKomodoWebhook(deps: KomodoWebhookDeps) {
     if (!stack || !to) return 'ignored';
     const stackId = str(alert.payload.id) || undefined;
     const key = stackId || stack;
-    if (to === 'running') {
-      const existing = pendingUnhealthy.get(key);
-      if (existing) {
-        existing.cancel();
-        pendingUnhealthy.delete(key);
-      }
+    if (!UNHEALTHY_ALERT_STATES.has(to)) {
+      clearPendingUnhealthy(key);
       return 'ignored';
     }
-    if (!UNHEALTHY_ALERT_STATES.has(to)) return 'ignored';
 
     const server = str(alert.payload.server_name) || undefined;
     const from = str(alert.payload.from).toLowerCase() || 'unknown';
@@ -273,6 +270,21 @@ export function createKomodoWebhook(deps: KomodoWebhookDeps) {
     }, unhealthyGraceMs);
     pendingUnhealthy.set(key, { ...entry, cancel });
     return 'queued';
+  }
+
+  function handleStackUnhealthy(alert: ParsedKomodoAlert): 'emitted' | 'ignored' {
+    const stack = str(alert.payload.name) || str(alert.payload.id);
+    if (!stack) return 'ignored';
+    const stackId = str(alert.payload.id) || undefined;
+    clearPendingUnhealthy(stackId || stack);
+    if (alert.resolved) return 'ignored';
+    const server = str(alert.payload.server_name) || undefined;
+    const services = strList(alert.payload.services);
+    emitUnhealthy(
+      { ...(stackId && { stackId }), stack, ...(server && { server }), from: 'running', to: 'unhealthy', level: alert.level },
+      services,
+    );
+    return 'emitted';
   }
 
   function handleServerUnreachable(alert: ParsedKomodoAlert): 'emitted' | 'ignored' {
@@ -305,6 +317,8 @@ export function createKomodoWebhook(deps: KomodoWebhookDeps) {
         return recordPendingUpdate(alert.payload);
       case 'StackStateChange':
         return handleStackStateChange(alert);
+      case 'StackUnhealthy':
+        return handleStackUnhealthy(alert);
       case 'ServerUnreachable':
         return handleServerUnreachable(alert);
       default:
@@ -317,7 +331,7 @@ export function createKomodoWebhook(deps: KomodoWebhookDeps) {
       throw new HttpError(503, 'Set HOMELAB_WEBHOOK_SECRET to receive Komodo webhook alerts.', { code: 'homelab_webhook_unconfigured' });
     }
     const token = presentedSecret(req, url);
-    if (!token || !constantTimeMatch(token, secret)) {
+    if (!token || !safeEqual(token, secret)) {
       throw new HttpError(401, 'invalid webhook secret', { code: 'unauthorized' });
     }
     const body = await http.jsonObject(req);

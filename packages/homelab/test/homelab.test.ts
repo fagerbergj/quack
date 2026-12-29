@@ -1060,13 +1060,20 @@ describe('@quack/homelab', () => {
     clock.advance(60_000);
     assert.equal(events.length, 0);
 
-    // Benign stop transition is ignored.
+    // Benign stop transition cancels a pending unhealthy timer so stale alerts never fire.
+    await client.post('/webhook?token=sec', {
+      level: 'WARNING',
+      resolved: true,
+      data: { type: 'StackStateChange', data: { id: 'stk-p', name: 'plex', from: 'running', to: 'unhealthy' } },
+    });
+    clock.advance(20_000);
     const stopped = await client.post('/webhook?token=sec', {
       level: 'WARNING',
       resolved: true,
-      data: { type: 'StackStateChange', data: { id: 'stk-p', name: 'plex', from: 'running', to: 'stopped' } },
+      data: { type: 'StackStateChange', data: { id: 'stk-p', name: 'plex', from: 'unhealthy', to: 'stopped' } },
     });
     assert.equal(stopped.status, 200);
+    clock.advance(60_000);
     assert.equal(events.length, 0);
 
     // Sustained unhealthy escalates to dead and emits after grace window.
@@ -1093,6 +1100,32 @@ describe('@quack/homelab', () => {
       level: 'CRITICAL',
     });
 
+    // StackUnhealthy (Komodo v2.4 dwell-filtered healthcheck failure) emits immediately when open and ignores resolved close.
+    const healthFail = await client.post('/webhook?token=sec', {
+      level: 'WARNING',
+      resolved: false,
+      data: { type: 'StackUnhealthy', data: { id: 'stk-api', name: 'api', server_name: 'jason-server', services: ['authentik-server'] } },
+    });
+    assert.equal(healthFail.status, 200);
+    assert.equal(events.length, 2);
+    assert.equal(events[1]!.type, 'homelab.stack.unhealthy');
+    assert.deepEqual(events[1]!.data, {
+      stackId: 'stk-api',
+      stack: 'api',
+      server: 'jason-server',
+      from: 'running',
+      to: 'unhealthy',
+      services: ['authentik-server'],
+      level: 'WARNING',
+    });
+    const healthResolved = await client.post('/webhook?token=sec', {
+      level: 'OK',
+      resolved: true,
+      data: { type: 'StackUnhealthy', data: { id: 'stk-api', name: 'api', server_name: 'jason-server', services: ['authentik-server'] } },
+    });
+    assert.equal(healthResolved.status, 200);
+    assert.equal(events.length, 2);
+
     // ServerUnreachable emits immediately when unresolved, ignores when resolved.
     const down = await client.post('/webhook?token=sec', {
       level: 'CRITICAL',
@@ -1100,9 +1133,9 @@ describe('@quack/homelab', () => {
       data: { type: 'ServerUnreachable', data: { id: 'srv-1', name: 'jason-server', region: 'home', err: { error: 'connection refused' } } },
     });
     assert.equal(down.status, 200);
-    assert.equal(events.length, 2);
-    assert.equal(events[1]!.type, 'homelab.server.unreachable');
-    assert.deepEqual(events[1]!.data, {
+    assert.equal(events.length, 3);
+    assert.equal(events[2]!.type, 'homelab.server.unreachable');
+    assert.deepEqual(events[2]!.data, {
       serverId: 'srv-1',
       server: 'jason-server',
       region: 'home',
@@ -1116,7 +1149,7 @@ describe('@quack/homelab', () => {
       data: { type: 'ServerUnreachable', data: { id: 'srv-1', name: 'jason-server' } },
     });
     assert.equal(backUp.status, 200);
-    assert.equal(events.length, 2);
+    assert.equal(events.length, 3);
 
     // Pending timers are cleared on app.stop() with no emissions afterwards.
     await client.post('/webhook?token=sec', { data: { type: 'StackAutoUpdated', data: { name: 'torrent', images: ['sonarr:latest'] } } });
@@ -1125,6 +1158,29 @@ describe('@quack/homelab', () => {
     await app.stop?.();
     assert.equal(clock.pendingCount(), 0);
     clock.advance(600_000);
-    assert.equal(events.length, 2);
+    assert.equal(events.length, 3);
+
+    // Zero debounce/grace windows emit immediately with 200 and schedule no timers.
+    const immediateClock = makeFakeClock();
+    const immediate = makeHarness({
+      env: { ...DEFAULT_ENV, HOMELAB_WEBHOOK_SECRET: 'sec' },
+      now: immediateClock.now,
+      setTimer: immediateClock.setTimer,
+      webhookDebounceMs: 0,
+      unhealthyGraceMs: 0,
+    });
+    const immUpdate = await immediate.client.post('/webhook?token=sec', {
+      data: { type: 'StackAutoUpdated', data: { name: 'torrent', images: ['sonarr:latest'] } },
+    });
+    assert.equal(immUpdate.status, 200);
+    assert.deepEqual(immUpdate.json, { ok: true, action: 'emitted', alertType: 'StackAutoUpdated' });
+    const immHealth = await immediate.client.post('/webhook?token=sec', {
+      level: 'WARNING',
+      data: { type: 'StackStateChange', data: { name: 'plex', from: 'running', to: 'unhealthy' } },
+    });
+    assert.equal(immHealth.status, 200);
+    assert.deepEqual(immHealth.json, { ok: true, action: 'emitted', alertType: 'StackStateChange' });
+    assert.equal(immediateClock.pendingCount(), 0);
+    assert.deepEqual(immediate.events.map((e) => e.type), ['homelab.updates.detected', 'homelab.stack.unhealthy']);
   });
 });
