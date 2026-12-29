@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useState, type ReactNode } from 'react';
 import { errMsg, isAppMissing, plural, usePoll } from '../../format.ts';
 import type { Row } from '../../sessions.ts';
-import { ActionMenu, Alert, Button, Card, EmptyState, IconButton, IconTile, ListCard, MenuItem, PageHeader, StatusMark, Switch, TabBar, TriStateCheckbox, type BadgeTone, type Mark } from '../../ui/index.ts';
+import { ActionMenu, Alert, Button, Card, EmptyState, IconButton, IconTile, ListCard, MenuItem, PageHeader, StatusMark, TabBar, TriStateCheckbox, type BadgeTone, type Mark } from '../../ui/index.ts';
 import { documentTree, ingest, notebooks, stateCounts, type Entry, type State } from './api.ts';
 
 type ViewMode = 'folders' | 'attention';
@@ -147,7 +147,7 @@ function FolderRow({ entry, picked, open, onToggleIds }: {
 function NotebookRow({ entry, folderPath, on, busy, retrying, toggle, onRetry }: {
   entry: Entry; folderPath?: string; on: boolean; busy: boolean; retrying: boolean; toggle: () => void; onRetry: () => void;
 }) {
-  const switchId = useId();
+  const checkboxId = useId();
   const mark = STATE_MARK[entry.state ?? 'current'];
   const modified = day(entry.modified);
   const isFailed = entry.state === 'failed';
@@ -157,8 +157,8 @@ function NotebookRow({ entry, folderPath, on, busy, retrying, toggle, onRetry }:
   const hasMenu = entry.state !== 'new';
   return (
     <li className={`flex min-h-14 items-center gap-3 py-2.5 pr-2 pl-3.5 transition-colors sm:pl-4 ${on ? 'bg-soft/60' : ''}`}>
-      <Switch id={switchId} checked={on} onChange={toggle} label={`Select ${entry.name}`} />
-      <label htmlFor={switchId} className="min-w-0 flex-1 cursor-pointer">
+      <TriStateCheckbox id={checkboxId} checked={on} onChange={toggle} label={`Select ${entry.name}`} />
+      <label htmlFor={checkboxId} className="min-w-0 flex-1 cursor-pointer">
         <span className="block truncate text-[14.5px] font-semibold text-ink">{entry.name}</span>
         {isFailed ? (
           <span title={folderPath ? `${folderPath}: ${errText}` : errText} className="block truncate text-xs text-danger">{errText}</span>

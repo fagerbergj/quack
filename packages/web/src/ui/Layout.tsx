@@ -93,7 +93,7 @@ export function ListCard({ divided = true, className = '', children, ...rest }: 
   return (
     <ul
       {...rest}
-      className={`m-0 flex list-none flex-col rounded-[22px] border border-line bg-surface p-0 shadow-card [&>li:first-child]:rounded-t-[22px] [&>li:last-child]:rounded-b-[22px] [&>li:first-child>a]:rounded-t-[22px] [&>li:last-child>a]:rounded-b-[22px] [&>li:first-child>button]:rounded-t-[22px] [&>li:last-child>button]:rounded-b-[22px] ${divCls} ${className}`.trim()}
+      className={`m-0 flex list-none flex-col rounded-[22px] border border-line bg-surface p-0 shadow-card [&>li:first-child]:rounded-t-[22px] [&>li:last-child]:rounded-b-[22px] [&>li:first-child>a:only-child]:rounded-t-[22px] [&>li:last-child>a:only-child]:rounded-b-[22px] [&>li:first-child>button:only-child]:rounded-t-[22px] [&>li:last-child>button:only-child]:rounded-b-[22px] ${divCls} ${className}`.trim()}
     >
       {children}
     </ul>
