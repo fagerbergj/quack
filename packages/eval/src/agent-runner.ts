@@ -170,9 +170,15 @@ async function spawnAndDrive(body: AgentCaseBody, env: Record<string, string>, s
   child.stderr?.on('data', (d) => (stderr = (stderr + d).slice(-2000)));
   const answered: Answered[] = [];
   let error: string | undefined;
+  let activeMs = 0;
   try {
     const port = await childPort(child, 'runtime', Math.max(1000, deadline - now()));
-    await drive({ url: `http://127.0.0.1:${port}`, token }, body.inputs, body.userScript ?? {}, answered, deadline, child);
+    const driveStarted = now();
+    try {
+      await drive({ url: `http://127.0.0.1:${port}`, token }, body.inputs, body.userScript ?? {}, answered, deadline, child);
+    } finally {
+      activeMs = Math.max(0, now() - driveStarted);
+    }
   } catch (err) {
     const lines = stderr.trim().split('\n');
     const cause = lines.find((l) => /^\w*Error\b/.test(l)) ?? lines.at(-1);
@@ -181,7 +187,7 @@ async function spawnAndDrive(body: AgentCaseBody, env: Record<string, string>, s
     signal?.removeEventListener('abort', onAbort);
     await stopChild(child);
   }
-  return { wallMs: Math.max(0, now() - started), error };
+  return { wallMs: Math.max(0, now() - started), activeMs, error };
 }
 
 function buildTrialAssertions(record: SessionRecord, effectiveDelivered: unknown[], labels: AgentLabels, kind: string | undefined, codeScores: Record<string, number>, graded: { verdict: Verdict | null; regraded: boolean }, adapters: EvalAdapter[]): AgentTrialAssertions {
@@ -195,7 +201,7 @@ function buildTrialAssertions(record: SessionRecord, effectiveDelivered: unknown
   };
 }
 
-async function scoreRecordedTrial(sessionKey: string, sessionDir: string, wallMs: number, error: string | undefined, delivered: unknown[], labels: AgentLabels, subject: AgentSubject, criteria: AgentCriteria, deps: AgentRunnerDeps): Promise<AgentTrialOutput> {
+async function scoreRecordedTrial(sessionKey: string, sessionDir: string, timing: { wallMs: number; activeMs: number }, error: string | undefined, delivered: unknown[], labels: AgentLabels, subject: AgentSubject, criteria: AgentCriteria, deps: AgentRunnerDeps): Promise<AgentTrialOutput> {
   const record = await readSession(sessionDir);
   const runError = error ?? (record.outcome.status === 'unanswered' ? `unanswered: ${record.outcome.reason || 'unknown'}` : undefined);
   const codeScores = await adapterScores(deps.adapters, record);
@@ -203,7 +209,7 @@ async function scoreRecordedTrial(sessionKey: string, sessionDir: string, wallMs
   const graded = await maybeRegrade(record, kind, newestVerdict(record, kind), criteria, deps, sessionKey);
   const tokens = { ...emptyTokens(), input: record.usage.input, cacheRead: record.usage.cacheRead, cacheWrite: record.usage.cacheWrite ?? 0, output: record.usage.output };
   const metrics: TrialMetrics = {
-    wallMs, queueWaitMs: 0, activeMs: Math.max(0, wallMs - graded.judgeMs), judgeMs: graded.judgeMs,
+    wallMs: timing.wallMs, queueWaitMs: 0, activeMs: timing.activeMs, judgeMs: graded.judgeMs,
     turns: record.turns, revisions: revisionsOf(record),
     requestsByModel: subject.model ? { [subject.model.modelId]: record.turns } : {},
     tokens, estimatedCostUsd: estimateCost(tokens, subject.model ? deps.rateOf(subject.model.provider, subject.model.modelId) : undefined),
@@ -309,14 +315,14 @@ export async function runAgentTrial(evalCase: EvalCase, subject: AgentSubject, e
     if (deps.executeTrial) out = await deps.executeTrial({ evalCase, subject, environment, criteria, sessionKey, sessionDir, env });
     else {
       const now = deps.now ?? Date.now;
-      const { wallMs, error } = preserve && hostEnv.QUACK_SESSION_DRIVER === 'docker'
+      const { wallMs, activeMs, error } = preserve && hostEnv.QUACK_SESSION_DRIVER === 'docker'
         ? await runContainerTrial({
           sessionKey, sessionDir, body, env, deployment: deps.deployment, environment,
           writeAgent: (outDir) => void mergeAgentBundle(deps.agentsDir, subject, outDir, deps.workflows, { hasSessionListener: hasSessionListenerEnv(env) }),
           deadline: now() + (environment.timeoutMs ?? DEFAULT_TIMEOUT_MS), now, signal, hostEnv, seams: deps.containerSeams,
         })
         : await spawnAndDrive(body, env, subject, environment, scratchDir, sessionDir, deps, signal);
-      out = await scoreRecordedTrial(sessionKey, sessionDir, wallMs, error, started.doubles.flatMap((d) => d.captured), evalCase.labels as AgentLabels, subject, criteria, deps);
+      out = await scoreRecordedTrial(sessionKey, sessionDir, { wallMs, activeMs }, error, started.doubles.flatMap((d) => d.captured), evalCase.labels as AgentLabels, subject, criteria, deps);
     }
     const recordedCassetteBlob = saveCassette();
     return recordedCassetteBlob ? { ...out, assertions: { ...out.assertions, recordedCassetteBlob } } : out;

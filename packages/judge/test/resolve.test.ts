@@ -223,9 +223,21 @@ test('a question the packed reply leaves unanswered escalates on its own; a reru
   assert.equal(packedCalls, 1);
 });
 
-test('eight unsure questions of one group go to the judge model as two requests of four, side by side', async () => {
+test('unsure questions of one group batch up to MAX_BATCH_QUESTIONS (8) per request and run sub-batches side by side', async () => {
+  assert.equal(MAX_BATCH_QUESTIONS, 8);
   const shared = { diff: 'd' };
-  const units = Array.from({ length: 8 }, (_, n) => ({ id: `p${n}`, shared, state: { part: `p${n}` } }));
+  const eight = Array.from({ length: MAX_BATCH_QUESTIONS }, (_, n) => ({ id: `p${n}`, shared, state: { part: `p${n}` } }));
+  const { api: oneApi, prompts: onePrompts } = withJudgeModel(
+    async () => ({ stopReason: 'stop', answers: {} }),
+    async (prompt) => {
+      const ids = [...prompt.matchAll(/^- (q\d+):/gm)].map((m) => m[1]);
+      return JSON.stringify(Object.fromEntries(ids.map((q) => [q, { choice: 'yes', confidence: 0.9, reason: 'kept' }])));
+    },
+  );
+  await answerItems(oneApi as never, judgeSettings(2), eight.map((u) => ({ unit: u, checks })), BACKGROUND_CONTEXT);
+  assert.deepEqual(onePrompts.map((p) => (p.match(/^- q\d+:/gm) ?? []).length), [MAX_BATCH_QUESTIONS]);
+
+  const sixteen = Array.from({ length: MAX_BATCH_QUESTIONS * 2 }, (_, n) => ({ id: `p${n}`, shared, state: { part: `p${n}` } }));
   let [active, peak] = [0, 0];
   const { api, prompts } = withJudgeModel(
     async () => ({ stopReason: 'stop', answers: {} }),
@@ -237,7 +249,7 @@ test('eight unsure questions of one group go to the judge model as two requests 
       return JSON.stringify(Object.fromEntries(ids.map((q) => [q, { choice: 'yes', confidence: 0.9, reason: 'kept' }])));
     },
   );
-  const answered = await answerItems(api as never, judgeSettings(2), units.map((u) => ({ unit: u, checks })), BACKGROUND_CONTEXT);
+  const answered = await answerItems(api as never, judgeSettings(2), sixteen.map((u) => ({ unit: u, checks })), BACKGROUND_CONTEXT);
   assert.deepEqual(prompts.map((p) => (p.match(/^- q\d+:/gm) ?? []).length), [MAX_BATCH_QUESTIONS, MAX_BATCH_QUESTIONS]);
   assert.equal(peak, 2, 'the two sub-batches run in parallel within the escalation limit');
   assert.ok(answered.every((a) => a.answer!.met === true && a.answer!.resolver === 'j'));

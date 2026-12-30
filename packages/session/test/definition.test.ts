@@ -6,7 +6,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { createModels, fauxAssistantMessage, fauxProvider, isRetryableAssistantError } from '@earendil-works/pi-ai';
 import { gate } from '@quack/sdk';
 import { tempDirs } from '@quack/sdk/testing';
-import { agentSpec, availableModels, bundleProblems, buildModels, declaredEnv, loadAgent, openSession, parseDefinition, parseDeployment, readModelChoice, referencedProviders, resolveDeployment, resolveExtensions, resolveModel, withCurrentExtensions, type Catalog } from '../src/index.ts';
+import { agentSpec, availableModels, bundleProblems, buildModels, declaredEnv, loadAgent, openSession, parseDefinition, parseDeployment, providersNeedingDiscovery, readModelChoice, referencedProviders, resolveDeployment, resolveExtensions, resolveModel, withCurrentExtensions, type Catalog } from '../src/index.ts';
 import { captureChatServer } from './helpers.ts';
 
 const dirs = tempDirs();
@@ -616,6 +616,70 @@ test('buildModels resolves provider API keys from an explicit env map without re
   assert.equal(resolved?.auth.apiKey, 'secret-val');
   const padded = await buildModels(dep, { QUACK_PROVIDER_LOCAL_API_KEY_TEST_ONLY: '  secret-val  ' }).getAuth('local');
   assert.equal(padded?.auth.apiKey, 'secret-val');
+});
+
+test('openai-completions chat models enable promptCacheKeyMode and session affinity headers consistently across session turns', async () => {
+  const srv = await captureChatServer();
+  const dir = dirs.make('quack-affinity-');
+  try {
+    process.env.QUACK_AFFINITY_TEST_KEY = 'k';
+    const dep = parseDeployment({
+      defaultModel: 'local/qwen4',
+      providers: { local: { baseUrl: srv.baseUrl, apiKeyEnv: 'QUACK_AFFINITY_TEST_KEY', models: { qwen4: { contextWindow: 65536, maxTokens: 4096 } } } },
+    });
+    const models = buildModels(dep);
+    const built = models.getModel('local', 'qwen4') as { compat?: Record<string, unknown> } | undefined;
+    assert.equal(built?.compat?.promptCacheKeyMode, 'enabled');
+    assert.equal(built?.compat?.sendSessionAffinityHeaders, true);
+    assert.equal(built?.compat?.supportsMidConvoSystemMessages, undefined);
+    assert.equal(built?.compat?.supportsMidConvoToolAdditions, undefined);
+
+    const session = await openSession({ dir, models, agent: { model: { provider: 'local', modelId: 'qwen4' } } });
+    try {
+      await session.submit('turn one', 'r-1', true);
+      await session.submit('turn two', 'r-2', true);
+    } finally {
+      await session.close();
+    }
+    assert.equal(srv.bodies.length, 2);
+    const key1 = srv.bodies[0]?.prompt_cache_key;
+    assert.equal(typeof key1, 'string');
+    assert.ok((key1 as string).length > 0);
+    assert.equal(srv.bodies[1]?.prompt_cache_key, key1, 'prompt_cache_key stays stable across turns');
+    assert.equal(srv.headers[0]?.['x-session-affinity'], key1);
+    assert.equal(srv.headers[1]?.['x-session-affinity'], key1);
+    assert.equal(srv.headers[0]?.session_id, key1);
+    assert.equal(srv.headers[0]?.['x-client-request-id'], key1);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('providersNeedingDiscovery skips live /models when all referenced models are explicitly configured and falls back for unconfigured ones', () => {
+  const config = parseDeployment({
+    defaultModel: 'local/qwen4',
+    providers: {
+      local: { baseUrl: 'http://swap/v1', models: { qwen4: { contextWindow: 131072, maxTokens: 16384 }, bare: {} } },
+      clef: { baseUrl: 'http://clef/v1', api: 'systemone', models: { clef: { contextWindow: 8192 } } },
+      hosted: { baseUrl: 'http://hosted/v1', models: { claude: { contextWindow: 200000 } } },
+      vision: { baseUrl: 'http://vision/v1' },
+    },
+  });
+  const fullyConfigured = {
+    name: 'quack', version: 1, model: 'local/qwen4',
+    extensions: { judge: { decisionModel: { provider: 'clef', modelId: 'clef', maxInputTokens: 8192 }, judgeModel: { provider: 'hosted', modelId: 'claude' } } },
+  };
+  assert.deepEqual(providersNeedingDiscovery(fullyConfigured, config), [], 'all referenced models have contextWindow configured');
+  assert.deepEqual(providersNeedingDiscovery({ name: 'quack', version: 1, extensions: {} }, config), [], 'deployment defaultModel is already configured');
+  assert.deepEqual(providersNeedingDiscovery(fullyConfigured, config, { session: 'local/peer/deepseek' }), ['local'], 'unconfigured session pick triggers discovery');
+  assert.deepEqual(providersNeedingDiscovery({ ...fullyConfigured, model: 'local/bare' }, config), ['local'], 'model without contextWindow still discovers');
+  assert.deepEqual(
+    providersNeedingDiscovery({ ...fullyConfigured, extensions: { workflows: { visionModel: { provider: 'vision', modelId: 'v' } } } }, config),
+    ['vision'],
+    'unconfigured extension model discovers only its provider',
+  );
+  const emptyDeployment = parseDeployment({ providers: { local: { baseUrl: 'http://swap/v1' } } });
+  assert.deepEqual(providersNeedingDiscovery({ name: 'quack', version: 1, extensions: {} }, emptyDeployment), ['local'], 'no configured models at all discovers all providers');
 });
 
 test('a pinned snapshot that binds a removed workflow (news.publish) loads without it', () => {

@@ -291,6 +291,39 @@ export function resolveModel(agentModel: unknown, deployment: DeploymentConfig, 
   return deployment.defaultModel ?? availableModels(deployment)[0]?.name;
 }
 
+const isConfiguredModel = (deployment: Pick<DeploymentConfig, 'providers'>, provider: string, modelId: string): boolean => {
+  const limits = deployment.providers[provider]?.models?.[modelId];
+  return limits !== undefined && limits.contextWindow !== undefined;
+};
+
+function collectUnconfiguredProviders(v: unknown, deployment: Pick<DeploymentConfig, 'providers'>, needed: Set<string>): void {
+  if (typeof v === 'string') {
+    const ref = parseModelRef(v);
+    if (ref && Object.hasOwn(deployment.providers, ref.provider) && !isConfiguredModel(deployment, ref.provider, ref.modelId)) needed.add(ref.provider);
+  } else if (Array.isArray(v)) {
+    for (const item of v) collectUnconfiguredProviders(item, deployment, needed);
+  } else if (isPlainObject(v)) {
+    if (typeof v.provider === 'string' && Object.hasOwn(deployment.providers, v.provider)) {
+      if (typeof v.modelId !== 'string' || !isConfiguredModel(deployment, v.provider, v.modelId)) needed.add(v.provider);
+    }
+    for (const child of Object.values(v)) collectUnconfiguredProviders(child, deployment, needed);
+  }
+}
+
+/** Providers referenced by an agent definition whose needed models are not already explicitly configured in the deployment. */
+export function providersNeedingDiscovery(definition: unknown, deployment: Pick<DeploymentConfig, 'providers' | 'defaultModel'>, choice: ModelChoice = {}): string[] {
+  const needed = new Set<string>();
+  const def = isPlainObject(definition) ? definition : {};
+  const below = def.model === undefined ? [choice.default, deployment.defaultModel] : [def.model];
+  const named = [choice.session, ...below].filter((m): m is string => typeof m === 'string');
+  for (const m of named) collectUnconfiguredProviders(m, deployment, needed);
+  if (!named.length && !availableModels(deployment).length) {
+    for (const id of Object.keys(deployment.providers)) needed.add(id);
+  }
+  collectUnconfiguredProviders(def.extensions, deployment, needed);
+  return [...needed];
+}
+
 /** The deployment's providers an agent definition names. */
 export function referencedProviders(definition: unknown, deployment: Pick<DeploymentConfig, 'providers' | 'defaultModel'>, choice: ModelChoice = {}): string[] {
   const found = new Set<string>();
@@ -474,6 +507,7 @@ const CLASSIFIERS: Record<Exclude<ProviderApi, 'openai-completions'>, { wireId: 
 function buildChatModel(id: string, p: ProviderConfig, m: string, l: ModelLimits, cost: Price) {
   return {
     id: m, name: m, api: 'openai-completions', provider: id, baseUrl: p.baseUrl, reasoning: l.reasoning ?? false, input: l.images ? ['text', 'image'] : ['text'], cost, contextWindow: l.contextWindow ?? UNKNOWN_CONTEXT_WINDOW, maxTokens: l.maxTokens ?? l.contextWindow ?? UNKNOWN_MAX_TOKENS,
+    compat: { promptCacheKeyMode: 'enabled', sendSessionAffinityHeaders: true },
     ...(l.reasoning && { thinkingLevelMap: { xhigh: 'xhigh', max: 'max' } }),
     ...(l.thinkingBudget !== undefined && { samplingParams: { thinking_token_budget: l.thinkingBudget } }),
   };

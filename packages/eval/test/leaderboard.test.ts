@@ -233,3 +233,29 @@ test('buildLeaderboard hides retired models by default and restores them with in
   assert.equal(retired.freshnessSummary.missing, 1);
   assert.deepEqual(withRetired.freshnessSummary, { current: 2, stale: 0, missing: 0, total: 2 });
 });
+
+test('buildLeaderboard computes p95ActiveLatencyMs from completed trials only so timeouts do not contaminate latency', () => {
+  const suites = [suite('s1', 'coding-core', 'ds-1')];
+  const runs: EvalRun[] = [
+    agentRun('r-mixed', 's1', 'ds-1', 'model-a', '2026-12-25T01:00:00Z'),
+    agentRun('r-all-fail', 's1', 'ds-1', 'model-b', '2026-12-25T01:00:00Z'),
+  ];
+  const trials = new Map<string, EvalTrial[]>([
+    ['r-mixed', [
+      trial('r-mixed', 'c1', true, { activeMs: 1_000 }),
+      trial('r-mixed', 'c2', true, { activeMs: 2_000 }),
+      trial('r-mixed', 'c3', false, { activeMs: 1_800_000, status: 'failed', error: 'run timed out' }),
+    ]],
+    ['r-all-fail', [
+      trial('r-all-fail', 'c1', false, { activeMs: 1_800_000, status: 'failed', error: 'run timed out' }),
+    ]],
+  ]);
+  const lb = buildLeaderboard(suites, runs, trials, [], { track: 'agent', mode: 'latest' });
+  const a = lb.entries.find((e) => e.modelId === 'local/model-a')!;
+  const b = lb.entries.find((e) => e.modelId === 'local/model-b')!;
+  assert.equal(a.systems.p95ActiveLatencyMs, 2000, 'timed-out 1,800,000ms trial is excluded from p95ActiveLatencyMs');
+  assert.equal(a.systems.timeoutTrials, 1);
+  assert.equal(a.systems.timeoutRate, 0.3333);
+  assert.equal(b.systems.p95ActiveLatencyMs, null, 'no completed trials yields null p95ActiveLatencyMs');
+  assert.equal(b.systems.timeoutRate, 1);
+});

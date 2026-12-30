@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { declaredEnv, deploymentEnv, resolveExtensions } from '@quack/session';
-import { catalog, crossSession, declaredApps, deploymentExtensions, loadManifests, buildCatalog, manifests } from '../src/catalog.ts';
+import { catalog, crossSession, declaredApps, deploymentExtensions, loadManifests, loadManifestsFor, neededExtensionNames, buildCatalog, manifests } from '../src/catalog.ts';
 
 // The hard-coded catalog this one replaced: its entry names, per-extension env, and the workflow env table; app endpoints come primed, never declared.
 const SLEEPER = ['QUACK_EXA_API_KEY'];
@@ -118,4 +118,58 @@ test('crossSession and declaredApps follow manifest declarations rather than har
   assert.deepEqual([...declaredApps({ extensions: { home: {} } }, custom)], ['home']);
   assert.deepEqual([...declaredApps({ extensions: { workflows: { workflow: 'custom.job' } } }, custom)], ['svc']);
   assert.deepEqual([...declaredApps({ extensions: { workflows: { workflow: 'svc.unregistered' } } }, custom)], []);
+});
+
+test('loadManifestsFor imports only selected extensions, deployment extensions, transitive requires, and workflow/action contributors', async () => {
+  const bySpec = new Map<string, { name: string; deployment?: boolean; session?: () => []; requires?: string[]; crossSession?: boolean; workflows?: Record<string, { build: () => null; env: string[] }>; actions?: Array<{ name: string; summary: string; params: never; start: () => Promise<{ session: string; title: string }> }> }>([
+    ['./src/extensions/coding.ts', { name: 'coding', session: () => [] }],
+    ['@quack/github', { name: 'github', session: () => [], actions: [{ name: 'review_pr', summary: 's', params: {} as never, start: async () => ({ session: 'k', title: 't' }) }] }],
+    ['@quack/judge', { name: 'judge', session: () => [] }],
+    ['@quack/browser', { name: 'browser', session: () => [] }],
+    ['@quack/eval', { name: 'eval' }],
+    ['@quack/workflows', { name: 'workflows', session: () => [] }],
+    ['@quack/sleeper', { name: 'sleeper', session: () => [], workflows: { 'sleeper.lineup': { build: () => null, env: [] } } }],
+    ['@quack/home', { name: 'home', session: () => [], crossSession: true }],
+    ['@quack/custom-dep', { name: 'custom-dep', session: () => [] }],
+    ['@quack/needs-dep', { name: 'needs-dep', session: () => [], requires: ['custom-dep'] }],
+    ['@quack/capacity', { name: 'capacity', deployment: true, session: () => [] }],
+    ['@quack/traces', { name: 'traces', deployment: true, session: () => [] }],
+  ]);
+  const list = [...bySpec.keys()];
+  const tracked = () => {
+    const imported: string[] = [];
+    const importSpec = async (spec: string) => (imported.push(spec), bySpec.get(spec)! as never);
+    return { imported, importSpec };
+  };
+
+  // Minimal agent loads only its 3 extensions + 2 deployment extensions, skipping browser/eval/sleeper/home/etc.
+  const t1 = tracked();
+  const m1 = await loadManifestsFor(['coding', 'github', 'judge'], { list, importSpec: t1.importSpec });
+  assert.deepEqual(m1.map((m) => m.name), ['coding', 'github', 'judge', 'capacity', 'traces']);
+  assert.equal(t1.imported.includes('@quack/browser'), false);
+  assert.equal(t1.imported.includes('@quack/eval'), false);
+
+  // Workflow binding automatically loads the contributing package (sleeper) without importing unrelated packages.
+  const t2 = tracked();
+  const m2 = await loadManifestsFor(['workflows'], { list, workflow: 'sleeper.lineup', importSpec: t2.importSpec });
+  assert.deepEqual(m2.map((m) => m.name), ['workflows', 'sleeper', 'capacity', 'traces']);
+
+  // Transitive `requires` dependencies are loaded automatically.
+  const t3 = tracked();
+  const m3 = await loadManifestsFor(['needs-dep'], { list, importSpec: t3.importSpec });
+  assert.deepEqual(m3.map((m) => m.name), ['custom-dep', 'needs-dep', 'capacity', 'traces']);
+
+  // A cross-session extension (`home`) falls back to loading all specs so it receives every contributed action.
+  const t4 = tracked();
+  const m4 = await loadManifestsFor(['home'], { list, importSpec: t4.importSpec });
+  assert.equal(m4.length, list.length);
+
+  // neededExtensionNames merges pinned + current, lifts legacy judge hosts, and prefers current workflow.
+  assert.deepEqual(
+    neededExtensionNames(
+      { extensions: { coding: {}, github: { maxRevisions: 2 }, workflows: { workflow: 'sleeper.old' } } },
+      { extensions: { workflows: { workflow: 'sleeper.lineup' } } },
+    ),
+    { names: ['coding', 'github', 'workflows', 'judge'], workflow: 'sleeper.lineup' },
+  );
 });

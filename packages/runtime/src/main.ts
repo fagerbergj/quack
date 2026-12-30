@@ -1,8 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { agentSpec, buildModels, CURRENT_AGENT_FILE, decisionModelOf, parseDefinition, readModelChoice, readPermissionsMode, withCurrentExtensions, createSessionServer, exitOnStop, listenReporting, declaredEnv, deploymentEnv, openSession, outageHoursOf, priceOf, referencedProviders, resolveDeployment, parseDeployment, LAUNCH_ENV, sessionFacts, startLifecycleSender, takeLaunchEndpoint, takeLaunchToken } from '@quack/session';
+import { agentSpec, buildModels, CURRENT_AGENT_FILE, decisionModelOf, parseDefinition, providersNeedingDiscovery, readModelChoice, readPermissionsMode, withCurrentExtensions, createSessionServer, exitOnStop, listenReporting, declaredEnv, deploymentEnv, openSession, outageHoursOf, priceOf, resolveDeployment, parseDeployment, LAUNCH_ENV, sessionFacts, startLifecycleSender, takeLaunchEndpoint, takeLaunchToken } from '@quack/session';
 import { createAutoApprover, modelResolver, primeSessionEndpoint, registerAutoApprover } from '@quack/sdk';
-import { catalog, deploymentExtensions } from './catalog.ts';
+import { buildCatalog, loadManifestsFor, neededExtensionNames } from './loader.ts';
 
 function env(name: string, fallback?: string): string {
   const value = process.env[name] ?? fallback;
@@ -26,10 +26,13 @@ const currentPath = join(env('QUACK_SESSION_DIR'), CURRENT_AGENT_FILE);
 const current = existsSync(currentPath) ? readJson(currentPath) : undefined;
 const agentPath = env('QUACK_AGENT');
 const rawAgent = readJson(agentPath);
+const needed = neededExtensionNames(rawAgent, current);
+const { catalog, deploymentExtensions } = buildCatalog(await loadManifestsFor(needed.names, { workflow: needed.workflow }));
 const definition = withCurrentExtensions(rawAgent, current, catalog);
 const choice = readModelChoice(env('QUACK_SESSION_DIR'));
-// Only the providers this agent names are asked for their models, so one that is down cannot slow an agent that never uses it.
-const deployment = await resolveDeployment(config, fetch, referencedProviders(definition, config, choice));
+// Skip live /models discovery when every referenced model is already explicitly configured in deployment.json.
+const toDiscover = providersNeedingDiscovery(definition, config, choice);
+const deployment = toDiscover.length ? await resolveDeployment(config, fetch, toDiscover) : config;
 const parsed = parseDefinition(rawAgent, deployment, catalog, current, choice);
 const instructions = parsed.prompt ? readFileSync(resolve(dirname(agentPath), parsed.prompt), 'utf8') : undefined;
 const agent = { ...(await agentSpec(parsed, catalog, deploymentExtensions)), instructions };

@@ -38,7 +38,7 @@ function buildCandidate(run: EvalRun, trials: EvalTrial[], suiteId: string, late
   const trialScores = trials.map((t) => t.verdict?.score).filter((v): v is number => typeof v === 'number');
   return {
     run, totalCostUsd: sum.totalCostUsd, activeMs, tokens,
-    trialActiveMs: trials.map((t) => t.metrics.activeMs),
+    trialActiveMs: trials.filter((t) => t.status === 'completed').map((t) => t.metrics.activeMs),
     trialScores: trialScores.length ? trialScores : (sum.meanScore != null ? [sum.meanScore] : []),
     cases: new Set(trials.map((t) => t.caseId)).size || sum.totalTrials,
     cell: {

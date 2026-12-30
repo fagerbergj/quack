@@ -246,7 +246,7 @@ async function createAndStart(
 }
 
 /** Runs one Agent Track trial inside an isolated session container via quack-docker-gate (runsc). */
-export async function runContainerTrial(o: ContainerTrialOptions): Promise<{ wallMs: number; error?: string }> {
+export async function runContainerTrial(o: ContainerTrialOptions): Promise<{ wallMs: number; activeMs: number; error?: string }> {
   const hostEnv = o.hostEnv ?? process.env;
   const config = parseHostConfig(hostEnv);
   if (config.driver !== 'docker') throw new Error('runContainerTrial requires QUACK_SESSION_DRIVER=docker');
@@ -271,12 +271,18 @@ export async function runContainerTrial(o: ContainerTrialOptions): Promise<{ wal
 
   let gone: Promise<void> | undefined;
   let error: string | undefined;
+  let activeMs = 0;
   try {
     writeFileSync(join(o.sessionDir, '.launch-token'), serverToken, { mode: 0o600 });
     ({ gone } = await createAndStart(api, name, o.sessionKey, dir, bridge.env, config, sleep, trialAbort, waitStop.signal));
     const url = (o.seams?.urlFor ?? ((n) => `http://${n}:${SESSION_PORT}`))(name);
     await waitReady(url, serverToken, name, o.deadline, o.now, gone, sleep, trialAbort.signal);
-    await drive({ url, token: serverToken }, o.body.inputs, o.body.userScript ?? {}, [] as Answered[], o.deadline, undefined, undefined, trialAbort.signal);
+    const driveStarted = o.now();
+    try {
+      await drive({ url, token: serverToken }, o.body.inputs, o.body.userScript ?? {}, [] as Answered[], o.deadline, undefined, undefined, trialAbort.signal);
+    } finally {
+      activeMs = Math.max(0, o.now() - driveStarted);
+    }
   } catch (err) {
     error = (err as Error).message;
   } finally {
@@ -286,5 +292,5 @@ export async function runContainerTrial(o: ContainerTrialOptions): Promise<{ wal
     waitStop.abort();
     await bridge.close();
   }
-  return { wallMs: Math.max(0, o.now() - started), error };
+  return { wallMs: Math.max(0, o.now() - started), activeMs, error };
 }

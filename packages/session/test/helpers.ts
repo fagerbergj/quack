@@ -136,6 +136,7 @@ const DEFAULT_SSE = `data: ${JSON.stringify({ choices: [{ delta: { content: 'ok'
 export async function captureChatServer(sse = DEFAULT_SSE, onGet?: () => unknown) {
   const bodies: Array<Record<string, unknown>> = [];
   const rawBodies: string[] = [];
+  const headers: Array<Record<string, string | string[] | undefined>> = [];
   const srv = await listenServer((req, res) => {
     if (req.method === 'GET' && onGet) {
       res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(onGet()));
@@ -146,9 +147,10 @@ export async function captureChatServer(sse = DEFAULT_SSE, onGet?: () => unknown
     req.on('end', () => {
       const raw = Buffer.concat(chunks).toString();
       rawBodies.push(raw);
+      headers.push({ ...req.headers });
       try { bodies.push(JSON.parse(raw) as Record<string, unknown>); } catch { /* non-JSON */ }
       res.writeHead(200, { 'content-type': 'text/event-stream' }).end(sse);
     });
   });
-  return { ...srv, baseUrl: `${srv.url}/v1`, bodies, rawBodies };
+  return { ...srv, baseUrl: `${srv.url}/v1`, bodies, rawBodies, headers };
 }
