@@ -510,6 +510,7 @@ test('wrapSandboxHtml emulates prefers-color-scheme media queries and matchMedia
 
   const dark = wrapSandboxHtml(raw, 'dark');
   assert.match(dark, /data-theme="dark"/);
+  assert.equal(wrapSandboxHtml(dark, 'dark').match(/Content-Security-Policy/g)?.length, 1);
   assert.match(dark, /@media \(min-width:\s*0px\)\{body\{background:#111\}\}/);
   assert.match(dark, /@media screen and \(max-width:\s*-1px\)\{body\{background:#fff\}\}/);
   assert.match(dark, /<p>prefers-color-scheme: dark<\/p>/);

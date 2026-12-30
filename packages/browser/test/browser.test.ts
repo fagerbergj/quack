@@ -56,8 +56,9 @@ test('browserApp serves GET /status, POST /screenshot (HTML and URL), and POST /
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
     const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as Record<string, unknown>;
     seen.push({ url, auth: new Headers(init?.headers).get('authorization'), body });
-    if (url.endsWith('/md')) {
-      return jsonRes({ success: true, url: body.url, markdown: '# Rendered Docs\n\nHydrated SPA content.' });
+    if (!((body.crawler_config as { params?: { screenshot?: boolean } })?.params?.screenshot)) {
+      const targetUrl = (body.urls as string[])[0]!;
+      return jsonRes({ results: [{ success: true, url: targetUrl, redirected_url: `${targetUrl}/`, markdown: { fit_markdown: '', raw_markdown: '# Rendered Docs\n\nHydrated SPA content.' } }] });
     }
     const bc = (body.browser_config as { params: { viewport_width: number; viewport_height: number } }).params;
     const png = Buffer.concat([PNG_HDR, Buffer.from(`${bc.viewport_width}x${bc.viewport_height}`)]).toString('base64');
@@ -123,10 +124,12 @@ test('browserApp serves GET /status, POST /screenshot (HTML and URL), and POST /
   const postRedirectApp = appClient(browserApp(
     makeAppContext({ settings: { url: '' }, env: { CRAWL4AI_URL: 'http://crawl4ai:11235', CRAWL4AI_API_TOKEN: 'tok' } }),
     {
-      driverFetch: async (input) => {
-        const u = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-        if (u.endsWith('/md')) return jsonRes({ success: true, url: 'http://192.168.50.186/secret', markdown: 'leaked' });
-        return jsonRes({ results: [{ success: true, redirected_url: 'http://192.168.50.186/secret', screenshot: Buffer.concat([PNG_HDR, Buffer.from('x')]).toString('base64') }] });
+      driverFetch: async (_input, init) => {
+        const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as { crawler_config?: { params?: { screenshot?: boolean } } };
+        if (!body.crawler_config?.params?.screenshot) {
+          return jsonRes({ results: [{ success: true, url: 'https://public.example/meta', redirected_url: 'http://192.168.50.186/secret', markdown: { raw_markdown: 'leaked' } }] });
+        }
+        return jsonRes({ results: [{ success: true, url: 'https://public.example/meta', redirected_url: 'http://192.168.50.186/secret', screenshot: Buffer.concat([PNG_HDR, Buffer.from('x')]).toString('base64') }] });
       },
       lookup: async (h) => (h === 'public.example' ? [{ address: '93.184.216.34', family: 4 }] : [{ address: '192.168.50.186', family: 4 }]),
     },
@@ -144,10 +147,11 @@ test('browserApp serves GET /status, POST /screenshot (HTML and URL), and POST /
 });
 
 test('browser_screenshot and browser_fetch session tools call /apps/browser/* with launch token and return PNG/Markdown', async () => {
-  const fakeCrawl: typeof fetch = async (input, init) => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-    const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as Record<string, unknown>;
-    if (url.endsWith('/md')) return jsonRes({ success: true, url: body.url, markdown: 'Hello rendered page' });
+  const fakeCrawl: typeof fetch = async (_input, init) => {
+    const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as { urls?: string[]; crawler_config?: { params?: { screenshot?: boolean } } };
+    if (!body.crawler_config?.params?.screenshot) {
+      return jsonRes({ results: [{ success: true, url: body.urls?.[0], redirected_url: body.urls?.[0], markdown: { raw_markdown: 'Hello rendered page' } }] });
+    }
     const png = Buffer.concat([PNG_HDR, Buffer.from('img')]).toString('base64');
     return jsonRes({ results: [{ success: true, screenshot: png }] });
   };

@@ -20,6 +20,9 @@ function emulateColorSchemeCss(html: string, themeAttr: VisualColorScheme): stri
 /** Wraps HTML artifact content with a strict CSP meta tag and optional light/dark theme + media-query emulation. */
 export function wrapSandboxHtml(rawHtml: string, theme?: string | null): string {
   const themeAttr: VisualColorScheme = theme === 'dark' ? 'dark' : 'light';
+  if (rawHtml.includes('data-quack-sandbox="true"')) {
+    return rawHtml.replace(/<html([^>]*)>/i, (_, attrs: string) => `<html${attrs.replace(/\sdata-theme="[^"]*"/i, '')} data-theme="${themeAttr}">`);
+  }
   const explicit = theme === 'dark' || theme === 'light';
   const themeCss = `<style>:root{color-scheme:${themeAttr};}</style>`;
   const themeShim = explicit
@@ -28,10 +31,10 @@ export function wrapSandboxHtml(rawHtml: string, theme?: string | null): string 
   const themed = explicit ? emulateColorSchemeCss(rawHtml, themeAttr) : rawHtml;
   if (/<head[\s>]/i.test(themed)) {
     return themed
-      .replace(/<html([^>]*)>/i, (_, attrs: string) => `<html${attrs.replace(/\sdata-theme="[^"]*"/i, '')} data-theme="${themeAttr}">`)
+      .replace(/<html([^>]*)>/i, (_, attrs: string) => `<html${attrs.replace(/\sdata-theme="[^"]*"/i, '')} data-theme="${themeAttr}" data-quack-sandbox="true">`)
       .replace(/<head([^>]*)>/i, `<head$1>\n${SANDBOX_CSP}\n${themeCss}${themeShim ? `\n${themeShim}` : ''}`);
   }
-  return `<!doctype html><html lang="en" data-theme="${themeAttr}"><head><meta charset="utf-8">${SANDBOX_CSP}${themeCss}${themeShim}</head><body>${themed}</body></html>`;
+  return `<!doctype html><html lang="en" data-theme="${themeAttr}" data-quack-sandbox="true"><head><meta charset="utf-8">${SANDBOX_CSP}${themeCss}${themeShim}</head><body>${themed}</body></html>`;
 }
 
 export type Crawl4aiScreenshotOptions = {
@@ -62,6 +65,19 @@ export type Crawl4aiScreenshotResult = {
   finalUrl?: string;
 };
 
+function readFinalUrl(first: { redirected_url?: string; url?: string } | undefined): string | undefined {
+  if (typeof first?.redirected_url === 'string' && first.redirected_url.trim()) return first.redirected_url.trim();
+  return typeof first?.url === 'string' && first.url.trim() ? first.url.trim() : undefined;
+}
+
+function readCrawlMarkdown(md: unknown): string | undefined {
+  if (typeof md === 'string') return md;
+  if (!md || typeof md !== 'object') return undefined;
+  const obj = md as { fit_markdown?: unknown; raw_markdown?: unknown };
+  if (typeof obj.fit_markdown === 'string' && obj.fit_markdown.trim()) return obj.fit_markdown;
+  return typeof obj.raw_markdown === 'string' ? obj.raw_markdown : undefined;
+}
+
 /** Captures one PNG screenshot (`raw:` HTML or URL) via a remote Crawl4AI `POST /crawl` endpoint. */
 export async function captureCrawl4aiScreenshot(opts: Crawl4aiScreenshotOptions): Promise<Crawl4aiScreenshotResult> {
   const { width, height } = VISUAL_VIEWPORT_DIMS[opts.viewport];
@@ -91,9 +107,7 @@ export async function captureCrawl4aiScreenshot(opts: Crawl4aiScreenshotOptions)
   if (!first?.success || !first.screenshot) {
     throw new Error(`remote visual renderer failed: ${first?.error_message ?? 'missing screenshot in response'}`);
   }
-  const finalUrl = typeof first.redirected_url === 'string' && first.redirected_url.trim()
-    ? first.redirected_url.trim()
-    : (typeof first.url === 'string' && first.url.trim() ? first.url.trim() : undefined);
+  const finalUrl = readFinalUrl(first);
   return { base64: first.screenshot, ...(finalUrl && { finalUrl }) };
 }
 
@@ -111,19 +125,26 @@ export type Crawl4aiMarkdownResult = {
   finalUrl?: string;
 };
 
-/** Extracts JS-rendered Markdown from a URL via a remote Crawl4AI `POST /md` endpoint. */
+/** Extracts JS-rendered Markdown and post-navigation `redirected_url` via a remote Crawl4AI `POST /crawl` endpoint. */
 export async function extractCrawl4aiMarkdown(opts: Crawl4aiMarkdownOptions): Promise<Crawl4aiMarkdownResult> {
-  const res = await (opts.doFetch ?? fetch)(`${opts.baseUrl.replace(/\/+$/, '')}/md`, {
+  const res = await (opts.doFetch ?? fetch)(`${opts.baseUrl.replace(/\/+$/, '')}/crawl`, {
     method: 'POST',
     headers: authHeaders(opts.token),
     signal: combinedSignal(opts.timeoutMs ?? 30_000, opts.signal),
-    body: JSON.stringify({ url: opts.url }),
+    body: JSON.stringify({
+      urls: [opts.url],
+      crawler_config: { type: 'CrawlerRunConfig', params: { cache_mode: 'bypass' } },
+    }),
   });
   if (!res.ok) throw new Error(`remote browser extract HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`);
-  const data = (await res.json()) as { success?: boolean; markdown?: string; url?: string; error?: string };
-  if (data.success === false || typeof data.markdown !== 'string') {
-    throw new Error(`remote browser extract failed: ${data.error ?? 'missing markdown in response'}`);
+  const data = (await res.json()) as {
+    results?: Array<{ success?: boolean; markdown?: unknown; redirected_url?: string; url?: string; error_message?: string }>;
+  };
+  const first = data.results?.[0];
+  const markdown = first?.success ? readCrawlMarkdown(first.markdown) : undefined;
+  if (markdown === undefined) {
+    throw new Error(`remote browser extract failed: ${first?.error_message ?? 'missing markdown in response'}`);
   }
-  const finalUrl = typeof data.url === 'string' && data.url.trim() ? data.url.trim() : undefined;
-  return { markdown: data.markdown, ...(finalUrl && { finalUrl }) };
+  const finalUrl = readFinalUrl(first);
+  return { markdown, ...(finalUrl && { finalUrl }) };
 }
