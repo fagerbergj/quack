@@ -416,3 +416,72 @@ test('runBlindAbJudge enforces signed score alignment with winner and skips prun
   assert.deepEqual([prunedWithReader.evaluated, prunedWithReader.skipped], [0, 1]);
   assert.equal(prunedWithReader.cases[0]!.status, 'skipped');
 });
+
+test('createVisualRenderer renders HTML and A2UI screenshots via remote crawl4ai and auto visual mode falls back to text on renderer errors', async () => {
+  const { createVisualRenderer } = await import('../src/visual-render.ts');
+  const seen: Array<{ url: string; auth: string | null; body: Record<string, unknown> }> = [];
+  const fakeFetch: typeof fetch = async (input, init) => {
+    const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as Record<string, unknown>;
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    seen.push({ url, auth: new Headers(init?.headers).get('authorization'), body });
+    const bc = (body.browser_config as { params: { viewport_width: number; viewport_height: number } }).params;
+    return new Response(JSON.stringify({
+      results: [{ success: true, screenshot: Buffer.from(`png-${bc.viewport_width}x${bc.viewport_height}`).toString('base64') }],
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+
+  const renderer = createVisualRenderer({ remoteUrl: 'http://crawl4ai:11235/', token: 'tok-vis', fetch: fakeFetch });
+  const captures = await renderer({
+    html: '<!doctype html><html><body><h1>Hi</h1></body></html>',
+    viewports: ['desktop', 'mobile'],
+    colorSchemes: ['light', 'dark'],
+  });
+  assert.equal(captures.length, 4);
+  assert.equal(seen[0]!.url, 'http://crawl4ai:11235/crawl');
+  assert.equal(seen[0]!.auth, 'Bearer tok-vis');
+  assert.deepEqual((seen[0]!.body.browser_config as { params: Record<string, unknown> }).params, { headless: true, text_mode: false, viewport_width: 1280, viewport_height: 900 });
+  assert.deepEqual((seen[1]!.body.browser_config as { params: Record<string, unknown> }).params, { headless: true, text_mode: false, viewport_width: 390, viewport_height: 844 });
+  assert.match((seen[2]!.body.urls as string[])[0]!, /^raw:.*data-theme="dark"/s);
+  assert.equal(captures[0]!.mimeType, 'image/png');
+
+  const a2uiCaptures = await renderer({
+    html: JSON.stringify({ updateComponents: { components: [{ id: 'root', component: 'Text', text: { literalString: 'Briefing' } }] } }),
+    viewports: ['desktop'],
+    colorSchemes: ['dark'],
+  });
+  assert.equal(a2uiCaptures.length, 1);
+  assert.match((seen[4]!.body.urls as string[])[0]!, /^raw:.*data-a2ui-preview="true".*Briefing/s);
+
+  const failingRenderer = createVisualRenderer({
+    remoteUrl: 'http://crawl4ai:11235',
+    fetch: async () => new Response('boom', { status: 502 }),
+  });
+  await assert.rejects(failingRenderer({ html: '<div>x</div>', viewports: ['desktop'], colorSchemes: ['light'] }), /HTTP 502/);
+
+  // Auto evaluation mode falls back to text when renderVisual fails, while explicit visual mode still fails loudly.
+  const store = h.store();
+  const { runs: [r1, r2] } = seedStoreRuns(store);
+  const faux = fauxProvider({ models: [{ id: 'vision-judge', input: ['text', 'image'] }] });
+  faux.setResponses([() => verdictMsg('A', 'A is cleaner'), () => verdictMsg('B', 'B is cleaner')]);
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const jm = faux.getModel();
+
+  const htmlOutputs = async (k: string) => `<!doctype html><html><body><div>${k}</div></body></html>`;
+  const brokenRender = async () => { throw new Error('headless chromium is not available'); };
+
+  const autoReport = await runBlindAbJudge(
+    { leftRunId: r1!.id, rightRunId: r2!.id, judgeModel: { provider: jm.provider, modelId: jm.id }, caseIds: ['case-1'], evaluationMode: 'auto' },
+    { store, models, readOutput: htmlOutputs, renderVisual: brokenRender },
+  );
+  assert.equal(autoReport.evaluated, 1);
+  assert.equal(autoReport.cases[0]!.verdict?.evaluationMode, 'text');
+  assert.equal(autoReport.cases[0]!.verdict?.visual, null);
+
+  const strictReport = await runBlindAbJudge(
+    { leftRunId: r1!.id, rightRunId: r2!.id, judgeModel: { provider: jm.provider, modelId: jm.id }, caseIds: ['case-1'], evaluationMode: 'visual' },
+    { store, models, readOutput: htmlOutputs, renderVisual: brokenRender },
+  );
+  assert.equal(strictReport.errors, 1);
+  assert.match(strictReport.cases[0]!.reason ?? '', /headless chromium/);
+});

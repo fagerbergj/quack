@@ -42,7 +42,7 @@ import type {
   EvalMatrix, EvalRun, EvalSubject, EvalTrack, JudgeCriteria, JudgeSubject, LeaderboardSortBy, Modality, RunStatus, TasteScopeType,
 } from './types.ts';
 import { buildV2Routes } from './v2-routes.ts';
-import type { VisualRenderer } from './visual-render.ts';
+import { createVisualRenderer, type VisualRenderer } from './visual-render.ts';
 
 const TERMINAL_RUN_STATUSES = new Set<RunStatus>(['completed', 'failed', 'cancelled']);
 const MODELS_CACHE_MS = 60_000;
@@ -79,6 +79,20 @@ function parsePreferenceWinner(rawWinner: unknown, rawScore: unknown): { winner:
   return { winner: derived, score: rawScore };
 }
 
+function resolveSessionsDir(settings: EvalSettings, dbPath: string): string | undefined {
+  return settings.sessionsDir ?? (dbPath === ':memory:' ? undefined : join(blobDirFor(dbPath)!, '..', 'eval-sessions'));
+}
+
+function resolveVisualRenderer(settings: EvalSettings, env: Record<string, string | undefined>, deps: EvalAppDeps): VisualRenderer | undefined {
+  if (deps.renderVisual) return deps.renderVisual;
+  if (!settings.visualRendererUrl) return undefined;
+  return createVisualRenderer({
+    remoteUrl: settings.visualRendererUrl,
+    token: settings.visualRendererTokenEnv ? env[settings.visualRendererTokenEnv] : undefined,
+    fetch: deps.upstreamFetch,
+  });
+}
+
 /** First-class Quack Eval extension app mounted at `/apps/eval`. */
 export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp {
   const settings = checkedSettings<EvalSettings>('eval', ctx.settings, settingsProblems) ?? {};
@@ -86,7 +100,7 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
   const store = openEvalStore(ctx.dbPath, now);
   const blobs = deps.blobs ?? openBlobStore(blobDirFor(ctx.dbPath));
   const localSessionDir = localSessionLookup(ctx.dbPath);
-  const sessionsDir = settings.sessionsDir ?? (ctx.dbPath === ':memory:' ? undefined : join(blobDirFor(ctx.dbPath)!, '..', 'eval-sessions'));
+  const sessionsDir = resolveSessionsDir(settings, ctx.dbPath);
   const manifestList = [...(ctx.manifests ?? [])];
   const adapters = deps.adapters ?? adaptersOf(manifestList);
   const workflows = workflowBundles(manifestList);
@@ -270,7 +284,8 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     store, sessionsDir, readAbOutput: deps.readAbOutput, listCandidateModelKeys: () => listActiveModelKeys('agent'),
     coinFlip: deps.blindCoinFlip, now, onHumanVote: (_p: AbPreference, suiteId?: string) => taste.maybeAutoRefresh(suiteId),
   };
-  const abJobs = createAbJobManager({ store, modelsOf, sessionsDir, readAbOutput: deps.readAbOutput, renderVisual: deps.renderVisual, now });
+  const renderVisual = resolveVisualRenderer(settings, ctx.env, deps);
+  const abJobs = createAbJobManager({ store, modelsOf, sessionsDir, readAbOutput: deps.readAbOutput, renderVisual, now });
   const baseline = createBaselineRefreshManager({
     store, now, listCandidateModelKeys: () => listActiveModelKeys('agent'),
     startSuiteRun: (suite, subject, name, datasetVersion) => startRun(suiteRunBase(suite, { name, subject, datasetVersion })),
@@ -290,7 +305,7 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
       const onClose = () => ac.abort();
       req.once('close', onClose);
       try {
-        const report = await runBlindAbJudge(abReq, { store, models: await modelsOf(), sessionsDir, readOutput: deps.readAbOutput, renderVisual: deps.renderVisual, now, signal: ac.signal });
+        const report = await runBlindAbJudge(abReq, { store, models: await modelsOf(), sessionsDir, readOutput: deps.readAbOutput, renderVisual, now, signal: ac.signal });
         if (abReq.v2Contract) {
           const first = report.cases.find((c) => c.verdict)?.verdict;
           if (!first) throw notFound('no evaluable shared case found for A/B judgement');

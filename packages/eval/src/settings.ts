@@ -20,11 +20,18 @@ export type EvalSettings = {
   runtimePath?: string;
   embedProvider?: string;
   embedModel?: string;
+  visualRendererUrl?: string;
+  visualRendererTokenEnv?: string;
   constitution?: TasteConstitutionConfig;
 };
 
 const isPositiveInt = (v: unknown) => typeof v === 'number' && Number.isInteger(v) && v >= 1;
 const isStr = (v: unknown) => typeof v === 'string';
+const isHttpUrl = (v: unknown) => {
+  if (!isStr(v) || !URL.canParse(v as string)) return false;
+  const proto = new URL(v as string).protocol;
+  return proto === 'http:' || proto === 'https:';
+};
 const VALID_MODALITIES = new Set<string>(['all', 'ui', 'prose', 'code', 'analysis']);
 const VALID_IMPORTANCE = new Set<string>(['low', 'medium', 'high']);
 
@@ -56,6 +63,8 @@ const CHECKS: Record<string, [ok: (v: unknown) => boolean, message: string]> = {
   runtimePath: [isStr, 'runtimePath must be a string'],
   embedProvider: [isStr, 'embedProvider must be a string'],
   embedModel: [isStr, 'embedModel must be a string'],
+  visualRendererUrl: [isHttpUrl, 'visualRendererUrl must be an http(s) URL'],
+  visualRendererTokenEnv: [isStr, 'visualRendererTokenEnv must be a string'],
   constitution: [isValidConstitution, 'constitution must have optional guidance string and preferences array'],
 };
 
