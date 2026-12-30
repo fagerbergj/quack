@@ -27,7 +27,9 @@ const EXT_DEP = { providers: { local: { models: { qwen: {} } }, clef: { models: 
 
 test('settingsProblems validates eval settings cleanly', () => {
   assert.deepEqual(settingsProblems(undefined), []);
-  assert.deepEqual(settingsProblems({ maxConcurrency: 2, defaultRetainDays: 14, upstreamUrl: 'http://100.64.0.6:18081/apps/eval', langfuseMirror: true }), []);
+  assert.deepEqual(settingsProblems({ maxConcurrency: 2, defaultRetainDays: 14, upstreamUrl: 'http://100.64.0.6:18081/apps/eval', visualRendererUrl: 'http://crawl4ai:11235', visualRendererTokenEnv: 'CRAWL4AI_API_TOKEN', langfuseMirror: true }), []);
+  assert.ok(settingsProblems({ visualRendererUrl: 'ftp://bad' }).length > 0);
+  assert.ok(settingsProblems({ visualRendererTokenEnv: 123 }).length > 0);
   assert.ok(settingsProblems({ maxConcurrency: 0 }).length > 0);
   assert.ok(settingsProblems({ bogus: true }).length > 0);
   assert.ok(settingsProblems({ upstreamUrl: 'not-a-url' }).length > 0);

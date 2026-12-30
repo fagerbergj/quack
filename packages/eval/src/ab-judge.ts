@@ -401,30 +401,42 @@ async function runClassifierEvaluation(plan: CaseJudgePlan, classifier: Resolved
   return { confidence: conf, settled: makeSettled(outcome, winner, conf, `[${classifier.key}:${outcome}] p1=${p1.choice} (${p1.prob.toFixed(2)}) | p2=${p2.choice} (${p2.prob.toFixed(2)})`, p2.choice) };
 }
 
+async function captureVisualPair(plan: CaseJudgePlan, outL: string, outR: string): Promise<{
+  effectiveMode: 'text' | 'visual';
+  caps?: { capturesL: VisualCapture[]; capturesR: VisualCapture[] };
+  visualMeta: ABVerdict['visual'];
+}> {
+  const viewports: VisualViewport[] = plan.visualReq?.viewports?.length ? plan.visualReq.viewports : ['desktop', 'mobile'];
+  const colorSchemes: VisualColorScheme[] = plan.visualReq?.colorSchemes?.length ? plan.visualReq.colorSchemes : ['light', 'dark'];
+  const render = plan.deps.renderVisual ?? renderHtmlScreenshots;
+  try {
+    const [capturesL, capturesR] = await Promise.all([
+      render({ html: outL, viewports, colorSchemes, signal: plan.deps.signal }),
+      render({ html: outR, viewports, colorSchemes, signal: plan.deps.signal }),
+    ]);
+    return {
+      effectiveMode: 'visual',
+      caps: { capturesL, capturesR },
+      visualMeta: { viewportsUsed: viewports, colorSchemesUsed: colorSchemes, capturesUsed: capturesL.length + capturesR.length },
+    };
+  } catch (err) {
+    if (plan.evaluationMode === 'visual' || plan.visualReq?.requireVision) throw err;
+    return { effectiveMode: 'text', visualMeta: null };
+  }
+}
+
 async function runLlmEvaluation(
   plan: CaseJudgePlan, llm: ResolvedLlm, outL: string, outR: string, mode: 'text' | 'visual',
   reason: ABVerdict['judgeResolution']['reason'], compiledInto: ABVerdictTasteProfile['compiledInto'],
   decisionConfidence: number | null, escalatedFromDecisionModel: boolean,
 ): Promise<EvalOutcome> {
-  let caps: { capturesL: VisualCapture[]; capturesR: VisualCapture[] } | undefined;
-  let visualMeta: ABVerdict['visual'] = null;
-  if (mode === 'visual') {
-    const viewports: VisualViewport[] = plan.visualReq?.viewports?.length ? plan.visualReq.viewports : ['desktop', 'mobile'];
-    const colorSchemes: VisualColorScheme[] = plan.visualReq?.colorSchemes?.length ? plan.visualReq.colorSchemes : ['light', 'dark'];
-    const render = plan.deps.renderVisual ?? renderHtmlScreenshots;
-    const [capturesL, capturesR] = await Promise.all([
-      render({ html: outL, viewports, colorSchemes, signal: plan.deps.signal }),
-      render({ html: outR, viewports, colorSchemes, signal: plan.deps.signal }),
-    ]);
-    caps = { capturesL, capturesR };
-    visualMeta = { viewportsUsed: viewports, colorSchemesUsed: colorSchemes, capturesUsed: capturesL.length + capturesR.length };
-  }
+  const vis = mode === 'visual' ? await captureVisualPair(plan, outL, outR) : { effectiveMode: mode, visualMeta: null };
   const pass = (a: string, b: string, swap: boolean) => judgeLlmPass(
     plan.deps.models, llm, plan.taskPrompt, a, b, plan.reasoning, plan.taste,
-    caps ? { capturesA: swap ? caps.capturesR : caps.capturesL, capturesB: swap ? caps.capturesL : caps.capturesR } : undefined,
+    vis.caps ? { capturesA: swap ? vis.caps.capturesR : vis.caps.capturesL, capturesB: swap ? vis.caps.capturesL : vis.caps.capturesR } : undefined,
     plan.deps.signal,
   );
-  const base = { resolver: llm.key, effectiveJudge: { kind: 'llm' as const, modelId: llm.key }, reason, compiledInto, visualMeta, evaluationMode: mode, decisionConfidence, escalatedFromDecisionModel };
+  const base = { resolver: llm.key, effectiveJudge: { kind: 'llm' as const, modelId: llm.key }, reason, compiledInto, visualMeta: vis.visualMeta, evaluationMode: vis.effectiveMode, decisionConfidence, escalatedFromDecisionModel };
   if (!plan.positionSwap) {
     const p1 = await pass(outL, outR, false);
     const winner = arenaWinnerToAb(deriveArenaWinner(p1.score));
