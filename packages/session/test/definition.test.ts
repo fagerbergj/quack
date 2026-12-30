@@ -680,6 +680,10 @@ test('providersNeedingDiscovery skips live /models when all referenced models ar
   );
   const emptyDeployment = parseDeployment({ providers: { local: { baseUrl: 'http://swap/v1' } } });
   assert.deepEqual(providersNeedingDiscovery({ name: 'quack', version: 1, extensions: {} }, emptyDeployment), ['local'], 'no configured models at all discovers all providers');
+  const bareOnly = parseDeployment({ providers: { local: { baseUrl: 'http://swap/v1', models: { bare: {} } } } });
+  assert.deepEqual(providersNeedingDiscovery({ name: 'quack', version: 1, extensions: {} }, bareOnly), ['local'], 'fallback to first available model without contextWindow still triggers discovery');
+  const configuredOnly = parseDeployment({ providers: { local: { baseUrl: 'http://swap/v1', models: { ready: { contextWindow: 65536 } } } } });
+  assert.deepEqual(providersNeedingDiscovery({ name: 'quack', version: 1, extensions: {} }, configuredOnly), [], 'fallback to first available model with contextWindow skips discovery');
 });
 
 test('a pinned snapshot that binds a removed workflow (news.publish) loads without it', () => {

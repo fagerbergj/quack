@@ -299,9 +299,9 @@ async function modelResults(api: ToolExecutionApi, opts: JudgeOptions, built: Bu
   const items = reuse ? reuseItems(itemsOf(plans), byKey, reuse) : itemsOf(plans);
   settings.hold.expect(items);
   live?.poke();
-  const agentModel = (await api.agent?.(ctx))?.model;
   const runGroups = () => Promise.all(pack(items, opts.decisionModel?.maxInputTokens).map((group) => answerItems(api, settings, group, ctx, tally, need)));
   try {
+    const agentModel = opts.judgeModel ? await Promise.resolve().then(() => api.agent?.(ctx)).then((a) => a?.model, () => undefined) : undefined;
     await (ridesSessionSlot(opts.judgeModel, agentModel) ? inSessionSlot(runGroups) : runGroups());
   } finally {
     await live?.stop();

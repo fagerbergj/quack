@@ -317,8 +317,10 @@ export function providersNeedingDiscovery(definition: unknown, deployment: Pick<
   const below = def.model === undefined ? [choice.default, deployment.defaultModel] : [def.model];
   const named = [choice.session, ...below].filter((m): m is string => typeof m === 'string');
   for (const m of named) collectUnconfiguredProviders(m, deployment, needed);
-  if (!named.length && !availableModels(deployment).length) {
-    for (const id of Object.keys(deployment.providers)) needed.add(id);
+  if (!named.length) {
+    const fallback = availableModels(deployment)[0];
+    if (fallback) collectUnconfiguredProviders(fallback.name, deployment, needed);
+    else for (const id of Object.keys(deployment.providers)) needed.add(id);
   }
   collectUnconfiguredProviders(def.extensions, deployment, needed);
   return [...needed];

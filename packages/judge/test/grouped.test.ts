@@ -243,6 +243,27 @@ test('a judge model on the session provider still rides inSessionSlot for capaci
   assert.ok(seenShared.length === 2 && seenShared.every(Boolean), 'same-provider judge rides the session capacity slot');
 });
 
+test('a failing api.agent lookup does not fail judging or leak progress timers, and unset judgeModel skips api.agent for slot selection', async () => {
+  let agentCalls = 0;
+  const { api } = sessionApi(clef, () => said('no'));
+  Object.assign(api as object, {
+    agent: async () => {
+      agentCalls++;
+      throw new Error('agent lookup unavailable');
+    },
+  });
+  // Unset judgeModel skips api.agent when Clef settles everything (reuse: false isolates modelResults).
+  const settledOpts: JudgeOptions = { ...optsOf(declOf(grouped('any', 'share')), [['a1t', 'A']]), judgeModel: undefined, reuse: false };
+  const v1 = await round(api, settledOpts, 1);
+  assert.equal(v1.checks[0].met, 1);
+  assert.equal(agentCalls, 0, 'unset judgeModel does not call api.agent to decide slot riding');
+
+  // Explicit judgeModel tolerates a failing api.agent lookup and still completes cleanly.
+  const v2 = await round(api, { ...optsOf(declOf(grouped('any', 'share')), [['a1', 'A']]), reuse: false }, 2);
+  assert.equal(v2.checks[0].met, 0);
+  assert.equal(agentCalls, 1);
+});
+
 // A round through check() whose judge-model call waits on `gate`, with progress written by `details` on a clock the test moves.
 function liveRound(details: (p: Progress) => Promise<void>, setTimer: SetTimer) {
   const { api } = sessionApi(clef, () => said('no'));

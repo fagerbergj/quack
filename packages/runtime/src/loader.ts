@@ -96,7 +96,7 @@ export async function loadManifestsFor(
   let needAll = false;
   for (let pending = pendingSpecs(wanted, byName, loaded, unmapped); pending.length; pending = pendingSpecs(wanted, byName, loaded, [])) {
     for (const m of await loadMissing(pending)) {
-      for (const req of m.requires ?? []) wanted.add(req);
+      for (const req of [...(m.requires ?? []), ...(m.peers ?? [])]) wanted.add(req);
       if (m.crossSession) needAll = true;
     }
   }

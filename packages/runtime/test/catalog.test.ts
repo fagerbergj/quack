@@ -154,10 +154,25 @@ test('loadManifestsFor imports only selected extensions, deployment extensions, 
   const m2 = await loadManifestsFor(['workflows'], { list, workflow: 'sleeper.lineup', importSpec: t2.importSpec });
   assert.deepEqual(m2.map((m) => m.name), ['workflows', 'sleeper', 'capacity', 'traces']);
 
-  // Transitive `requires` dependencies are loaded automatically.
+  // Transitive `requires` and `peers` dependencies are loaded automatically so buildCatalog succeeds.
   const t3 = tracked();
   const m3 = await loadManifestsFor(['needs-dep'], { list, importSpec: t3.importSpec });
   assert.deepEqual(m3.map((m) => m.name), ['custom-dep', 'needs-dep', 'capacity', 'traces']);
+
+  const peerList = [...list, '@quack/automations'];
+  bySpec.set('@quack/automations', { name: 'automations', session: () => [] });
+  bySpec.set('@quack/sleeper', { name: 'sleeper', session: () => [], peers: ['automations'], workflows: { 'sleeper.lineup': { build: () => null, env: [] } } } as never);
+  const tPeer = tracked();
+  const mPeer = await loadManifestsFor(['workflows'], { list: peerList, workflow: 'sleeper.lineup', importSpec: tPeer.importSpec });
+  assert.deepEqual(mPeer.map((m) => m.name), ['workflows', 'sleeper', 'capacity', 'traces', 'automations']);
+  assert.doesNotThrow(() => buildCatalog(mPeer));
+
+  // Real runtime manifests: sleeper workflow loads its automations peer and builds a valid catalog without unrelated extensions.
+  const realSleeper = await loadManifestsFor(['workflows'], { workflow: 'sleeper.lineup' });
+  assert.ok(realSleeper.some((m) => m.name === 'sleeper'));
+  assert.ok(realSleeper.some((m) => m.name === 'automations'));
+  assert.equal(realSleeper.some((m) => m.name === 'browser'), false);
+  assert.doesNotThrow(() => buildCatalog(realSleeper));
 
   // A cross-session extension (`home`) falls back to loading all specs so it receives every contributed action.
   const t4 = tracked();
