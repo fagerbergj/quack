@@ -13,7 +13,14 @@ import {
   type VisualColorScheme,
   type VisualViewport,
 } from '@quack/sdk';
-import { resolveBrowserDriver, type BrowserDriver, type BrowserExtractRequest, type BrowserScreenshotRequest } from './driver.ts';
+import {
+  resolveBrowserDriver,
+  type BrowserDriver,
+  type BrowserExtractRequest,
+  type BrowserInteractRequest,
+  type BrowserScreenshotRequest,
+} from './driver.ts';
+import { parseBrowserActions } from './interact.ts';
 import {
   assertAllowedBrowserUrl,
   browserSettingsProblems,
@@ -81,15 +88,30 @@ async function parseScreenshotBody(body: Record<string, unknown>, urlOpts: Brows
   };
 }
 
-async function parseExtractBody(body: Record<string, unknown>, urlOpts: BrowserUrlCheckOptions): Promise<BrowserExtractRequest> {
-  const rawUrl = typeof body.url === 'string' ? body.url.trim() : '';
-  if (!rawUrl) throw badRequest('url is required');
-  const url = await resolveAllowedBrowserUrl(rawUrl, urlOpts);
-  const rawMax = body.maxChars === undefined ? DEFAULT_MAX_CHARS : Number(body.maxChars);
-  if (!Number.isInteger(rawMax) || rawMax < 1 || rawMax > MAX_EXTRACT_CHARS) {
+function parseMaxChars(raw: unknown): number {
+  const value = raw === undefined ? DEFAULT_MAX_CHARS : Number(raw);
+  if (!Number.isInteger(value) || value < 1 || value > MAX_EXTRACT_CHARS) {
     throw badRequest(`maxChars must be an integer between 1 and ${MAX_EXTRACT_CHARS}`);
   }
-  return { url, maxChars: rawMax };
+  return value;
+}
+
+async function parseTargetUrlField(body: Record<string, unknown>, urlOpts: BrowserUrlCheckOptions): Promise<string> {
+  const rawUrl = typeof body.url === 'string' ? body.url.trim() : '';
+  if (!rawUrl) throw badRequest('url is required');
+  return resolveAllowedBrowserUrl(rawUrl, urlOpts);
+}
+
+async function parseExtractBody(body: Record<string, unknown>, urlOpts: BrowserUrlCheckOptions): Promise<BrowserExtractRequest> {
+  return { url: await parseTargetUrlField(body, urlOpts), maxChars: parseMaxChars(body.maxChars) };
+}
+
+async function parseInteractBody(body: Record<string, unknown>, urlOpts: BrowserUrlCheckOptions): Promise<BrowserInteractRequest> {
+  return {
+    url: await parseTargetUrlField(body, urlOpts),
+    steps: parseBrowserActions(body.steps),
+    maxChars: parseMaxChars(body.maxChars),
+  };
 }
 
 /** In-process distributor app mounted at `/apps/browser/*` serving screenshots, JS-rendered extraction, and status. */
@@ -105,6 +127,38 @@ export function browserApp(ctx: AppContext, deps: BrowserAppDeps = {}): App {
     await assertAllowedBrowserUrl(finalUrl, { allowInternalUrls: false, lookup: deps.lookup });
   }
 
+  async function handleScreenshot(body: Record<string, unknown>, res: ServerResponse): Promise<void> {
+    const parsed = await parseScreenshotBody(body, urlOpts);
+    const rawCaptures = await driver!.screenshot(parsed);
+    if (parsed.url) {
+      for (const cap of rawCaptures) await verifyPostFlightUrl(cap.finalUrl);
+    }
+    const captures = rawCaptures.map(({ viewport, colorScheme, mimeType, data }) => ({ viewport, colorScheme, mimeType, data }));
+    send(res, 200, { captures });
+  }
+
+  async function handleExtract(body: Record<string, unknown>, res: ServerResponse): Promise<void> {
+    const parsed = await parseExtractBody(body, urlOpts);
+    const out = await driver!.extractMarkdown(parsed);
+    await verifyPostFlightUrl(out.finalUrl);
+    send(res, 200, { url: out.url, markdown: out.markdown, chars: out.chars, truncated: out.truncated });
+  }
+
+  async function handleInteract(body: Record<string, unknown>, res: ServerResponse): Promise<void> {
+    if (!driver!.interact) return sendProblem(res, 501, 'browser backend does not support interactive actions');
+    const parsed = await parseInteractBody(body, urlOpts);
+    const out = await driver!.interact(parsed);
+    await verifyPostFlightUrl(out.finalUrl);
+    send(res, 200, {
+      url: out.url,
+      markdown: out.markdown,
+      chars: out.chars,
+      truncated: out.truncated,
+      stepsExecuted: out.stepsExecuted,
+      links: out.links,
+    });
+  }
+
   async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const parsedUrl = new URL(req.url ?? '', 'http://x');
     const path = parsedUrl.pathname;
@@ -117,23 +171,13 @@ export function browserApp(ctx: AppContext, deps: BrowserAppDeps = {}): App {
       return send(res, 200, base);
     }
     if (req.method !== 'POST') return sendProblem(res, 405, `${req.method} is not allowed`);
-    if (path !== '/screenshot' && path !== '/extract') return sendProblem(res, 404, 'unknown browser route');
+    if (path !== '/screenshot' && path !== '/extract' && path !== '/interact') return sendProblem(res, 404, 'unknown browser route');
     if (!driver) return sendProblem(res, 503, 'browser backend is not configured (set browser.url in Settings)');
 
     const body = await jsonObject(req);
-    if (path === '/screenshot') {
-      const parsed = await parseScreenshotBody(body, urlOpts);
-      const rawCaptures = await driver.screenshot(parsed);
-      if (parsed.url) {
-        for (const cap of rawCaptures) await verifyPostFlightUrl(cap.finalUrl);
-      }
-      const captures = rawCaptures.map(({ viewport, colorScheme, mimeType, data }) => ({ viewport, colorScheme, mimeType, data }));
-      return send(res, 200, { captures });
-    }
-    const parsed = await parseExtractBody(body, urlOpts);
-    const out = await driver.extractMarkdown(parsed);
-    await verifyPostFlightUrl(out.finalUrl);
-    return send(res, 200, { url: out.url, markdown: out.markdown, chars: out.chars, truncated: out.truncated });
+    if (path === '/screenshot') return handleScreenshot(body, res);
+    if (path === '/extract') return handleExtract(body, res);
+    return handleInteract(body, res);
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {

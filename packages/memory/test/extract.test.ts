@@ -199,27 +199,31 @@ describe('extractSession artifact extraction', () => {
     assert.match(toolChunks[3]!.text, /build B passed/);
   });
 
-  test('hydrates research.report citations from browser_fetch and skips non-error browser_fetch dumps while keeping errors', () => {
+  test('hydrates research.report citations from browser_fetch and browser_interact and skips non-error dumps while keeping errors', () => {
     const res = extractSession({
       session: { key: 'research:spa', agent: 'researcher', title: 'SPA Docs', lastActivity: '2026-12-30T01:00:00Z' },
       transcript: [
         toolRes('browser_fetch', [{ type: 'text', text: '[s1] https://spa.example/guide\n\nRendered SPA documentation content that should not become a tool_result chunk.' }], { isError: false }),
+        toolRes('browser_interact', [{ type: 'text', text: '[s2] https://spa.example/guide?tab=api\n\nInteractive tab output that should also not become a tool_result chunk.' }], { isError: false }),
         toolRes('browser_fetch', 'Browser fetch failed (HTTP 502): upstream timeout', { isError: true }),
+        toolRes('browser_interact', 'Browser interact failed (HTTP 502): Crawl4AI /execute_js is disabled', { isError: true }),
       ],
       artifacts: [
         {
           kind: 'research.report', version: 1, sealedAt: Date.parse('2026-12-30T00:30:00Z'), verdict: { passed: true },
-          content: '## Summary\nThe SPA guide explains the headless browser setup clearly [s1].',
+          content: '## Summary\nThe SPA guide explains setup [s1] and interactive tabs [s2].',
         },
       ],
     });
     assert.equal(res.eligible, true);
     const summary = res.chunks.find((c) => c.sourceKind === 'artifact' && c.heading === 'Summary')!;
-    assert.deepEqual(summary.urls, ['https://spa.example/guide']);
+    assert.deepEqual(summary.urls, ['https://spa.example/guide', 'https://spa.example/guide?tab=api']);
 
     const toolChunks = res.chunks.filter((c) => c.sourceKind === 'tool_result');
-    assert.equal(toolChunks.length, 1);
+    assert.equal(toolChunks.length, 2);
     assert.equal(toolChunks[0]!.heading, 'Tool browser_fetch [error]');
     assert.match(toolChunks[0]!.text, /HTTP 502/);
+    assert.equal(toolChunks[1]!.heading, 'Tool browser_interact [error]');
+    assert.match(toolChunks[1]!.text, /execute_js/);
   });
 });

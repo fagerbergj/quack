@@ -3,7 +3,8 @@ import { createServer, request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { after, test } from 'node:test';
 import type { App, AppContext, DeploymentFile, ExtensionManifest } from '@quack/sdk';
-import { SESSION_CALL_HEADER } from '@quack/sdk';
+import { inProcessFetch, SESSION_CALL_HEADER } from '@quack/sdk';
+import { manifests as runtimeManifests } from '@quack/runtime/catalog';
 import { appStream, appsGateway, mountApps } from '../src/apps.ts';
 import { credentialBroker } from '../src/credentials.ts';
 
@@ -179,4 +180,32 @@ test('appStream.publish propagates the emitting session trust tier to subscriber
   await stream.publish('pub:1', [ev('e1')]);
   await stream.publish('priv:1', [ev('e2'), ev('e3', 'public')]);
   assert.deepEqual(seen, ['pub:1:artifact.delivered:public', 'priv:1:artifact.delivered:private', 'priv:1:artifact.delivered:public']);
+});
+
+test('browser app manifest gates POST /interact, /screenshot, and /extract with 401 unauthenticated while allowing GET /status and granted sessions', async () => {
+  const browserManifest = runtimeManifests.find((m) => m.name === 'browser')!;
+  const mounted = await mountApps(
+    { extensions: { browser: { settings: {} } } },
+    [browserManifest],
+    { distributorUrl: 'http://d', distributor: () => {}, env: { QUACK_DATA_DIR: '/data' } },
+  );
+  const gw = appsGateway(mounted, broker.sessionOf, async (key) => (key === 'allowed' ? new Set(['browser']) : new Set()));
+  const gwFetch = inProcessFetch((req, res) => { void gw(req, res).then((hit) => { if (!hit) res.writeHead(404).end(); }); });
+
+  const statusRes = await gwFetch('http://x/apps/browser/status');
+  assert.equal(statusRes.status, 200);
+
+  for (const path of ['/apps/browser/interact', '/apps/browser/screenshot', '/apps/browser/extract']) {
+    const unauth = await gwFetch(`http://x${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    assert.equal(unauth.status, 401, `expected 401 unauthenticated on ${path}`);
+    assert.equal(unauth.headers.get('www-authenticate'), 'Bearer');
+  }
+
+  // An authenticated session granted "browser" passes the gateway and reaches browserApp (503 when unconfigured).
+  const authed = await gwFetch('http://x/apps/browser/interact', {
+    method: 'POST',
+    headers: { ...as(allowed), 'content-type': 'application/json' },
+    body: JSON.stringify({ url: 'https://example.com', steps: [{ type: 'scroll', direction: 'bottom' }] }),
+  });
+  assert.equal(authed.status, 503);
 });

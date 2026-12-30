@@ -40,8 +40,9 @@ const MAX_TOOL_RESULT_CHUNKS = 40;
 // Skip raw file/page/archive dumps on non-error calls; errors from any tool are always indexed.
 const SKIP_OK_TOOLS = new Set([
   'read', 'write', 'edit', 'read_source', 'read_guide', 'read_archive', 'read_session', 'load_skill',
-  'artifact_schema', 'web_fetch', 'browser_fetch', 'list_sessions', 'search_sessions', 'search_artifacts', 'search_tool_results',
+  'artifact_schema', 'web_fetch', 'browser_fetch', 'browser_interact', 'list_sessions', 'search_sessions', 'search_artifacts', 'search_tool_results',
 ]);
+const FETCH_SOURCE_TOOLS = new Set(['web_fetch', 'browser_fetch', 'browser_interact']);
 
 const clip = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s);
 
@@ -91,7 +92,7 @@ function extractWebFetchUrls(transcript: readonly ExportedTranscriptEntry[]): Ma
   for (const entry of transcript) {
     if (entry.kind !== 'pi.tool-result') continue;
     for (const msg of entry.model ?? []) {
-      if (msg.toolName && msg.toolName !== 'web_fetch' && msg.toolName !== 'browser_fetch') continue;
+      if (msg.toolName && !FETCH_SOURCE_TOOLS.has(msg.toolName)) continue;
       for (const m of extractText(msg.content).matchAll(WEB_FETCH_SOURCE_RE)) {
         if (!map.has(m[1]!)) map.set(m[1]!, m[2]!.replace(/[),.;>]+$/, ''));
       }

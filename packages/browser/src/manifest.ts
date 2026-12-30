@@ -48,7 +48,7 @@ const BROWSER_CONFIG_SCHEMA: readonly ConfigFieldDef[] = [
 /** First-class Quack Browser extension mounted at `/apps/browser`. */
 export const manifest: ExtensionManifest = {
   name: 'browser',
-  description: 'Headless browser screenshots and JS-rendered page extraction backed by Crawl4AI',
+  description: 'Headless browser screenshots, JS-rendered extraction, and interactive actions backed by Crawl4AI',
   trust: 'public',
   settings: browserSettingsProblems,
   configSchema: BROWSER_CONFIG_SCHEMA,
