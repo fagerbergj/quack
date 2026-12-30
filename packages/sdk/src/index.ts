@@ -28,6 +28,7 @@ export { evalNow, evalNowMs } from './clock.ts';
 export { formatGraphMermaid, resolvePluginGraph, transitiveDependents, transitiveRequirements, type EdgeKind, type ExtensionGraphView, type ExtensionNodeView, type PluginGraphEdge, type PluginGraphNode, type PluginGraphResult } from './graph.ts';
 export { Alerts, raiseAlert, type Alert, type AlertInput, type AlertsDoc } from './alerts.ts';
 export { isPublicAddress, publicLookup } from './net.ts';
+export { captureCrawl4aiScreenshot, VISUAL_VIEWPORT_DIMS, wrapSandboxHtml, type Crawl4aiScreenshotOptions, type VisualColorScheme, type VisualViewport } from './visual.ts';
 export {
   defaultProviderApi,
   isDecisionApi,

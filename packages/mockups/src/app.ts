@@ -163,32 +163,10 @@ export function mockupsApp(ctx: AppContext, deps: MockupAppDeps = {}): App {
     return send(res, 200, { captures });
   }
 
-  async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const path = new URL(req.url ?? '', 'http://x').pathname;
-    const caller = sessionCallOf(req);
-    if (path === '/render') {
-      if (req.method !== 'POST') return sendProblem(res, 405, `${req.method} is not allowed`);
-      return handleRender(req, res, caller);
-    }
-    if (req.method !== 'GET') return sendProblem(res, 405, `${req.method} is not allowed`);
-    // A session's call reads only the caller's own mockup; a credential-free page read keeps the catalog listing.
-    if (path === '/mockups') {
-      if (caller !== undefined) {
-        const own = await ownOf(caller);
-        return send(res, 200, { mockups: own ? [own] : [] });
-      }
-      const sessions = await listMockupSessions();
-      const mockups = await Promise.all(sessions.map(async (s) => {
-        const data = await readSessionData(s.key);
-        return mockupRecordOf(s.key, s.title, data.artifacts, data.asks);
-      }));
-      return send(res, 200, { mockups });
-    }
+  async function handleGetMockup(path: string, res: ServerResponse, caller: string | undefined): Promise<void> {
     const match = ONE_ROUTE.exec(path);
-    if (!match) return sendProblem(res, 404, 'unknown mockup route');
-    const key = safeDecodeKey(match[1]!);
-    if (!key) return sendProblem(res, 404, 'no such mockup');
-    if (caller !== undefined && key !== caller) return sendProblem(res, 404, 'no such mockup');
+    const key = match ? safeDecodeKey(match[1]!) : '';
+    if (!key || (caller !== undefined && key !== caller)) return sendProblem(res, 404, 'no such mockup');
     const sessRes = await ctx.fetch(`${ctx.distributorUrl}/sessions/${encodeURIComponent(key)}`);
     if (sessRes.status === 404) return sendProblem(res, 404, 'no such mockup');
     if (!sessRes.ok) return sendProblem(res, 502, `/sessions answered ${sessRes.status}`);
@@ -199,6 +177,28 @@ export function mockupsApp(ctx: AppContext, deps: MockupAppDeps = {}): App {
       mockup: mockupRecordOf(key, sess.title, data.artifacts, data.asks),
       versions: mockupVersionsOf(data.artifacts, data.asks),
     });
+  }
+
+  async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const path = new URL(req.url ?? '', 'http://x').pathname;
+    const caller = sessionCallOf(req);
+    if (path === '/render') {
+      if (req.method !== 'POST') return sendProblem(res, 405, `${req.method} is not allowed`);
+      return handleRender(req, res, caller);
+    }
+    if (req.method !== 'GET') return sendProblem(res, 405, `${req.method} is not allowed`);
+    if (path !== '/mockups') return handleGetMockup(path, res, caller);
+    // A session's call reads only the caller's own mockup; a credential-free page read keeps the catalog listing.
+    if (caller !== undefined) {
+      const own = await ownOf(caller);
+      return send(res, 200, { mockups: own ? [own] : [] });
+    }
+    const sessions = await listMockupSessions();
+    const mockups = await Promise.all(sessions.map(async (s) => {
+      const data = await readSessionData(s.key);
+      return mockupRecordOf(s.key, s.title, data.artifacts, data.asks);
+    }));
+    return send(res, 200, { mockups });
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {

@@ -4,14 +4,13 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { mapLimit } from '@quack/sdk';
+import { captureCrawl4aiScreenshot, mapLimit, VISUAL_VIEWPORT_DIMS, type VisualColorScheme, type VisualViewport } from '@quack/sdk';
 import { sha256 } from './blobs.ts';
 import { inferModality, renderA2uiPreviewHtml, wrapSandboxHtml } from './modality.ts';
 
-const execFileAsync = promisify(execFile);
+export type { VisualColorScheme, VisualViewport };
 
-export type VisualViewport = 'desktop' | 'mobile';
-export type VisualColorScheme = 'light' | 'dark';
+const execFileAsync = promisify(execFile);
 
 export type VisualCapture = {
   viewport: VisualViewport;
@@ -35,11 +34,6 @@ export type RemoteVisualRendererOptions = {
   fetch?: typeof fetch;
   timeoutMs?: number;
   cacheDir?: string;
-};
-
-const VIEWPORT_DIMS: Record<VisualViewport, { width: number; height: number }> = {
-  desktop: { width: 1280, height: 900 },
-  mobile: { width: 390, height: 844 },
 };
 
 const CHROMIUM_CANDIDATES = ['chromium', 'chromium-browser', 'google-chrome'];
@@ -90,7 +84,7 @@ async function captureWithChromium(
   viewport: VisualViewport,
   signal?: AbortSignal,
 ): Promise<boolean> {
-  const { width, height } = VIEWPORT_DIMS[viewport];
+  const { width, height } = VISUAL_VIEWPORT_DIMS[viewport];
   try {
     await execFileAsync(bin, [
       '--headless=new',
@@ -113,28 +107,8 @@ async function captureWithCrawl4ai(
   colorScheme: VisualColorScheme,
   opts: { token?: string; doFetch: typeof fetch; timeoutMs: number; signal?: AbortSignal },
 ): Promise<VisualCapture> {
-  const { width, height } = VIEWPORT_DIMS[viewport];
-  const timeout = AbortSignal.timeout(opts.timeoutMs);
-  const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
-  const headers: Record<string, string> = { 'content-type': 'application/json' };
-  if (opts.token?.trim()) headers.authorization = `Bearer ${opts.token.trim()}`;
-  const res = await opts.doFetch(`${baseUrl}/crawl`, {
-    method: 'POST',
-    headers,
-    signal,
-    body: JSON.stringify({
-      urls: [`raw:${html}`],
-      browser_config: { type: 'BrowserConfig', params: { headless: true, text_mode: false, viewport_width: width, viewport_height: height } },
-      crawler_config: { type: 'CrawlerRunConfig', params: { screenshot: true, screenshot_wait_for: 0.1, cache_mode: 'bypass' } },
-    }),
-  });
-  if (!res.ok) throw new Error(`remote visual renderer HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`);
-  const data = (await res.json()) as { results?: Array<{ success?: boolean; screenshot?: string; error_message?: string }> };
-  const first = data.results?.[0];
-  if (!first?.success || !first.screenshot) {
-    throw new Error(`remote visual renderer failed: ${first?.error_message ?? 'missing screenshot in response'}`);
-  }
-  return { viewport, colorScheme, mimeType: 'image/png', base64: first.screenshot };
+  const base64 = await captureCrawl4aiScreenshot({ baseUrl, html, viewport, token: opts.token, doFetch: opts.doFetch, timeoutMs: opts.timeoutMs, signal: opts.signal });
+  return { viewport, colorScheme, mimeType: 'image/png', base64 };
 }
 
 function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
