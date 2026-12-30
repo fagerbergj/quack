@@ -213,3 +213,53 @@ export const checkAutomations = (ctx: CheckContext): Promise<CheckItem> =>
       passingDetail: `Running · ${count} active automation${count === 1 ? '' : 's'}`,
     };
   });
+
+type BrowserStatusBody = {
+  configured?: boolean;
+  driver?: string;
+  reachable?: boolean;
+  latencyMs?: number;
+  version?: string;
+  error?: string;
+};
+
+export const checkBrowser = (ctx: CheckContext): Promise<CheckItem> =>
+  runTimedCheck(ctx, 'integrations.browser', 'Browser', 'integrations', async () => {
+    const [graph, cfg] = await Promise.all([getExtensionGraph(ctx), getConfigSnapshot(ctx)]);
+    if (!isExtensionLoaded('browser', graph, cfg, ctx.deployment)) return skippedOutcome('Browser');
+    const reply = await fetchJsonSafe<BrowserStatusBody>(ctx.peerFetch('browser'), 'http://browser.local/status?probe=1', 6_000);
+    if (!reply.ok) {
+      return failedOutcome(
+        'integrations.browser', 'Browser integration is unreachable',
+        'Headless screenshots and JS-rendered page extraction fail until the browser extension responds.',
+        '#/settings/extensions/browser?field=url', 'Configure browser',
+        [{ label: 'Response', value: reply.error ?? `HTTP ${reply.status}` }],
+      );
+    }
+    const driver = reply.data?.driver ?? 'crawl4ai';
+    if (reply.data?.configured === false) {
+      return failedOutcome(
+        'integrations.browser', 'Browser backend URL is not configured',
+        'Headless screenshots and JS-rendered page extraction are unavailable until a browser backend URL is set.',
+        '#/settings/extensions/browser?field=url', 'Configure browser',
+        [{ label: 'Driver', value: driver }],
+        'warning',
+      );
+    }
+    if (reply.data?.reachable === false) {
+      return failedOutcome(
+        'integrations.browser', 'Browser backend is unreachable',
+        'Headless screenshots and JS-rendered page extraction will fail until the browser service recovers.',
+        '#/settings/extensions/browser?field=url', 'Configure browser',
+        [{ label: 'Driver', value: driver }, { label: 'Error', value: reply.data.error ?? 'Health probe failed' }],
+      );
+    }
+    const parts = [driver];
+    if (reply.data?.version) parts.push(`v${reply.data.version.replace(/^v/i, '')}`);
+    if (typeof reply.data?.latencyMs === 'number') parts.push(`${reply.data.latencyMs} ms`);
+    return {
+      status: 'passing',
+      title: 'Browser backend is healthy',
+      passingDetail: `Connected · ${parts.join(' · ')}`,
+    };
+  });

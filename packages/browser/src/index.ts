@@ -6,6 +6,7 @@ export {
   type BrowserDriver,
   type BrowserExtractRequest,
   type BrowserExtractResult,
+  type BrowserProbeResult,
   type BrowserScreenshotRequest,
 } from './driver.ts';
 export { manifest } from './manifest.ts';

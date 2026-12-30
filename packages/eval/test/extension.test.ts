@@ -219,6 +219,7 @@ test('deployment model prices load automatically and transcript capture reconstr
             { kind: 'pi.user', model: [{ role: 'user', content: 'Research linters' }] },
             { kind: 'pi.tool-result', model: [{ toolName: 'web_search', content: [{ type: 'text', text: '## ts linter\n1. Oxlint\n   https://oxc.rs/docs\n   Fast linter' }] }] },
             { kind: 'pi.tool-result', model: [{ toolName: 'web_fetch', content: [{ type: 'text', text: '[s1] https://oxc.rs/docs\n\nOxlint is fast.' }] }] },
+            { kind: 'pi.tool-result', model: [{ toolName: 'browser_fetch', content: [{ type: 'text', text: '[s2] https://spa.example/bench\n\nRendered benchmark numbers.' }] }] },
           ],
           artifacts: [{ kind: 'test.artifact', version: 1, hash: 'h1', content: 'good report', sealedAt: 1000, verdict: null }],
         });
@@ -241,8 +242,9 @@ test('deployment model prices load automatically and transcript capture reconstr
   assert.deepEqual([models.find((m) => m.modelId === 'flash')?.rate?.inputPerMillion, models.find((m) => m.modelId === 'flash')?.rate?.outputPerMillion], [0.15, 0.47]);
 
   const ds = (await evalReq<{ id: string }>(app, 'POST', '/datasets', { name: 'agent-cap', track: 'agent' })).data;
-  const rCase = (await evalReq<{ body: { fixture: { docs: { 'research.sources': { sources: unknown[]; found: unknown[] } }; httpCassetteBlob?: string } } }>(app, 'POST', '/cases/capture', { datasetId: ds.id, sessionKey: 'research:r1' })).data;
-  assert.deepEqual([rCase.body.fixture.docs['research.sources'].sources.length, rCase.body.fixture.docs['research.sources'].found.length, Boolean(rCase.body.fixture.httpCassetteBlob)], [1, 1, true]);
+  const rCase = (await evalReq<{ body: { fixture: { docs: { 'research.sources': { sources: Array<{ id: string; url: string }>; found: unknown[] } }; httpCassetteBlob?: string } } }>(app, 'POST', '/cases/capture', { datasetId: ds.id, sessionKey: 'research:r1' })).data;
+  assert.deepEqual([rCase.body.fixture.docs['research.sources'].sources.length, rCase.body.fixture.docs['research.sources'].found.length, Boolean(rCase.body.fixture.httpCassetteBlob)], [2, 1, true]);
+  assert.deepEqual(rCase.body.fixture.docs['research.sources'].sources.map((s) => `${s.id}:${s.url}`), ['s1:https://oxc.rs/docs', 's2:https://spa.example/bench']);
 
   const gCase = (await evalReq<{ body: { fixture: { docs: { 'github.pr': { pr: { headSha: string } } }; workspace: { owner: string } } } }>(app, 'POST', '/cases/capture', { datasetId: ds.id, sessionKey: 'github:acme/demo#42' })).data;
   assert.deepEqual([gCase.body.fixture.docs['github.pr'].pr.headSha, gCase.body.fixture.workspace.owner], ['1234567890abcdef', 'acme']);

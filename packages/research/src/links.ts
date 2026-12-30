@@ -115,7 +115,7 @@ export function linksRetrieved(report: string, log: FetchLog): CodeResult {
   const noWorkspace = !!log.noWorkspace;
   const { links, ids, repoMarks, repoLinks, fileLinks } = refsOf(parse(report));
   const linkProblems = links.flatMap((u) => { const p = webLinkProblem(u, known, verifiedRepos, noWorkspace); return p ? [p] : []; });
-  const idProblems = ids.filter((id) => !returned.has(id)).map((id) => `[${id}] is no source id a web_fetch returned`);
+  const idProblems = ids.filter((id) => !returned.has(id)).map((id) => `[${id}] is no source id returned by web_fetch or browser_fetch`);
   const repoProblems = [
     ...repoMarks.flatMap((raw) => { const p = repoMarkProblem(raw, verifiedRepos, noWorkspace); return p ? [p] : []; }),
     ...repoLinks.flatMap((u) => { const p = repoLinkProblem(u, verifiedRepos, noWorkspace); return p ? [p] : []; }),
@@ -126,7 +126,7 @@ export function linksRetrieved(report: string, log: FetchLog): CodeResult {
   if (!notes.length) return { met: 1 };
   const hasRepoProblem = repoProblems.length > 0 || linkProblems.some((p) => p.repo);
   const fix = hasRepoProblem
-    ? 'Fetch each web page you link with web_fetch, clone the repository into repos/<owner>/<repo> and verify the file path, or drop the link.'
-    : 'Fetch each page you link with web_fetch, or drop the link.';
+    ? 'Fetch each web page you link with web_fetch or browser_fetch, clone the repository into repos/<owner>/<repo> and verify the file path, or drop the link.'
+    : 'Fetch each page you link with web_fetch or browser_fetch, or drop the link.';
   return { met: (total - notes.length) / total, detail: `${notes.join('; ')}. ${fix}` };
 }

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
-import { SESSION_CALL_HEADER } from '@quack/sdk';
-import { appClient, jsonRes, makeAppContext } from '@quack/sdk/testing';
+import { SESSION_CALL_HEADER, sourcePath, SourcesDoc, type SourceRecord } from '@quack/sdk';
+import { appClient, createFakeClock, jsonRes, makeAppContext } from '@quack/sdk/testing';
 import {
   assertAllowedBrowserUrl,
   browserApp,
@@ -170,10 +170,24 @@ test('browser_screenshot and browser_fetch session tools call /apps/browser/* wi
 
   const ep = { url: 'http://dist.local', token: 'launch-tok' };
   const shotTool = browserScreenshotTool({ endpoint: ep, fetch: bridgeFetch });
+  const storedFiles = new Map<string, string>();
+  const sourcesDoc: { sources: SourceRecord[]; found?: Array<{ url: string; at: number }> } = { sources: [], found: [] };
+  let clockMs = 1_000;
   const fakeApi = {
+    now: () => (clockMs += 100),
     env: {
-      readTextFile: async (p: string) => (p === 'artifacts/mockup.html' ? { ok: true as const, value: SAMPLE_HTML } : { ok: false as const, error: 'missing' }),
+      readTextFile: async (p: string) => {
+        if (p === 'artifacts/mockup.html') return { ok: true as const, value: SAMPLE_HTML };
+        const v = storedFiles.get(p);
+        return v !== undefined ? { ok: true as const, value: v } : { ok: false as const, error: 'missing' };
+      },
+      writeFile: async (p: string, text: string) => {
+        storedFiles.set(p, text);
+        return { ok: true as const };
+      },
     },
+    commit: async <T>(fn: (tx: { doc: (def: unknown) => Promise<typeof sourcesDoc> }) => Promise<T>) =>
+      fn({ doc: async (def) => (assert.equal(def, SourcesDoc), sourcesDoc) }),
   };
   const shotRes = await shotTool.execute({ path: 'artifacts/mockup.html', viewports: ['desktop'], colorSchemes: ['light', 'dark'] }, fakeApi as never, ctx);
   assert.equal(shotRes.isError, undefined);
@@ -188,5 +202,129 @@ test('browser_screenshot and browser_fetch session tools call /apps/browser/* wi
   const fetchTool = browserFetchTool({ endpoint: ep, fetch: bridgeFetch });
   const fetchRes = await fetchTool.execute({ url: 'https://example.com' }, fakeApi as never, ctx);
   assert.equal(fetchRes.isError, undefined);
-  assert.match((fetchRes.output?.[0] as { text?: string })?.text ?? '', /Hello rendered page/);
+  assert.equal((fetchRes.output?.[0] as { text?: string })?.text, '[s1] https://example.com/\n\nHello rendered page');
+  assert.equal(sourcesDoc.sources.length, 1);
+  assert.equal(sourcesDoc.sources[0]!.id, 's1');
+  assert.equal(sourcesDoc.sources[0]!.asked, 'https://example.com');
+  assert.equal(storedFiles.get(sourcePath(sourcesDoc.sources[0]!.hash)), 'Hello rendered page');
+});
+
+test('browser_fetch records redirected asked URL, truncation hint, and supports offline QUACK_EVAL_FETCH_PROXY VCR fallback', async () => {
+  const storedFiles = new Map<string, string>();
+  const sourcesDoc: { sources: SourceRecord[]; found?: Array<{ url: string; at: number }> } = { sources: [], found: [] };
+  const fakeApi = {
+    now: () => 5_000,
+    env: {
+      writeFile: async (p: string, text: string) => (storedFiles.set(p, text), { ok: true as const }),
+    },
+    commit: async <T>(fn: (tx: { doc: (def: unknown) => Promise<typeof sourcesDoc> }) => Promise<T>) =>
+      fn({ doc: async (def) => (assert.equal(def, SourcesDoc), sourcesDoc) }),
+  };
+
+  const redirectedTool = browserFetchTool({
+    endpoint: { url: 'http://dist.local', token: 'tok' },
+    fetch: async () => jsonRes({ url: 'https://docs.example/final', markdown: 'A'.repeat(20) + 'B'.repeat(20), chars: 40, truncated: false }),
+  });
+  const res1 = await redirectedTool.execute({ url: 'https://docs.example/short', maxChars: 20 }, fakeApi as never, ctx);
+  assert.equal(res1.isError, undefined);
+  const text1 = (res1.output?.[0] as { text?: string })?.text ?? '';
+  assert.match(text1, /^\[s1\] https:\/\/docs\.example\/final\n\nA{20}\n… cut at 20 of 40 characters; read the rest with read_source id "s1" offset 20$/);
+  assert.equal(sourcesDoc.sources[0]!.asked, 'https://docs.example/short');
+  assert.equal(storedFiles.get(sourcePath(sourcesDoc.sources[0]!.hash)), 'A'.repeat(20) + 'B'.repeat(20));
+
+  const seenProxyUrls: string[] = [];
+  const prevProxy = process.env.QUACK_EVAL_FETCH_PROXY;
+  process.env.QUACK_EVAL_FETCH_PROXY = 'http://127.0.0.1:41999/__fetch';
+  try {
+    const vcrTool = browserFetchTool({
+      fetch: async (input) => {
+        const u = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        seenProxyUrls.push(u);
+        return new Response('# Replayed SPA\n\nOffline cassette body', { status: 200, headers: { 'content-type': 'text/plain; charset=utf-8' } });
+      },
+    });
+    const res2 = await vcrTool.execute({ url: 'https://spa.example/docs?tab=api' }, fakeApi as never, ctx);
+    assert.equal(res2.isError, undefined);
+    assert.equal(seenProxyUrls[0], 'http://127.0.0.1:41999/__fetch?url=https%3A%2F%2Fspa.example%2Fdocs%3Ftab%3Dapi');
+    assert.equal((res2.output?.[0] as { text?: string })?.text, '[s2] https://spa.example/docs?tab=api\n\n# Replayed SPA\n\nOffline cassette body');
+    assert.equal(sourcesDoc.sources.length, 2);
+    assert.equal(storedFiles.get(sourcePath(sourcesDoc.sources[1]!.hash)), '# Replayed SPA\n\nOffline cassette body');
+  } finally {
+    if (prevProxy === undefined) delete process.env.QUACK_EVAL_FETCH_PROXY;
+    else process.env.QUACK_EVAL_FETCH_PROXY = prevProxy;
+  }
+});
+
+test('GET /status?probe=1 probes Crawl4AI /health with Bearer token, measures latency, and handles failures without leaking tokens', async () => {
+  const clock = createFakeClock('2026-12-30T00:00:00Z');
+  const seen: Array<{ url: string; method?: string; auth: string | null }> = [];
+  let failHealth = false;
+  const app = browserApp(
+    makeAppContext({
+      settings: { url: 'http://crawl4ai:11235/' },
+      env: { CRAWL4AI_API_TOKEN: 'secret-token-xyz' },
+    }),
+    {
+      now: clock.now,
+      driverFetch: async (input, init) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        seen.push({ url, method: init?.method, auth: new Headers(init?.headers).get('authorization') });
+        clock.advance(18);
+        if (failHealth) return new Response('unavailable', { status: 503 });
+        return jsonRes({ status: 'ok', version: '0.6.2' });
+      },
+    },
+  );
+  const client = appClient(app);
+
+  // Without ?probe=1, no upstream /health call is made.
+  const base = await client.get<{ configured: boolean; reachable?: boolean }>('/status');
+  assert.equal(base.status, 200);
+  assert.equal(base.json.configured, true);
+  assert.equal(base.json.reachable, undefined);
+  assert.equal(seen.length, 0);
+
+  // With ?probe=1, /health is called with Bearer auth and latency + version are reported.
+  const ok = await client.get<{ configured: boolean; driver: string; reachable: boolean; latencyMs: number; version: string }>('/status?probe=1');
+  assert.equal(ok.status, 200);
+  assert.deepEqual(seen[0], { url: 'http://crawl4ai:11235/health', method: 'GET', auth: 'Bearer secret-token-xyz' });
+  assert.deepEqual(
+    { configured: ok.json.configured, driver: ok.json.driver, reachable: ok.json.reachable, latencyMs: ok.json.latencyMs, version: ok.json.version },
+    { configured: true, driver: 'crawl4ai', reachable: true, latencyMs: 18, version: '0.6.2' },
+  );
+  assert.ok(!JSON.stringify(ok.json).includes('secret-token-xyz'));
+
+  failHealth = true;
+  const bad = await client.get<{ configured: boolean; reachable: boolean; latencyMs: number; error: string }>('/status?probe=1');
+  assert.equal(bad.status, 200);
+  assert.equal(bad.json.reachable, false);
+  assert.equal(bad.json.latencyMs, 18);
+  assert.match(bad.json.error, /HTTP 503/);
+});
+
+test('POST /screenshot accepts self-contained HTML up to 1.5 MB and rejects payloads over 1.5 MB while keeping strict sandbox CSP', async () => {
+  const capturedTargets: string[] = [];
+  const client = appClient(browserApp(
+    makeAppContext({ settings: { url: 'http://crawl4ai:11235' }, env: { CRAWL4AI_API_TOKEN: 'tok' } }),
+    {
+      lookup: PUBLIC_LOOKUP,
+      driverFetch: async (_input, init) => {
+        const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as { urls?: string[] };
+        if (body.urls?.[0]) capturedTargets.push(body.urls[0]);
+        return jsonRes({ results: [{ success: true, screenshot: Buffer.concat([PNG_HDR, Buffer.from('ok')]).toString('base64') }] });
+      },
+    },
+  ));
+
+  // 450 KB HTML (larger than the old 256 KB limit, representative of hydrated React UI previews).
+  const mediumHtml = `<!doctype html><html><head><style>/* ${'x'.repeat(450 * 1024)} */</style></head><body><h1>Large Preview</h1></body></html>`;
+  const ok = await client.post<{ captures: unknown[] }>('/screenshot', { html: mediumHtml, viewports: ['desktop'], colorSchemes: ['light'] });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.json.captures.length, 1);
+  assert.match(capturedTargets[0] ?? '', /default-src 'none'/);
+
+  // Over 1536 KB HTML is still rejected with 400.
+  const tooBigHtml = `<!doctype html><html><body>${'a'.repeat(1536 * 1024 + 64)}</body></html>`;
+  const bad = await client.post('/screenshot', { html: tooBigHtml, viewports: ['desktop'], colorSchemes: ['light'] });
+  assert.equal(bad.status, 400);
 });

@@ -1,6 +1,6 @@
 import { checkConfigExtensions, checkMasterKey, checkRequiredSettings, checkSecretReferences } from './checks-config.ts';
 import { makeCheck, retestAction, type CheckContext } from './checks-helpers.ts';
-import { checkAutomations, checkGithub, checkGoogle, checkMemory, checkRemarkable, checkSleeper } from './checks-integrations.ts';
+import { checkAutomations, checkBrowser, checkGithub, checkGoogle, checkMemory, checkRemarkable, checkSleeper } from './checks-integrations.ts';
 import { checkDefaultModel, checkEmbedder, checkFallbackModel, checkModelProviders } from './checks-models.ts';
 import { checkDisk, checkDocker, checkEgress, checkRuntimeExtensions } from './checks-runtime.ts';
 import type { CheckGroup, CheckItem } from './types.ts';
@@ -18,6 +18,7 @@ const CHECK_RUNNERS: ReadonlyArray<readonly [string, CheckRunner]> = [
   ['integrations.memory', checkMemory],
   ['integrations.sleeper', checkSleeper],
   ['integrations.automations', checkAutomations],
+  ['integrations.browser', checkBrowser],
   ['models.providers', checkModelProviders],
   ['models.default', checkDefaultModel],
   ['models.fallback', checkFallbackModel],

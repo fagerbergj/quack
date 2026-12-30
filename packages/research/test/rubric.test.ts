@@ -82,7 +82,7 @@ test('links_retrieved: a fetched page, the URL a redirect started from, and a se
 test('links_retrieved: a page neither fetched nor found fails, naming the URL and the nearest retrieved page; an unknown [sN] fails too', () => {
   const r = linksRetrieved(cites('See https://docs.example.com/guide/upgrade and https://elsewhere.test/x [s1][s9].'), LOG);
   assert.equal(r.met, 0.25);
-  assert.equal(r.detail, 'https://docs.example.com/guide/upgrade was neither fetched nor in a search result (the nearest page this session retrieved is https://docs.example.com/guide/install); https://elsewhere.test/x was neither fetched nor in a search result; [s9] is no source id a web_fetch returned. Fetch each page you link with web_fetch, or drop the link.');
+  assert.equal(r.detail, 'https://docs.example.com/guide/upgrade was neither fetched nor in a search result (the nearest page this session retrieved is https://docs.example.com/guide/install); https://elsewhere.test/x was neither fetched nor in a search result; [s9] is no source id returned by web_fetch or browser_fetch. Fetch each page you link with web_fetch or browser_fetch, or drop the link.');
   assert.equal(linksRetrieved(cites('Story https://news.example.org/story?id=8 [s1].'), LOG).met, 0.5, 'another id is another story');
   assert.equal(linksRetrieved(cites('The guide root https://docs.example.com/ [s1].'), LOG).met, 0.5, 'a fetched sub-page does not vouch for its parent');
   assert.deepEqual(linksRetrieved(cites('Per the page [s1]:', '', '    curl https://code.test/x [s9]', ''), LOG), { met: 1 }, 'a link or mark in an indented code block is quoted, not cited');

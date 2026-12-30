@@ -29,6 +29,6 @@ What you took the question to mean, and anything you could not settle.
 ```
 
 ## Citation and writing rules
-- Cite each `web_fetch` result by its `[sN]` id, and each cloned file as `[repo:<owner>/<repo>/<path>]` (with optional `:line` or `#L10-L20`), a relative link `[label](repos/<owner>/<repo>/<path>)`, or its GitHub blob URL.
-- Cite only ids `web_fetch` returned and files that exist under `repos/<owner>/<repo>/`, and link only pages you fetched, saw in a `web_search` result, or cloned into `repos/<owner>/<repo>/`. Where sources disagree, say so and cite both.
+- Cite each `web_fetch` or `browser_fetch` result by its `[sN]` id, and each cloned file as `[repo:<owner>/<repo>/<path>]` (with optional `:line` or `#L10-L20`), a relative link `[label](repos/<owner>/<repo>/<path>)`, or its GitHub blob URL.
+- Cite only ids returned by `web_fetch` or `browser_fetch` and files that exist under `repos/<owner>/<repo>/`, and link only pages you fetched, saw in a `web_search` result, or cloned into `repos/<owner>/<repo>/`. Where sources disagree, say so and cite both.
 - Write plainly. Open with the answer. Start each paragraph with its point. Put three or more parallel items in a list, not a sentence. Use one word where one will do ("to", not "in order to"). Make the items of a list match each other in grammatical form.

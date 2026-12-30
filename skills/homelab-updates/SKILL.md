@@ -1,7 +1,7 @@
 ---
 name: homelab-updates
 description: Review overnight Komodo auto-updates, triage new or version-changed pending major/stateful container updates against upstream release notes, and seal a delta-only homelab.update_digest artifact.
-tools: [homelab_overview, homelab_updates, homelab_get_update, homelab_check_updates, homelab_get_stack, homelab_containers, homelab_container_logs, homelab_apply_safe_update, web_search, web_fetch, search_artifacts, artifact_schema, deliver_artifact]
+tools: [homelab_overview, homelab_updates, homelab_get_update, homelab_check_updates, homelab_get_stack, homelab_containers, homelab_container_logs, homelab_apply_safe_update, web_search, web_fetch, browser_fetch, search_artifacts, artifact_schema, deliver_artifact]
 ---
 # Homelab Updates
 
@@ -33,7 +33,7 @@ Komodo owns the update schedule (`Global Auto Update`) and pushes alerts to Quac
    - Only call `homelab_apply_safe_update` if an opted-in low-risk service was missed by Komodo and release notes confirm it is strictly non-breaking. It waits for Komodo deployment completion and returns refreshed container status; if it returns `timedOut: true` or `success: false`, check `homelab_containers` / `homelab_container_logs` and report it.
 4. **Triage only NEW or version-changed held-back updates**:
    - Skip any held-back/pinned service already reported at the same version in the latest `homelab.update_digest` artifact.
-   - For each **new or version-changed** pending update on a non-auto-updated or skip-listed service (e.g. Immich, Authentik, Langfuse, Headscale, Postgres, Redis, Gluetun, Minecraft), call `homelab_get_stack` and check upstream release notes (`web_search` / `web_fetch`) for breaking changes, DB/storage migrations, version-jump constraints, lockstep requirements, or security fixes.
+   - For each **new or version-changed** pending update on a non-auto-updated or skip-listed service (e.g. Immich, Authentik, Langfuse, Headscale, Postgres, Redis, Gluetun, Minecraft), call `homelab_get_stack` and check upstream release notes (`web_search` / `web_fetch`, falling back to `browser_fetch` for JS-rendered release notes or advisories where `web_fetch` returns an empty shell) for breaking changes, DB/storage migrations, version-jump constraints, lockstep requirements, or security fixes.
    - **Do not** auto-deploy major, stateful, or skip-listed updates autonomously; record only new/changed items in `skipped` with a terse `reason` and concrete `actionNeeded`. Manual stack operations require explicit approval-gated stack tools (`homelab_deploy_stack`, `homelab_pull_stack`, `homelab_restart_stack`, `homelab_update_stack_config`) only when requested by the user.
 5. **Seal the delta digest**:
    - Call `artifact_schema` for `"homelab.update_digest"` if needed, then call `deliver_artifact` with `type: "homelab.update_digest"`:
