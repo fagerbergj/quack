@@ -21,6 +21,9 @@
     "automations": {
       "deferred": true
     },
+    "browser": {
+      "deferred": true
+    },
     "codemode": {},
     "coding": {},
     "contracts": {

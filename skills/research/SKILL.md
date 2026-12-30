@@ -1,14 +1,14 @@
 ---
 name: research
 description: Research a question across public web sources, cloned repos, and prior archives, then deliver a cited research.report artifact.
-tools: [web_search, web_fetch, read_source, search_artifacts, search_sessions, list_sessions, read_archive, submit_report, artifact_schema, deliver_artifact]
+tools: [web_search, web_fetch, browser_fetch, read_source, search_artifacts, search_sessions, list_sessions, read_archive, submit_report, artifact_schema, deliver_artifact]
 ---
 # Research Report
 
 Answer the user's question with a thoroughly sourced `research.report` artifact written to `artifacts/report.md`.
 
 ## Workflow
-1. Search with `web_search`, then read the pages that matter with `web_fetch` (and `read_source` if truncated). If the question names URLs, fetch those.
+1. Search with `web_search`, then read the pages that matter with `web_fetch` (and `read_source` if truncated; fall back to `browser_fetch` for JS-heavy SPAs or docs where `web_fetch` returns an empty shell). If the question names URLs, fetch those.
 2. For a public GitHub repository whose source code matters, shallow-clone it with `bash` into `repos/<owner>/<repo>` (`git clone --depth 1 https://github.com/<owner>/<repo> repos/<owner>/<repo>`) and read files locally instead of fetching GitHub HTML pages.
 3. If the question references prior research, notes, or earlier chats, check `search_artifacts`, `search_sessions`, or `list_sessions`, then drill into matches with `read_archive` (copy archive URLs verbatim; verify current facts via `web_fetch` before presenting past snapshots as live state).
 4. Write `artifacts/report.md` in the format below, then call `submit_report` (or `deliver_artifact` with `type: "research.report"`). It checks the report and either passes it or lists what failed; revise and resubmit until it passes.

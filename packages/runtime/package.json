@@ -9,6 +9,7 @@
   "dependencies": {
     "@earendil-works/pi-codemode": "1.11.0",
     "@quack/automations": "*",
+    "@quack/browser": "*",
     "@quack/contracts": "*",
     "@quack/doctor": "*",
     "@quack/eval": "*",
@@ -40,6 +41,7 @@
       "./src/extensions/delivery.ts",
       "./src/extensions/skills.ts",
       "./src/extensions/tool-search.ts",
+      "@quack/browser",
       "@quack/contracts",
       "@quack/doctor",
       "@quack/eval",

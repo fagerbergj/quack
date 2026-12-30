@@ -1,4 +1,7 @@
+import { wrapSandboxHtml } from '@quack/sdk';
 import type { ArtifactKind, EvalCase, Modality, RenderModality } from './types.ts';
+
+export { wrapSandboxHtml };
 
 function isUiHtml(text: string, htmlKey = false): boolean {
   const trimmed = text.trimStart().toLowerCase();
@@ -293,31 +296,4 @@ export function renderA2uiPreviewHtml(rawJson: string, theme?: string | null): s
     // Fall through to structured source view when A2UI JSON is malformed.
   }
   return wrapSandboxHtml(`${style}<div class="a2ui-card"><span class="a2ui-tag">A2UI Source</span><pre style="margin:6px 0 0;white-space:pre-wrap;font-family:ui-monospace,monospace;font-size:12px">${escapeHtml(rawJson)}</pre></div>`, theme);
-}
-
-function emulateColorSchemeCss(html: string, themeAttr: 'light' | 'dark'): string {
-  const matchTheme = themeAttr;
-  const otherTheme = themeAttr === 'dark' ? 'light' : 'dark';
-  const matchRe = new RegExp(`\\(\\s*prefers-color-scheme\\s*:\\s*${matchTheme}\\s*\\)`, 'gi');
-  const otherRe = new RegExp(`\\(\\s*prefers-color-scheme\\s*:\\s*${otherTheme}\\s*\\)`, 'gi');
-  return html.replace(/<style(\b[^>]*)>([\s\S]*?)<\/style>/gi, (_, attrs: string, css: string) =>
-    `<style${attrs}>${css.replace(matchRe, '(min-width: 0px)').replace(otherRe, '(max-width: -1px)')}</style>`,
-  );
-}
-
-/** Wraps HTML artifact content with a strict CSP meta tag and optional light/dark theme emulation. */
-export function wrapSandboxHtml(rawHtml: string, theme?: string | null): string {
-  const cspMeta = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:;" />`;
-  const themeAttr = theme === 'dark' ? 'dark' : 'light';
-  const themeCss = `<style>:root{color-scheme:${themeAttr};}</style>`;
-  const themeShim = theme === 'dark' || theme === 'light'
-    ? `<script>(function(){var orig=window.matchMedia;window.matchMedia=function(q){var m=/prefers-color-scheme\\s*:\\s*(dark|light)/i.exec(String(q));if(m){var ok=m[1].toLowerCase()==='${themeAttr}';return{matches:ok,media:q,onchange:null,addListener:function(){},removeListener:function(){},addEventListener:function(){},removeEventListener:function(){},dispatchEvent:function(){return false;}};}return orig?orig.call(window,q):{matches:false,media:q};};})();</script>`
-    : '';
-  const themed = theme === 'dark' || theme === 'light' ? emulateColorSchemeCss(rawHtml, themeAttr) : rawHtml;
-  if (/<head[\s>]/i.test(themed)) {
-    return themed
-      .replace(/<html([^>]*)>/i, (_, attrs: string) => `<html${attrs.replace(/\sdata-theme="[^"]*"/i, '')} data-theme="${themeAttr}">`)
-      .replace(/<head([^>]*)>/i, `<head$1>\n${cspMeta}\n${themeCss}${themeShim ? `\n${themeShim}` : ''}`);
-  }
-  return `<!doctype html><html lang="en" data-theme="${themeAttr}"><head><meta charset="utf-8">${cspMeta}${themeCss}${themeShim}</head><body>${themed}</body></html>`;
 }

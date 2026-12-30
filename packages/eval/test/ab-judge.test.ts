@@ -592,6 +592,22 @@ test('createVisualRenderer caches PNGs on disk, deduplicates in-flight renders, 
     const idxBLightDesktop = parts.findIndex((p) => p.type === 'text' && /Candidate B.*desktop.*light/i.test(p.text ?? ''));
     const idxADarkDesktop = parts.findIndex((p) => p.type === 'text' && /Candidate A.*desktop.*dark/i.test(p.text ?? ''));
     assert.ok(idxALightDesktop >= 0 && idxBLightDesktop > idxALightDesktop && idxADarkDesktop > idxBLightDesktop, `expected paired view ordering, got labels: ${joined}`);
+
+    // Eval also delegates visual rendering to sibling `browser` extension via createPeerVisualRenderer.
+    const { createPeerVisualRenderer } = await import('../src/visual-render.ts');
+    let peerCalls = 0;
+    const peerRenderer = createPeerVisualRenderer({
+      peerFetch: async () => {
+        peerCalls++;
+        return new Response(JSON.stringify({ captures: [{ data: Buffer.concat([PNG_HDR, Buffer.from('peer')]).toString('base64') }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      },
+      cacheDir,
+    });
+    const peerCaps = await peerRenderer({ html: '<!doctype html><html><body><h1>Peer</h1></body></html>', viewports: ['desktop'], colorSchemes: ['dark'] });
+    assert.equal(peerCaps.length, 1);
+    assert.equal(peerCalls, 1);
+    await peerRenderer({ html: '<!doctype html><html><body><h1>Peer</h1></body></html>', viewports: ['desktop'], colorSchemes: ['dark'] });
+    assert.equal(peerCalls, 1, 'second identical peer render should hit disk cache');
   } finally {
     rmSync(cacheDir, { recursive: true, force: true });
   }

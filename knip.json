@@ -33,6 +33,7 @@
         "src/extensions/tool-search.ts"
       ],
       "ignoreDependencies": [
+        "@quack/browser",
         "@quack/contracts",
         "@quack/doctor",
         "@quack/eval",
