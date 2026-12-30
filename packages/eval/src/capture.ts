@@ -87,7 +87,7 @@ function extractResearchFromTranscript(transcript: ExportedSession['transcript']
     if (entry.kind !== 'pi.tool-result') continue;
     const msg = entry.model?.[0] as ToolResultMsg | undefined;
     const text = textOf(msg?.content);
-    if (msg?.toolName === 'web_fetch') {
+    if (msg?.toolName === 'web_fetch' || msg?.toolName === 'browser_fetch') {
       for (const block of text.split('\n\n---\n\n')) {
         const m = /^\[(s\d+)\]\s+(https?:\/\/\S+)\n\n([\s\S]*)$/.exec(block.trim());
         if (!m) continue;

@@ -27,6 +27,17 @@ export { createLoadSkillTool, loadSkillsDir, parseSkillMarkdown, skillsExtension
 export { evalNow, evalNowMs } from './clock.ts';
 export { formatGraphMermaid, resolvePluginGraph, transitiveDependents, transitiveRequirements, type EdgeKind, type ExtensionGraphView, type ExtensionNodeView, type PluginGraphEdge, type PluginGraphNode, type PluginGraphResult } from './graph.ts';
 export { Alerts, raiseAlert, type Alert, type AlertInput, type AlertsDoc } from './alerts.ts';
+export {
+  MAX_SOURCE_CHARS,
+  MAX_STORED_SOURCE_CHARS,
+  recordFetchedSource,
+  sourcePath,
+  SourcesDoc,
+  type Found,
+  type RecordedSource,
+  type RecordFetchedSourceInput,
+  type SourceRecord,
+} from './sources.ts';
 export { isPublicAddress, publicLookup } from './net.ts';
 export {
   captureCrawl4aiScreenshot,

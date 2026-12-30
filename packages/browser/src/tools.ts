@@ -2,7 +2,7 @@ import type { Context } from '@earendil-works/chord/context';
 import type { ImageContent, TextContent } from '@earendil-works/pi-ai';
 import { defineExtension, defineTool, type Extension, type ToolExecutionApi, type ToolRegistration } from '@earendil-works/pi-durable';
 import { arr, int, num, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
-import { appEndpoint, deferTools, VISUAL_VIEWPORT_DIMS } from '@quack/sdk';
+import { appEndpoint, deferTools, MAX_STORED_SOURCE_CHARS, recordFetchedSource, VISUAL_VIEWPORT_DIMS } from '@quack/sdk';
 import type { BrowserCapture, BrowserExtractResult } from './driver.ts';
 
 export type BrowserToolOptions = {
@@ -97,26 +97,41 @@ export function browserScreenshotTool(opts: BrowserToolOptions = {}) {
   });
 }
 
-/** Session tool that JS-renders a public web page via `/apps/browser/extract` and returns clean Markdown. */
+/** Session tool that JS-renders a public web page via `/apps/browser/extract` and returns clean Markdown with a `[sN]` source id. */
 export function browserFetchTool(opts: BrowserToolOptions = {}) {
   return defineTool({
     name: 'browser_fetch',
-    description: 'Fetch and JavaScript-render a public web page in a headless browser and return clean extracted Markdown. Use for JS-heavy SPAs or docs where plain web_fetch returns an empty shell.',
+    description: 'Fetch and JavaScript-render a public web page in a headless browser and return clean extracted Markdown prefixed with a [sN] source id for read_source and report citations. Use for JS-heavy SPAs or docs where plain web_fetch returns an empty shell.',
     parameters: fetchParams,
     replay: 'safe',
-    async execute(args, _api, ctx) {
+    async execute(args, api, ctx) {
+      const doFetch = opts.fetch ?? fetch;
+      const proxy = !opts.endpoint ? process.env.QUACK_EVAL_FETCH_PROXY : undefined;
+      if (proxy) {
+        const res = await doFetch(`${proxy}?url=${encodeURIComponent(args.url)}`, { signal: ctx.abortSignal });
+        if (!res.ok) return errResult(`Browser fetch failed (HTTP ${res.status}): ${(await res.text().catch(() => '')).slice(0, 300)}`);
+        const recorded = await recordFetchedSource(api, ctx, { url: args.url, text: await res.text(), maxChars: args.maxChars });
+        return { output: [{ type: 'text', text: recorded.formatted }] };
+      }
       const { ep, error } = resolveEndpoint(opts);
       if (!ep) return errResult(error!);
-      const res = await (opts.fetch ?? fetch)(`${ep.url}/extract`, {
+      const res = await doFetch(`${ep.url}/extract`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${ep.token}` },
-        body: JSON.stringify({ url: args.url, ...(args.maxChars !== undefined && { maxChars: args.maxChars }) }),
+        body: JSON.stringify({ url: args.url, maxChars: MAX_STORED_SOURCE_CHARS }),
         signal: ctx.abortSignal,
       });
       if (!res.ok) return errResult(`Browser fetch failed (HTTP ${res.status}): ${(await res.text().catch(() => '')).slice(0, 300)}`);
       const data = (await res.json()) as BrowserExtractResult;
-      const suffix = data.truncated ? `\n\n[Truncated at ${data.markdown.length} of ${data.chars} chars]` : '';
-      return { output: [{ type: 'text', text: `${data.markdown}${suffix}` }] };
+      const finalUrl = data.url || args.url;
+      const recorded = await recordFetchedSource(api, ctx, {
+        url: finalUrl,
+        ...(finalUrl !== args.url && { asked: args.url }),
+        text: data.markdown,
+        chars: data.chars,
+        maxChars: args.maxChars,
+      });
+      return { output: [{ type: 'text', text: recorded.formatted }] };
     },
   });
 }

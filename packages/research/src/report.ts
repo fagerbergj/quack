@@ -1,13 +1,12 @@
 import type { Context } from '@earendil-works/chord/context';
 import { ROOT_CONVERSATION_ID, type ToolExecutionApi } from '@earendil-works/pi-durable';
 import { factsOf, type Declaration, type Inputs, type Rubric } from '@quack/judge';
-import type { ArtifactKind, RecordedSession } from '@quack/sdk';
+import { SourcesDoc, type ArtifactKind, type Found, type RecordedSession, type SourceRecord } from '@quack/sdk';
 import { citedIds, fenced, findingItems, sectionBody, splitReport, type Section } from '@quack/sdk/report';
 import { linksRetrieved, type FetchLog } from './links.ts';
 import { CITATION_MARK } from './markdown.ts';
 import { citedRepoRefs, liveVerifiedRepos, recordedVerifiedRepos, type VerifiedRepo } from './repos.ts';
 import { styleChecks, styleDecls, styleScopes } from './style.ts';
-import { SourcesDoc, type Found, type SourceRecord } from './tools.ts';
 
 export { citedIds, findingItems, sectionBody, splitReport };
 

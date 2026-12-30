@@ -17,3 +17,4 @@ Produce a concise, actionable briefing of today's schedule, important inbox thre
 - **NEVER dump multi-sentence paragraphs or combine unrelated topics into a single `Callout`.**
 - Each `Callout` covers **one** urgent item with a crisp headline (`title`) and at most **1 short sentence** (`body` <= 140 chars); put supporting context inside a collapsed `Details` block (`open: false`) or separate `EventRow` / `EmailRow` items.
 - Keep `StatTile` `label` and `detail` short enough not to truncate awkwardly on mobile (`<= 24` chars), with **no middots (`·`)** — show one clean fact per slot.
+- Never narrate tool calls, search steps, retries, validation rejections, or empty accounts in the dashboard or final reply; present only the finished briefing.

@@ -6,7 +6,17 @@ import { readSourceTool, webFetchTool, webSearchTool, type ResearchConfig } from
 
 export { inputsOf, parseReport, recordedReportInputs, reportDeclaration, reportInputs, reportKind, researchRubric, validateReport } from './report.ts';
 export { isPublicAddress, safeGet } from './net.ts';
-export { formatResults, htmlToText, sourceText, SourcesDoc, type ResearchConfig, type SourceRecord } from './tools.ts';
+export {
+  formatResults,
+  htmlToText,
+  recordFetchedSource,
+  sourcePath,
+  SourcesDoc,
+  sourceText,
+  type Found,
+  type ResearchConfig,
+  type SourceRecord,
+} from './tools.ts';
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 

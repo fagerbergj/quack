@@ -1,13 +1,21 @@
 import { createHash } from 'node:crypto';
 import type { Context } from '@earendil-works/chord/context';
 import { arr, int, obj, opt, str } from '@earendil-works/pi-schema';
-import { defineDoc, defineTool, ROOT_CONVERSATION_ID, type ToolExecutionApi } from '@earendil-works/pi-durable';
-import { raiseAlert } from '@quack/sdk';
+import { defineTool, ROOT_CONVERSATION_ID, type ToolExecutionApi } from '@earendil-works/pi-durable';
+import {
+  MAX_SOURCE_CHARS,
+  raiseAlert,
+  recordFetchedSource,
+  sourcePath,
+  SourcesDoc,
+  type Found,
+  type SourceRecord,
+} from '@quack/sdk';
 import { extractText, getDocumentProxy } from 'unpdf';
 import { htmlToText } from './html.ts';
 import { safeGet } from './net.ts';
 
-export { htmlToText };
+export { htmlToText, recordFetchedSource, sourcePath, SourcesDoc, type Found, type SourceRecord };
 
 export type ResearchConfig = {
   /** Exa's API origin; tests point it at a fake server. */
@@ -19,21 +27,7 @@ export type ResearchConfig = {
   deferred?: boolean;
 };
 
-/** `url` is where the page was read, after redirects, and `asked` the URL requested when it differs; `chars` is the extracted text's full length,
- *  which the stored copy may fall short of. Records written before either existed lack it. */
-export type SourceRecord = { id: string; url: string; asked?: string; fetchedAt: number; hash: string; chars?: number };
-
-/** A search hit's URL, the first time any search returned it. */
-export type Found = { url: string; at: number };
-
-/** Everything the session (root and subagents) fetched, in order, and every search hit; stored on ROOT_CONVERSATION_ID so subagent fetches share sequential ids and count for report checks. */
-export const SourcesDoc = defineDoc<{ sources: SourceRecord[]; found?: Found[] }>({
-  kind: 'research.sources', version: 1, scope: 'conversation', history: 'latest', fork: 'current', initial: () => ({ sources: [], found: [] }), checkpointWhen: () => false,
-});
-
-const MAX_CHARS = 30_000;
-const MAX_STORED_CHARS = 500_000;
-export const sourcePath = (hash: string) => `sources/${hash}.txt`;
+const MAX_CHARS = MAX_SOURCE_CHARS;
 
 /** The text kept for a fetched source, looked up by its id and keyed by the recorded hash; best-effort per session directory, so undefined when none was kept (a failed write, a fork with a fresh directory). */
 export async function sourceText(api: ToolExecutionApi, id: string, ctx: Context): Promise<string | undefined> {
@@ -78,7 +72,7 @@ async function mapLimit<T, R>(items: T[], fn: (item: T) => Promise<R>): Promise<
   return out;
 }
 
-type Page = { text: string; record: Omit<SourceRecord, 'id'> } | { failed: string };
+type Page = { text: string; url: string; asked?: string; hash: string } | { failed: string };
 
 export function webFetchTool(config: ResearchConfig, isPublic?: (ip: string) => boolean) {
   const load = async (url: string): Promise<Page> => {
@@ -88,7 +82,7 @@ export function webFetchTool(config: ResearchConfig, isPublic?: (ip: string) => 
       const got = await safeGet(url, { maxBytes: config.maxFetchBytes ?? 5_000_000, timeoutMs: 20_000, isPublic, proxy });
       if (got.status >= 400) return { failed: `${got.url} answered ${got.status}` };
       const text = await toText(got.body, got.contentType, got.url);
-      return { text, record: { url: got.url, ...(got.url !== url && { asked: url }), fetchedAt: 0, hash: createHash('sha256').update(got.body).digest('hex'), chars: text.length } };
+      return { text, url: got.url, ...(got.url !== url && { asked: url }), hash: createHash('sha256').update(got.body).digest('hex') };
     } catch (err) {
       return { failed: `cannot fetch ${url}: ${(err as Error).message}` };
     }
@@ -108,18 +102,14 @@ export function webFetchTool(config: ResearchConfig, isPublic?: (ip: string) => 
           parts.push(page.failed);
           continue;
         }
-        const record = { ...page.record, fetchedAt: api.now() };
-        // Kept for read_source; a failed write is ignored so it loses only that text, not the fetch.
-        await api.env?.writeFile(sourcePath(record.hash), page.text.slice(0, MAX_STORED_CHARS), ctx);
-        const id = await api.commit(async (tx) => {
-          const doc = await tx.doc(SourcesDoc, ROOT_CONVERSATION_ID);
-          const next = `s${doc.sources.length + 1}`;
-          doc.sources = [...doc.sources, { id: next, ...record }];
-          return next;
-        }, ctx);
-        const kept = page.text.length > MAX_STORED_CHARS ? ` (only the first ${MAX_STORED_CHARS} are kept)` : '';
-        const cut = page.text.length > cap ? `\n… cut at ${cap} of ${page.text.length} characters; read the rest with read_source id "${id}" offset ${cap}${kept}` : '';
-        parts.push(`[${id}] ${record.url}\n\n${page.text.slice(0, cap)}${cut}`);
+        const { formatted } = await recordFetchedSource(api, ctx, {
+          url: page.url,
+          asked: page.asked,
+          text: page.text,
+          hash: page.hash,
+          maxChars: cap,
+        });
+        parts.push(formatted);
       }
       const text = parts.join('\n\n---\n\n');
       return pages.every((p) => 'failed' in p) ? error(text) : { output: [{ type: 'text', text }] };
@@ -130,13 +120,13 @@ export function webFetchTool(config: ResearchConfig, isPublic?: (ip: string) => 
 export function readSourceTool() {
   return defineTool({
     name: 'read_source',
-    description: `Read a window of ${MAX_CHARS} characters from an already fetched source, by its [sN] id and a character offset. Use it to continue a page web_fetch cut off; it never refetches.`,
+    description: `Read a window of ${MAX_CHARS} characters from an already fetched source, by its [sN] id and a character offset. Use it to continue a page web_fetch or browser_fetch cut off; it never refetches.`,
     parameters: obj({ id: str({ description: 'Source id such as s1' }), offset: int({ minimum: 0, description: 'Character to start at' }) }, { open: true }),
     replay: 'safe',
     async execute(args, api, ctx) {
       const id = args.id.replace(/^\[|\]$/g, '');
       const source = await stored(api, id, ctx);
-      if (source === undefined) return error(`no stored text for source ${id}; ids come from web_fetch results in this session`);
+      if (source === undefined) return error(`no stored text for source ${id}; ids come from web_fetch or browser_fetch results in this session`);
       const { text, chars } = source;
       const end = args.offset + MAX_CHARS;
       const body = text.slice(args.offset, end);
@@ -182,7 +172,9 @@ export function webSearchTool(config: ResearchConfig) {
       return { text: `search failed: ${(err as Error).message}`, urls: [], failed: true };
     }
   };
-  const fetchNote = config.report === false ? 'Fetch a hit with web_fetch to read the full page.' : 'A hit may be linked; fetch it with web_fetch to cite it as a source.';
+  const fetchNote = config.report === false
+    ? 'Fetch a hit with web_fetch or browser_fetch to read the full page.'
+    : 'A hit may be linked; fetch it with web_fetch or browser_fetch to cite it as a source.';
   return defineTool({
     name: 'web_search',
     description: `Search the web (Exa) for up to ${MAX_BATCH} queries at once; each gets titles, URLs, dates and a snippet per hit, or its own failure. ${fetchNote}`,

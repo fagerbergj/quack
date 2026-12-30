@@ -3,6 +3,7 @@ import {
   badRequest,
   checkedSettings,
   HttpError,
+  MAX_STORED_SOURCE_CHARS,
   sendError,
   sendProblem,
   serviceHttp,
@@ -27,14 +28,15 @@ export type BrowserAppDeps = {
   driverFetch?: typeof fetch;
   lookup?: BrowserLookup;
   probeFetch?: typeof fetch;
+  now?: () => number;
 };
 
-const { jsonObject, send } = serviceHttp({ maxBody: 512 * 1024 });
+const { jsonObject, send } = serviceHttp({ maxBody: 2 * 1024 * 1024 });
 const VALID_VIEWPORTS = new Set<VisualViewport>(['desktop', 'mobile']);
 const VALID_SCHEMES = new Set<VisualColorScheme>(['light', 'dark']);
-const MAX_HTML_BYTES = 256 * 1024;
+const MAX_HTML_BYTES = 1536 * 1024;
 const DEFAULT_MAX_CHARS = 30_000;
-const MAX_EXTRACT_CHARS = 100_000;
+const MAX_EXTRACT_CHARS = MAX_STORED_SOURCE_CHARS;
 
 function parseEnumList<T extends string>(raw: unknown, allowed: ReadonlySet<T>, fallback: T[], field: string): T[] {
   if (raw === undefined) return fallback;
@@ -94,7 +96,7 @@ async function parseExtractBody(body: Record<string, unknown>, urlOpts: BrowserU
 export function browserApp(ctx: AppContext, deps: BrowserAppDeps = {}): App {
   const settings = checkedSettings<BrowserSettings>('browser', ctx.settings, browserSettingsProblems) ?? {};
   const allowInternalUrls = Boolean(settings.allowInternalUrls);
-  const driver = deps.driver ?? resolveBrowserDriver(settings, ctx.env, deps.driverFetch);
+  const driver = deps.driver ?? resolveBrowserDriver(settings, ctx.env, deps.driverFetch, deps.now);
   const driverName = driver?.name ?? settings.driver ?? 'crawl4ai';
   const urlOpts: BrowserUrlCheckOptions = { allowInternalUrls, lookup: deps.lookup, probeFetch: deps.probeFetch ?? (deps.driverFetch ? undefined : fetch) };
 
@@ -104,10 +106,15 @@ export function browserApp(ctx: AppContext, deps: BrowserAppDeps = {}): App {
   }
 
   async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const path = new URL(req.url ?? '', 'http://x').pathname;
+    const parsedUrl = new URL(req.url ?? '', 'http://x');
+    const path = parsedUrl.pathname;
     if (path === '/status') {
       if (req.method !== 'GET') return sendProblem(res, 405, `${req.method} is not allowed`);
-      return send(res, 200, { configured: Boolean(driver), driver: driverName, allowInternalUrls });
+      const base = { configured: Boolean(driver), driver: driverName, allowInternalUrls };
+      if (parsedUrl.searchParams.get('probe') === '1' && driver?.probe) {
+        return send(res, 200, { ...base, ...(await driver.probe()) });
+      }
+      return send(res, 200, base);
     }
     if (req.method !== 'POST') return sendProblem(res, 405, `${req.method} is not allowed`);
     if (path !== '/screenshot' && path !== '/extract') return sendProblem(res, 404, 'unknown browser route');

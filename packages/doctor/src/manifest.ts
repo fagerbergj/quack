@@ -50,7 +50,7 @@ const DOCTOR_CONFIG_SCHEMA: readonly ConfigFieldDef[] = [
 export const manifest: ExtensionManifest = {
   name: 'doctor',
   description: 'Deterministic health checks, structured runtime signals, safe storage cleanup, and agent checkups',
-  optional: ['memory'],
+  optional: ['memory', 'browser'],
   listen: ['doctor.signal', 'provider.*', 'webhook.*', 'extension.*', 'container.*', 'runtime.*', 'run.ended'],
   settings: doctorSettingsProblems,
   configSchema: DOCTOR_CONFIG_SCHEMA,

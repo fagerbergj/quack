@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { fauxAssistantMessage } from '@earendil-works/pi-ai';
-import { Artifacts, artifactsExtension, type ArtifactKind } from '@quack/sdk';
-import { listenServer, tempDirs } from '@quack/sdk/testing';
+import { Artifacts, artifactsExtension, latestSealed, type ArtifactKind } from '@quack/sdk';
+import { jsonRes, listenServer, tempDirs } from '@quack/sdk/testing';
 import { parseDeployment } from '@quack/session';
 import { startSemanticSearchServer, startVcrServer } from '@quack/eval';
+import { browserSessionExtensions } from '../../browser/src/index.ts';
 import { manifest, researchSessionExtensions, SourcesDoc } from '../src/index.ts';
 import { loopbackOk, openResearchSession, toolCall as call, withExaKey } from './helpers.ts';
 
@@ -135,5 +136,66 @@ test('web_search and web_fetch work end-to-end offline against @quack/eval seman
     else process.env.QUACK_EVAL_FETCH_PROXY = prevProxy;
     await exa.close();
     await vcr.close();
+  }
+});
+
+test('browser_fetch shares SourcesDoc with read_source and passes submit_report links_retrieved gate', async () => {
+  const fullMarkdown = `${'Intro section. '.repeat(3)}TAIL_MARKER_FROM_READ_SOURCE`;
+  const toolOutputs: string[] = [];
+  const report = [
+    '## Summary',
+    'The rendered SPA documentation confirms TAIL_MARKER_FROM_READ_SOURCE [s1].',
+    '',
+    '## Assumptions',
+    'The SPA requires headless browser rendering to populate its content.',
+    '',
+    '## Findings',
+    '- The final page at https://spa.example/docs/v2 exposes the rendered guide [s1].',
+    '- Redirecting from https://spa.example/docs reaches the same page [s1].',
+    '',
+  ].join('\n');
+
+  const { session } = await openResearchSession({
+    dir: dirs.make('quack-research-browser-'),
+    extra: browserSessionExtensions({
+      endpoint: { url: 'http://dist.local', token: 'tok' },
+      fetch: async () => jsonRes({ url: 'https://spa.example/docs/v2', markdown: fullMarkdown, chars: fullMarkdown.length, truncated: false }),
+    }),
+    steps: [
+      call('browser_fetch', { url: 'https://spa.example/docs', maxChars: 20 }),
+      (ctx) => {
+        const last = ctx.messages.at(-1);
+        if (last?.role === 'toolResult') toolOutputs.push(last.content.map((c) => ('text' in c ? c.text : '')).join('\n'));
+        return call('read_source', { id: 's1', offset: 20 });
+      },
+      (ctx) => {
+        const last = ctx.messages.at(-1);
+        if (last?.role === 'toolResult') toolOutputs.push(last.content.map((c) => ('text' in c ? c.text : '')).join('\n'));
+        return call('write', { path: 'artifacts/report.md', content: report });
+      },
+      call('submit_report', {}),
+      fauxAssistantMessage('Delivered cited SPA report.'),
+    ],
+  });
+
+  try {
+    const done = await session.submit('Summarize the SPA docs.', 'r-browser', true);
+    assert.equal(done.status === 'done' && done.answer, 'Delivered cited SPA report.');
+    assert.match(toolOutputs[0] ?? '', /^\[s1\] https:\/\/spa\.example\/docs\/v2\n\n/);
+    assert.match(toolOutputs[0] ?? '', /read_source id "s1" offset 20/);
+    assert.match(toolOutputs[1] ?? '', /TAIL_MARKER_FROM_READ_SOURCE/);
+
+    const sources = await session.harness.snapshot(SourcesDoc, session.root.id, BACKGROUND_CONTEXT);
+    assert.equal(sources?.sources.length, 1);
+    assert.deepEqual(
+      { id: sources?.sources[0]?.id, url: sources?.sources[0]?.url, asked: sources?.sources[0]?.asked },
+      { id: 's1', url: 'https://spa.example/docs/v2', asked: 'https://spa.example/docs' },
+    );
+
+    const artifacts = await session.harness.snapshot(Artifacts, session.root.id, BACKGROUND_CONTEXT);
+    const sealed = latestSealed(artifacts, 'research.report');
+    assert.equal(sealed?.verdict?.passed, true);
+  } finally {
+    await session.close();
   }
 });

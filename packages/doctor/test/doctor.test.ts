@@ -777,3 +777,55 @@ test('runDuBatch preserves completed lines on timeout and scanStorage bounds con
   await scanStorage({ dataDir: '/data', fs: instrumentedFs, activeSessionKeys: [], staleDays: 7, nowMs });
   assert.ok(peakStats > 0 && peakStats <= 32, `expected bounded stat concurrency <= 32, got ${peakStats}`);
 });
+
+test('integrations.browser reports skipped, warning when unconfigured, failing when unreachable, and passing with driver and latency', async () => {
+  assert.ok(manifest.optional?.includes('browser'));
+
+  // Skipped when browser extension is not loaded.
+  const skippedH = buildTestHarness();
+  const skippedRes = await skippedH.api.post<RetestResult>('/checks/integrations.browser/retest');
+  assert.equal(skippedRes.json.check.status, 'skipped');
+
+  const seenUrls: string[] = [];
+  let peerStatus = 200;
+  let peerBody: Record<string, unknown> = { configured: false, driver: 'crawl4ai', allowInternalUrls: false };
+  const h = buildTestHarness({
+    graph: makeExtGraph({ nodes: [...makeExtGraph().nodes, mkExtNode('browser')] }),
+    peerHandlers: {
+      browser: (url) => {
+        seenUrls.push(url);
+        return jsonRes(peerBody, peerStatus);
+      },
+    },
+  });
+
+  // Warning when backend URL is not configured, linking to browser URL field in settings.
+  const unconf = (await h.api.post<RetestResult>('/checks/integrations.browser/retest')).json.check;
+  assert.equal(seenUrls[0], 'http://browser.local/status?probe=1');
+  assert.equal(unconf.status, 'warning');
+  assert.ok(unconf.actions.some((a) => a.type === 'open_settings' && a.settingsPath === '#/settings/extensions/browser?field=url'));
+
+  // Failing when upstream health probe reports unreachable.
+  peerBody = { configured: true, driver: 'crawl4ai', reachable: false, latencyMs: 4000, error: 'HTTP 503' };
+  const down = (await h.api.post<RetestResult>('/checks/integrations.browser/retest')).json.check;
+  assert.equal(down.status, 'failing');
+  assert.ok(down.evidence?.some((e) => e.label === 'Error' && e.value.includes('HTTP 503')));
+
+  // Failing when a configured driver omits probe results (reachable missing).
+  peerBody = { configured: true, driver: 'crawl4ai', allowInternalUrls: false };
+  const unprobed = (await h.api.post<RetestResult>('/checks/integrations.browser/retest')).json.check;
+  assert.equal(unprobed.status, 'failing');
+  assert.ok(unprobed.evidence?.some((e) => e.label === 'Error' && e.value.includes('does not support health probing')));
+
+  // Failing when the browser peer endpoint itself fails.
+  peerStatus = 502;
+  const peerDown = (await h.api.post<RetestResult>('/checks/integrations.browser/retest')).json.check;
+  assert.equal(peerDown.status, 'failing');
+
+  // Passing with driver, version, and latency when healthy.
+  peerStatus = 200;
+  peerBody = { configured: true, driver: 'crawl4ai', reachable: true, latencyMs: 14, version: '0.6.2' };
+  const healthy = (await h.api.post<RetestResult>('/checks/integrations.browser/retest')).json.check;
+  assert.equal(healthy.status, 'passing');
+  assert.match(healthy.passingDetail ?? '', /crawl4ai.*v0\.6\.2.*14 ms/);
+});
