@@ -42,7 +42,7 @@ import type {
   EvalMatrix, EvalRun, EvalSubject, EvalTrack, JudgeCriteria, JudgeSubject, LeaderboardSortBy, Modality, RunStatus, TasteScopeType,
 } from './types.ts';
 import { buildV2Routes } from './v2-routes.ts';
-import { createVisualRenderer, type VisualRenderer } from './visual-render.ts';
+import { createPeerVisualRenderer, createVisualRenderer, type VisualRenderer } from './visual-render.ts';
 
 const TERMINAL_RUN_STATUSES = new Set<RunStatus>(['completed', 'failed', 'cancelled']);
 const MODELS_CACHE_MS = 60_000;
@@ -83,17 +83,23 @@ function resolveSessionsDir(settings: EvalSettings, dbPath: string): string | un
   return settings.sessionsDir ?? (dbPath === ':memory:' ? undefined : join(blobDirFor(dbPath)!, '..', 'eval-sessions'));
 }
 
-function resolveVisualRenderer(settings: EvalSettings, env: Record<string, string | undefined>, dbPath: string, deps: EvalAppDeps): VisualRenderer | undefined {
+function resolveVisualRenderer(settings: EvalSettings, ctx: AppContext, deps: EvalAppDeps): VisualRenderer | undefined {
   if (deps.renderVisual) return deps.renderVisual;
-  if (!settings.visualRendererUrl) return undefined;
-  const tokenEnv = settings.visualRendererTokenEnv ?? 'CRAWL4AI_API_TOKEN';
-  const cacheDir = dbPath === ':memory:' ? undefined : join(blobDirFor(dbPath)!, '..', 'eval-visual-cache');
-  return createVisualRenderer({
-    remoteUrl: settings.visualRendererUrl,
-    token: env[tokenEnv],
-    fetch: deps.upstreamFetch,
-    cacheDir,
-  });
+  const cacheDir = ctx.dbPath === ':memory:' ? undefined : join(blobDirFor(ctx.dbPath)!, '..', 'eval-visual-cache');
+  if (settings.visualRendererUrl) {
+    const tokenEnv = settings.visualRendererTokenEnv ?? 'CRAWL4AI_API_TOKEN';
+    return createVisualRenderer({
+      remoteUrl: settings.visualRendererUrl,
+      token: ctx.env[tokenEnv],
+      fetch: deps.upstreamFetch,
+      cacheDir,
+    });
+  }
+  const browserSettings = ctx.deployment.extensions?.browser?.settings as { url?: unknown } | undefined;
+  if (ctx.peerFetch && typeof browserSettings?.url === 'string' && browserSettings.url.trim()) {
+    return createPeerVisualRenderer({ peerFetch: ctx.peerFetch('browser'), cacheDir });
+  }
+  return undefined;
 }
 
 /** First-class Quack Eval extension app mounted at `/apps/eval`. */
@@ -287,7 +293,7 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     store, sessionsDir, readAbOutput: deps.readAbOutput, listCandidateModelKeys: () => listActiveModelKeys('agent'),
     coinFlip: deps.blindCoinFlip, now, onHumanVote: (_p: AbPreference, suiteId?: string) => taste.maybeAutoRefresh(suiteId),
   };
-  const renderVisual = resolveVisualRenderer(settings, ctx.env, ctx.dbPath, deps);
+  const renderVisual = resolveVisualRenderer(settings, ctx, deps);
   const abJobs = createAbJobManager({ store, modelsOf, sessionsDir, readAbOutput: deps.readAbOutput, renderVisual, now });
   const baseline = createBaselineRefreshManager({
     store, now, listCandidateModelKeys: () => listActiveModelKeys('agent'),

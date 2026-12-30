@@ -22,7 +22,7 @@ const OLD_ENV: Record<string, string[] | ((config: unknown) => string[])> = {
 const agentsDir = new URL('../../../agents/', import.meta.url);
 
 test('the manifest-built catalog has the old entry names and deployment env', () => {
-  assert.deepEqual(Object.keys(catalog).sort(), ['automations', 'codemode', 'coding', 'contracts', 'delivery', 'doctor', 'github', 'google', 'home', 'homelab', 'judge', 'memory', 'mockups', 'news', 'remarkable', 'research', 'skills', 'sleeper', 'subagent', 'tool-search', 'workflows']);
+  assert.deepEqual(Object.keys(catalog).sort(), ['automations', 'browser', 'codemode', 'coding', 'contracts', 'delivery', 'doctor', 'github', 'google', 'home', 'homelab', 'judge', 'memory', 'mockups', 'news', 'remarkable', 'research', 'skills', 'sleeper', 'subagent', 'tool-search', 'workflows']);
   assert.equal(catalog.judge.configSource, 'current');
   assert.equal(catalog.workflows.configSource, 'current');
   assert.equal(catalog.coding.configSource, undefined);

@@ -4,14 +4,13 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { mapLimit } from '@quack/sdk';
+import { captureCrawl4aiScreenshot, mapLimit, VISUAL_VIEWPORT_DIMS, type VisualColorScheme, type VisualViewport } from '@quack/sdk';
 import { sha256 } from './blobs.ts';
-import { inferModality, renderA2uiPreviewHtml, wrapSandboxHtml } from './modality.ts';
+import { inferModality, renderA2uiBodyHtml, renderA2uiPreviewHtml, wrapSandboxHtml } from './modality.ts';
+
+export type { VisualColorScheme, VisualViewport };
 
 const execFileAsync = promisify(execFile);
-
-export type VisualViewport = 'desktop' | 'mobile';
-export type VisualColorScheme = 'light' | 'dark';
 
 export type VisualCapture = {
   viewport: VisualViewport;
@@ -35,11 +34,6 @@ export type RemoteVisualRendererOptions = {
   fetch?: typeof fetch;
   timeoutMs?: number;
   cacheDir?: string;
-};
-
-const VIEWPORT_DIMS: Record<VisualViewport, { width: number; height: number }> = {
-  desktop: { width: 1280, height: 900 },
-  mobile: { width: 390, height: 844 },
 };
 
 const CHROMIUM_CANDIDATES = ['chromium', 'chromium-browser', 'google-chrome'];
@@ -90,7 +84,7 @@ async function captureWithChromium(
   viewport: VisualViewport,
   signal?: AbortSignal,
 ): Promise<boolean> {
-  const { width, height } = VIEWPORT_DIMS[viewport];
+  const { width, height } = VISUAL_VIEWPORT_DIMS[viewport];
   try {
     await execFileAsync(bin, [
       '--headless=new',
@@ -106,37 +100,6 @@ async function captureWithChromium(
   }
 }
 
-async function captureWithCrawl4ai(
-  baseUrl: string,
-  html: string,
-  viewport: VisualViewport,
-  colorScheme: VisualColorScheme,
-  opts: { token?: string; doFetch: typeof fetch; timeoutMs: number; signal?: AbortSignal },
-): Promise<VisualCapture> {
-  const { width, height } = VIEWPORT_DIMS[viewport];
-  const timeout = AbortSignal.timeout(opts.timeoutMs);
-  const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
-  const headers: Record<string, string> = { 'content-type': 'application/json' };
-  if (opts.token?.trim()) headers.authorization = `Bearer ${opts.token.trim()}`;
-  const res = await opts.doFetch(`${baseUrl}/crawl`, {
-    method: 'POST',
-    headers,
-    signal,
-    body: JSON.stringify({
-      urls: [`raw:${html}`],
-      browser_config: { type: 'BrowserConfig', params: { headless: true, text_mode: false, viewport_width: width, viewport_height: height } },
-      crawler_config: { type: 'CrawlerRunConfig', params: { screenshot: true, screenshot_wait_for: 0.1, cache_mode: 'bypass' } },
-    }),
-  });
-  if (!res.ok) throw new Error(`remote visual renderer HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`);
-  const data = (await res.json()) as { results?: Array<{ success?: boolean; screenshot?: string; error_message?: string }> };
-  const first = data.results?.[0];
-  if (!first?.success || !first.screenshot) {
-    throw new Error(`remote visual renderer failed: ${first?.error_message ?? 'missing screenshot in response'}`);
-  }
-  return { viewport, colorScheme, mimeType: 'image/png', base64: first.screenshot };
-}
-
 function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return promise;
   if (signal.aborted) return Promise.reject(signal.reason ?? new Error('aborted'));
@@ -150,40 +113,74 @@ function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   });
 }
 
-/** Creates a visual screenshot renderer backed by a remote Crawl4AI service when configured, else local Chromium. */
-export function createVisualRenderer(opts: RemoteVisualRendererOptions = {}): VisualRenderer {
-  const baseUrl = opts.remoteUrl?.trim().replace(/\/+$/, '');
-  if (!baseUrl) return renderHtmlScreenshots;
-  const doFetch = opts.fetch ?? fetch;
-  const timeoutMs = opts.timeoutMs ?? REMOTE_TIMEOUT_MS;
+function createCachedRenderer(
+  renderCapture: (rawHtml: string, viewport: VisualViewport, colorScheme: VisualColorScheme) => Promise<string>,
+  cacheDir?: string,
+): VisualRenderer {
   const inFlight = new Map<string, Promise<VisualCapture>>();
-
-  const renderOne = (html: string, viewport: VisualViewport, colorScheme: VisualColorScheme, signal?: AbortSignal): Promise<VisualCapture> => {
+  const renderOne = (rawHtml: string, cacheInput: string, viewport: VisualViewport, colorScheme: VisualColorScheme, signal?: AbortSignal): Promise<VisualCapture> => {
     if (signal?.aborted) return Promise.reject(signal.reason ?? new Error('aborted'));
-    const cacheKey = sha256(`visual-png-v1\0${colorScheme}\0${viewport}\0${html}`);
-    const hit = readCachedPng(opts.cacheDir, cacheKey);
+    const cacheKey = sha256(`visual-png-v1\0${colorScheme}\0${viewport}\0${cacheInput}`);
+    const hit = readCachedPng(cacheDir, cacheKey);
     if (hit) return Promise.resolve({ viewport, colorScheme, mimeType: 'image/png', base64: hit });
     let shared = inFlight.get(cacheKey);
     if (!shared) {
-      shared = captureWithCrawl4ai(baseUrl, html, viewport, colorScheme, { token: opts.token, doFetch, timeoutMs })
-        .then((cap) => {
-          writeCachedPng(opts.cacheDir, cacheKey, cap.base64);
-          return cap;
+      shared = renderCapture(rawHtml, viewport, colorScheme)
+        .then((base64) => {
+          writeCachedPng(cacheDir, cacheKey, base64);
+          return { viewport, colorScheme, mimeType: 'image/png', base64 };
         })
         .finally(() => { inFlight.delete(cacheKey); });
       inFlight.set(cacheKey, shared);
     }
     return raceAbort(shared, signal);
   };
-
   return async (req: VisualRenderRequest): Promise<VisualCapture[]> => {
-    const jobs: Array<{ html: string; viewport: VisualViewport; colorScheme: VisualColorScheme }> = [];
+    const jobs: Array<{ rawHtml: string; cacheInput: string; viewport: VisualViewport; colorScheme: VisualColorScheme }> = [];
     for (const colorScheme of req.colorSchemes) {
-      const html = prepareSandboxHtml(req.html, colorScheme);
-      for (const viewport of req.viewports) jobs.push({ html, viewport, colorScheme });
+      const cacheInput = prepareSandboxHtml(req.html, colorScheme);
+      for (const viewport of req.viewports) jobs.push({ rawHtml: req.html, cacheInput, viewport, colorScheme });
     }
-    return mapLimit(jobs, REMOTE_RENDER_CONCURRENCY, (j) => renderOne(j.html, j.viewport, j.colorScheme, req.signal));
+    return mapLimit(jobs, REMOTE_RENDER_CONCURRENCY, (j) => renderOne(j.rawHtml, j.cacheInput, j.viewport, j.colorScheme, req.signal));
   };
+}
+
+/** Creates a visual screenshot renderer backed by the sibling `browser` extension via `peerFetch('browser')`. */
+export function createPeerVisualRenderer(opts: { peerFetch: typeof fetch; cacheDir?: string }): VisualRenderer {
+  return createCachedRenderer(async (rawHtml, viewport, colorScheme) => {
+    const html = inferModality(undefined, undefined, rawHtml).kind === 'a2ui'
+      ? renderA2uiBodyHtml(rawHtml, colorScheme)
+      : rawHtml;
+    const res = await opts.peerFetch('http://browser.local/screenshot', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ html, viewports: [viewport], colorSchemes: [colorScheme] }),
+    });
+    if (!res.ok) throw new Error(`browser extension HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`);
+    const data = (await res.json()) as { captures?: Array<{ data?: string }> };
+    const b64 = data.captures?.[0]?.data;
+    if (!b64) throw new Error('browser extension returned no screenshot');
+    return b64;
+  }, opts.cacheDir);
+}
+
+/** Creates a visual screenshot renderer backed by a remote Crawl4AI service when configured, else local Chromium. */
+export function createVisualRenderer(opts: RemoteVisualRendererOptions = {}): VisualRenderer {
+  const baseUrl = opts.remoteUrl?.trim().replace(/\/+$/, '');
+  if (!baseUrl) return renderHtmlScreenshots;
+  const doFetch = opts.fetch ?? fetch;
+  const timeoutMs = opts.timeoutMs ?? REMOTE_TIMEOUT_MS;
+  return createCachedRenderer(
+    async (rawHtml, viewport, colorScheme) => (await captureCrawl4aiScreenshot({
+      baseUrl,
+      target: `raw:${prepareSandboxHtml(rawHtml, colorScheme)}`,
+      viewport,
+      token: opts.token,
+      doFetch,
+      timeoutMs,
+    })).base64,
+    opts.cacheDir,
+  );
 }
 
 /** Renders HTML or A2UI artifacts to PNG screenshots using local headless Chromium when available. */

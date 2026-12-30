@@ -110,7 +110,7 @@ const EVAL_PAGES: PageRoute[] = [
 export const manifest: ExtensionManifest = {
   name: 'eval',
   description: 'Replays recorded sessions to benchmark models and prompts',
-  optional: ['capacity'],
+  optional: ['capacity', 'browser'],
   settings: settingsProblems,
   configSchema: EVAL_CONFIG_SCHEMA,
   pages: EVAL_PAGES,

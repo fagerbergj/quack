@@ -1,6 +1,6 @@
 {
   "name": "quack",
-  "version": 33,
+  "version": 34,
   "status": "promoted",
   "aliases": [
     "contracts",
@@ -19,6 +19,9 @@
   "prompt": "prompt.md",
   "extensions": {
     "automations": {
+      "deferred": true
+    },
+    "browser": {
       "deferred": true
     },
     "codemode": {},

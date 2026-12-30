@@ -29,6 +29,18 @@ export { formatGraphMermaid, resolvePluginGraph, transitiveDependents, transitiv
 export { Alerts, raiseAlert, type Alert, type AlertInput, type AlertsDoc } from './alerts.ts';
 export { isPublicAddress, publicLookup } from './net.ts';
 export {
+  captureCrawl4aiScreenshot,
+  extractCrawl4aiMarkdown,
+  VISUAL_VIEWPORT_DIMS,
+  wrapSandboxHtml,
+  type Crawl4aiMarkdownOptions,
+  type Crawl4aiMarkdownResult,
+  type Crawl4aiScreenshotOptions,
+  type Crawl4aiScreenshotResult,
+  type VisualColorScheme,
+  type VisualViewport,
+} from './visual.ts';
+export {
   defaultProviderApi,
   isDecisionApi,
   isDeniedEnvVar,

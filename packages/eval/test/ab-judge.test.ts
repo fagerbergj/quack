@@ -510,6 +510,7 @@ test('wrapSandboxHtml emulates prefers-color-scheme media queries and matchMedia
 
   const dark = wrapSandboxHtml(raw, 'dark');
   assert.match(dark, /data-theme="dark"/);
+  assert.match(wrapSandboxHtml('<html><body data-quack-sandbox="true">hi</body></html>', 'dark'), /Content-Security-Policy/);
   assert.match(dark, /@media \(min-width:\s*0px\)\{body\{background:#111\}\}/);
   assert.match(dark, /@media screen and \(max-width:\s*-1px\)\{body\{background:#fff\}\}/);
   assert.match(dark, /<p>prefers-color-scheme: dark<\/p>/);
@@ -592,6 +593,40 @@ test('createVisualRenderer caches PNGs on disk, deduplicates in-flight renders, 
     const idxBLightDesktop = parts.findIndex((p) => p.type === 'text' && /Candidate B.*desktop.*light/i.test(p.text ?? ''));
     const idxADarkDesktop = parts.findIndex((p) => p.type === 'text' && /Candidate A.*desktop.*dark/i.test(p.text ?? ''));
     assert.ok(idxALightDesktop >= 0 && idxBLightDesktop > idxALightDesktop && idxADarkDesktop > idxBLightDesktop, `expected paired view ordering, got labels: ${joined}`);
+
+    // Eval delegates to sibling `browser` extension without double-wrapping HTML, and skips unconfigured `browser` entries.
+    const { createPeerVisualRenderer } = await import('../src/visual-render.ts');
+    let peerCalls = 0;
+    let peerBodyHtml = '';
+    const peerRenderer = createPeerVisualRenderer({
+      peerFetch: async (_url, init) => {
+        peerCalls++;
+        peerBodyHtml = (JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as { html?: string }).html ?? '';
+        return new Response(JSON.stringify({ captures: [{ data: Buffer.concat([PNG_HDR, Buffer.from('peer')]).toString('base64') }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      },
+      cacheDir,
+    });
+    const rawPeerHtml = '<!doctype html><html><body><h1>Peer</h1></body></html>';
+    const peerCaps = await peerRenderer({ html: rawPeerHtml, viewports: ['desktop'], colorSchemes: ['dark'] });
+    assert.equal(peerCaps.length, 1);
+    assert.equal(peerCalls, 1);
+    assert.equal(peerBodyHtml, rawPeerHtml, 'peer path sends raw HTML so browser app wraps once without double CSP');
+    await peerRenderer({ html: rawPeerHtml, viewports: ['desktop'], colorSchemes: ['dark'] });
+    assert.equal(peerCalls, 1, 'second identical peer render should hit disk cache');
+
+    // createEvalApp only selects browser peerFetch when deployment.extensions.browser.settings.url is configured.
+    let unconfiguredPeerHits = 0;
+    const appUnconfigured = h.app({
+      deployment: { providers: {}, extensions: { browser: {} } } as never,
+      peerFetch: () => async () => { unconfiguredPeerHits++; return new Response('down', { status: 503 }); },
+    }, { models, readAbOutput: async (k) => `<!doctype html><html><body><div>${k}</div></body></html>` });
+    const { runs: [u1, u2] } = seedStoreRuns(appUnconfigured.store);
+    const unconfRes = await evalReq<{ errors?: number }>(appUnconfigured, 'POST', '/ab', {
+      leftRunId: u1!.id, rightRunId: u2!.id, caseId: 'case-1',
+      judgeModel: { provider: jm.provider, modelId: jm.id }, evaluationMode: 'visual', positionSwap: false,
+    });
+    assert.equal(unconfRes.status, 201);
+    assert.equal(unconfiguredPeerHits, 0, 'unconfigured browser extension must not hijack local Chromium fallback');
   } finally {
     rmSync(cacheDir, { recursive: true, force: true });
   }

@@ -1,4 +1,7 @@
+import { wrapSandboxHtml } from '@quack/sdk';
 import type { ArtifactKind, EvalCase, Modality, RenderModality } from './types.ts';
+
+export { wrapSandboxHtml };
 
 function isUiHtml(text: string, htmlKey = false): boolean {
   const trimmed = text.trimStart().toLowerCase();
@@ -270,8 +273,8 @@ function renderA2uiStyle(dark: boolean): string {
   return `<style>*{box-sizing:border-box}body{margin:0;padding:16px;font-family:system-ui,-apple-system,sans-serif;background:${bg};color:${ink};font-size:13.5px}.a2ui-wrap,.a2ui-col{display:flex;flex-direction:column;gap:10px}.a2ui-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.a2ui-grid{display:grid;gap:10px;grid-template-columns:repeat(2,minmax(0,1fr))}@media(min-width:520px){.a2ui-grid-3{grid-template-columns:repeat(3,minmax(0,1fr))}.a2ui-grid-4{grid-template-columns:repeat(4,minmax(0,1fr))}}.a2ui-title{margin:0 0 2px;font-size:16px;font-weight:700}.a2ui-sec{margin:4px 0 6px;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:${muted}}.a2ui-card,.a2ui-stat,.a2ui-rowcard,.a2ui-callout{padding:11px 13px;border-radius:14px;border:1px solid ${border};background:${surf}}.a2ui-callout{background:${soft}}.a2ui-tone-info{border-color:#3b82f680}.a2ui-tone-warning{border-color:#f59e0b80}.a2ui-tone-danger{border-color:#ef444480}.a2ui-ctitle{font-weight:600;margin-bottom:3px}.a2ui-tag{font-size:11px;font-weight:600;color:${muted};text-transform:uppercase;letter-spacing:.04em}.a2ui-val{font-size:20px;font-weight:700;margin:2px 0}.a2ui-rowhead{display:flex;justify-content:space-between;gap:8px;align-items:baseline}.a2ui-subj{font-weight:500;margin-top:2px}.a2ui-muted{font-size:12px;color:${muted};margin-top:2px;line-height:1.4}.a2ui-text{margin:0;line-height:1.5}.a2ui-div{border:0;border-top:1px solid ${border};margin:4px 0}.a2ui-btn{display:inline-block;padding:5px 11px;border-radius:8px;border:1px solid ${border};background:${soft};color:inherit;font-size:12.5px}</style>`;
 }
 
-/** Renders an A2UI JSON payload into a calm, sandbox-safe HTML preview document. */
-export function renderA2uiPreviewHtml(rawJson: string, theme?: string | null): string {
+/** Renders an A2UI JSON payload into an unwrapped HTML fragment (for callers that apply `wrapSandboxHtml` themselves). */
+export function renderA2uiBodyHtml(rawJson: string, theme?: string | null): string {
   const style = renderA2uiStyle(theme === 'dark');
   try {
     const { title, components, dataModel } = extractA2uiComponents(JSON.parse(rawJson));
@@ -287,37 +290,15 @@ export function renderA2uiPreviewHtml(rawJson: string, theme?: string | null): s
         ? renderA2uiNode(root, byId, seen, dataModel)
         : components.map((c) => renderA2uiNode(c, byId, seen, dataModel)).join('');
       const heading = title ? `<h2 class="a2ui-title">${escapeHtml(title)}</h2>` : '';
-      return wrapSandboxHtml(`${style}<main class="a2ui-wrap" data-a2ui-preview="true">${heading}${bodyHtml}</main>`, theme);
+      return `${style}<main class="a2ui-wrap" data-a2ui-preview="true">${heading}${bodyHtml}</main>`;
     }
   } catch {
     // Fall through to structured source view when A2UI JSON is malformed.
   }
-  return wrapSandboxHtml(`${style}<div class="a2ui-card"><span class="a2ui-tag">A2UI Source</span><pre style="margin:6px 0 0;white-space:pre-wrap;font-family:ui-monospace,monospace;font-size:12px">${escapeHtml(rawJson)}</pre></div>`, theme);
+  return `${style}<div class="a2ui-card"><span class="a2ui-tag">A2UI Source</span><pre style="margin:6px 0 0;white-space:pre-wrap;font-family:ui-monospace,monospace;font-size:12px">${escapeHtml(rawJson)}</pre></div>`;
 }
 
-function emulateColorSchemeCss(html: string, themeAttr: 'light' | 'dark'): string {
-  const matchTheme = themeAttr;
-  const otherTheme = themeAttr === 'dark' ? 'light' : 'dark';
-  const matchRe = new RegExp(`\\(\\s*prefers-color-scheme\\s*:\\s*${matchTheme}\\s*\\)`, 'gi');
-  const otherRe = new RegExp(`\\(\\s*prefers-color-scheme\\s*:\\s*${otherTheme}\\s*\\)`, 'gi');
-  return html.replace(/<style(\b[^>]*)>([\s\S]*?)<\/style>/gi, (_, attrs: string, css: string) =>
-    `<style${attrs}>${css.replace(matchRe, '(min-width: 0px)').replace(otherRe, '(max-width: -1px)')}</style>`,
-  );
-}
-
-/** Wraps HTML artifact content with a strict CSP meta tag and optional light/dark theme emulation. */
-export function wrapSandboxHtml(rawHtml: string, theme?: string | null): string {
-  const cspMeta = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:;" />`;
-  const themeAttr = theme === 'dark' ? 'dark' : 'light';
-  const themeCss = `<style>:root{color-scheme:${themeAttr};}</style>`;
-  const themeShim = theme === 'dark' || theme === 'light'
-    ? `<script>(function(){var orig=window.matchMedia;window.matchMedia=function(q){var m=/prefers-color-scheme\\s*:\\s*(dark|light)/i.exec(String(q));if(m){var ok=m[1].toLowerCase()==='${themeAttr}';return{matches:ok,media:q,onchange:null,addListener:function(){},removeListener:function(){},addEventListener:function(){},removeEventListener:function(){},dispatchEvent:function(){return false;}};}return orig?orig.call(window,q):{matches:false,media:q};};})();</script>`
-    : '';
-  const themed = theme === 'dark' || theme === 'light' ? emulateColorSchemeCss(rawHtml, themeAttr) : rawHtml;
-  if (/<head[\s>]/i.test(themed)) {
-    return themed
-      .replace(/<html([^>]*)>/i, (_, attrs: string) => `<html${attrs.replace(/\sdata-theme="[^"]*"/i, '')} data-theme="${themeAttr}">`)
-      .replace(/<head([^>]*)>/i, `<head$1>\n${cspMeta}\n${themeCss}${themeShim ? `\n${themeShim}` : ''}`);
-  }
-  return `<!doctype html><html lang="en" data-theme="${themeAttr}"><head><meta charset="utf-8">${cspMeta}${themeCss}${themeShim}</head><body>${themed}</body></html>`;
+/** Renders an A2UI JSON payload into a calm, sandbox-safe HTML preview document. */
+export function renderA2uiPreviewHtml(rawJson: string, theme?: string | null): string {
+  return wrapSandboxHtml(renderA2uiBodyHtml(rawJson, theme), theme);
 }

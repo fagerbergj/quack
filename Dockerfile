@@ -8,6 +8,7 @@ FROM node:26.15.1-trixie-slim AS manifests
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY packages/automations/package.json packages/automations/
+COPY packages/browser/package.json packages/browser/
 COPY packages/capacity/package.json packages/capacity/
 COPY packages/catalog/package.json packages/catalog/
 COPY packages/cli/package.json packages/cli/
