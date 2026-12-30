@@ -9,7 +9,7 @@ import type { DecisionModelRef, ModelRef } from './resolve.ts';
 import type { Rubric } from './rubric.ts';
 
 /** An agent's `extensions.judge`: the judge is on for that agent, with these settings. */
-export type JudgeConfig = { maxRevisions?: number; decisionModel?: DecisionModelRef; judgeModel?: ModelRef };
+export type JudgeConfig = { maxRevisions?: number; decisionModel?: DecisionModelRef; judgeModel?: ModelRef; escalationConcurrency?: number };
 
 /** How one artifact kind is judged. */
 export type Judged = {
@@ -38,7 +38,7 @@ const JUDGE_TIMEOUT_MS = 60 * 60_000;
 
 const toolOf = (kind: string) => artifactKind(kind)?.tool;
 
-const optionsFor = (kind: string, how: Judged, config: JudgeConfig): JudgeOptions => ({ kind, rubric: how.rubric, declaration: how.declaration, inputs: how.inputs, maxRevisions: config.maxRevisions ?? 2, decisionModel: config.decisionModel, judgeModel: config.judgeModel, reuse: true });
+const optionsFor = (kind: string, how: Judged, config: JudgeConfig): JudgeOptions => ({ kind, rubric: how.rubric, declaration: how.declaration, inputs: how.inputs, maxRevisions: config.maxRevisions ?? 2, decisionModel: config.decisionModel, judgeModel: config.judgeModel, escalationConcurrency: config.escalationConcurrency, reuse: true });
 
 async function verdictFor(api: ToolExecutionApi, ctx: Context, how: Judged, config: JudgeConfig, sealed: SealedArtifact): Promise<GateVerdict> {
   const refused = await how.refuse?.(api, ctx);
@@ -166,10 +166,11 @@ const ref = (v: unknown, cap: boolean) => v === undefined || (isObject(v) && typ
 export function configProblems(config: unknown): string[] {
   if (config === undefined) return [];
   if (!isObject(config)) return ['judge must be an object'];
-  const known = ['maxRevisions', 'decisionModel', 'judgeModel'];
+  const known = ['maxRevisions', 'decisionModel', 'judgeModel', 'escalationConcurrency'];
   return [
     ...Object.keys(config).filter((k) => !known.includes(k)).map((k) => `judge.${k} is not a judge setting; known: ${known.join(', ')}`),
     ...(countOk(config.maxRevisions, 0) ? [] : ['judge.maxRevisions must be a non-negative integer']),
+    ...(countOk(config.escalationConcurrency, 1) ? [] : ['judge.escalationConcurrency must be a positive integer']),
     ...(ref(config.decisionModel, true) ? [] : ['judge.decisionModel must be { provider, modelId, maxInputTokens }']),
     ...(ref(config.judgeModel, false) ? [] : ['judge.judgeModel must be { provider, modelId }']),
   ];

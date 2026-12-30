@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
 import { stopChild, untilSettled } from '../src/index.ts';
+import { nextPollMs, POLL_INITIAL_MS, POLL_MAX_MS } from '../src/driver.ts';
 
 // Answers each POST with the next scripted [status, body]; 'drop' destroys the connection instead.
 async function runtimeStub(answers: Array<[number, unknown] | 'drop'>) {
@@ -39,6 +40,31 @@ test('an error status from /invocations is a harness failure, not an unanswered 
     await assert.rejects(untilSettled({ url: s.url }, inv, later(), undefined, 0), message);
     s.close();
   }
+});
+
+test('adaptive polling starts at 250ms, ramps up to 1000ms cap, and resets on status progress', async () => {
+  assert.equal(POLL_INITIAL_MS, 250);
+  assert.equal(POLL_MAX_MS, 1_000);
+  assert.equal(nextPollMs(250, false), 375);
+  assert.equal(nextPollMs(1000, true), 250);
+
+  const s = await runtimeStub([
+    [202, { status: 'queued' }],
+    [202, { status: 'queued' }],
+    [202, { status: 'queued' }],
+    [202, { status: 'queued' }],
+    [202, { status: 'queued' }],
+    [202, { status: 'placed' }],
+    [202, { status: 'placed' }],
+    [200, { status: 'done', answer: 'fast' }],
+  ]);
+  const delays: number[] = [];
+  const res = await untilSettled({ url: s.url }, inv, later(), undefined, undefined, undefined, undefined, async (ms) => {
+    delays.push(ms);
+  });
+  assert.deepEqual(res, { status: 'done', answer: 'fast' });
+  assert.deepEqual(delays, [250, 375, 563, 845, 1000, 250, 375], 'ramps up to 1000ms and resets to 250ms when status changes');
+  s.close();
 });
 
 test('a run that never settles ends at the deadline', async () => {

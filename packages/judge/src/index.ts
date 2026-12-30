@@ -35,7 +35,12 @@ export type JudgeOptions = {
   judgeModel?: ModelRef;
   /** Item reuse: an item whose question and evidence match one this session already decided takes that answer instead of asking; off when absent. */
   reuse?: boolean;
+  /** Max concurrent judge-model escalations; defaults to DEFAULT_ESCALATION_CONCURRENCY. */
+  escalationConcurrency?: number;
 };
+
+/** Default concurrent judge-model escalations; Clef stays serialized at 1. */
+export const DEFAULT_ESCALATION_CONCURRENCY = 3;
 
 /** Which cap released a failing version: `revisions`, maxRevisions rounds whose model checks ran; `gates`, MAX_GATE_ROUNDS rounds in a row stopped at a failed code gate. */
 export type Cap = 'revisions' | 'gates';
@@ -260,8 +265,11 @@ function holds(byKey: Map<string, Plan>): Hold & { expect: (items: Item[]) => vo
   return { expect, heard, ready: (u, c) => groups.get(of(u, c))?.promise };
 }
 
-// Escalations go one at a time, as the session's slot carries one call, so a queued one rechecks need() when its turn comes.
-// Decision-model requests are not gated by the slot; they keep their own limit of one.
+const ridesSessionSlot = (judgeModel: ModelRef | undefined, agentModel: ModelRef | undefined) =>
+  !judgeModel || (agentModel !== undefined && judgeModel.provider === agentModel.provider);
+
+// Escalations run concurrently up to escalationConcurrency; session-slot riding applies only when using the session's model provider.
+// Decision-model requests keep their own limit of one because Clef handles one request at a time.
 async function modelResults(api: ToolExecutionApi, opts: JudgeOptions, built: BuiltEvidence, memo: string, ctx: Context, code: CheckResult[], reuse?: Reuse, report?: Report): Promise<CheckResult[]> {
   const plans = planChecks(opts.rubric, opts.declaration, built);
   const byKey = new Map(plans.map((p) => [p.key, p]));
@@ -272,7 +280,8 @@ async function modelResults(api: ToolExecutionApi, opts: JudgeOptions, built: Bu
     for (const a of asked) inFlight.set(a.check.id, (inFlight.get(a.check.id) ?? 0) + n);
     live?.poke();
   };
-  const settings = { ref: opts.decisionModel, judgeModel: opts.judgeModel, memo, clef: limiter(1), escalations: limiter(1), hold: holds(byKey), busy };
+  const concurrency = Math.max(1, Math.floor(opts.escalationConcurrency ?? DEFAULT_ESCALATION_CONCURRENCY));
+  const settings = { ref: opts.decisionModel, judgeModel: opts.judgeModel, memo, clef: limiter(1), escalations: limiter(concurrency), hold: holds(byKey), busy };
   const tally = async ({ unit, check, answer }: Answered) => {
     const p = byKey.get(check.id)!;
     p.left--;
@@ -290,9 +299,10 @@ async function modelResults(api: ToolExecutionApi, opts: JudgeOptions, built: Bu
   const items = reuse ? reuseItems(itemsOf(plans), byKey, reuse) : itemsOf(plans);
   settings.hold.expect(items);
   live?.poke();
-  // The round's model calls ride the session's own capacity slot.
+  const runGroups = () => Promise.all(pack(items, opts.decisionModel?.maxInputTokens).map((group) => answerItems(api, settings, group, ctx, tally, need)));
   try {
-    await inSessionSlot(() => Promise.all(pack(items, opts.decisionModel?.maxInputTokens).map((group) => answerItems(api, settings, group, ctx, tally, need))));
+    const agentModel = opts.judgeModel ? await Promise.resolve().then(() => api.agent?.(ctx)).then((a) => a?.model, () => undefined) : undefined;
+    await (ridesSessionSlot(opts.judgeModel, agentModel) ? inSessionSlot(runGroups) : runGroups());
   } finally {
     await live?.stop();
   }

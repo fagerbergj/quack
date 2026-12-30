@@ -685,6 +685,48 @@ test('a busy session whose process is gone without a restart is woken by the swe
   assert.equal(fleet.wakes.get('sleeper:trends'), fleet.now() - 1000, 'the busy marker stays on disk while it runs');
 });
 
+test('a slow wake does not block unrelated session wakes or idle sweeps, and rewakeLost does not duplicate it', async () => {
+  const fleet = await fakeFleet(() => ({ status: 'Healthy', waitingOnHuman: false, wake: {} }));
+  const releaseSlow = Promise.withResolvers<void>();
+  let slowEnsures = 0;
+  const origEnsure = fleet.driver.ensure.bind(fleet.driver);
+  fleet.driver.ensure = async (key: string) => {
+    if (key === 'research:slow') {
+      slowEnsures++;
+      await releaseSlow.promise;
+    }
+    return origEnsure(key);
+  };
+  const now0 = fleet.now();
+  fleet.wakes.set('research:slow', now0 + 1_000);
+  fleet.wakes.set('research:fast', now0 + 1_000);
+  const server = fleet.start();
+  await server.sweep();
+
+  // Start an unrelated idle session that should be stopped by a sweep while `research:slow` is still booting.
+  await origEnsure('research:idle');
+  fleet.log.length = 0;
+
+  fleet.advance(1_000);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(slowEnsures, 1, 'slow wake started');
+  assert.deepEqual(fleet.log, ['start research:fast'], 'fast wake completed while slow wake is still booting');
+  assert.equal(fleet.wakes.has('research:fast'), false);
+  assert.equal(fleet.wakes.has('research:slow'), true);
+
+  // Advance past idleMs and sweep while `research:slow` is still blocked in driver.ensure.
+  fleet.advance(600_000);
+  await server.sweep();
+  assert.ok(fleet.log.includes('stop research:idle'), 'sweep ran without blocking on slow wake');
+  assert.equal(slowEnsures, 1, 'sweep did not duplicate the in-flight slow wake');
+
+  // Release the slow wake and verify it finishes cleanly.
+  releaseSlow.resolve();
+  await new Promise((r) => setImmediate(r));
+  assert.ok(fleet.log.includes('start research:slow'));
+  assert.equal(fleet.wakes.has('research:slow'), false);
+});
+
 test('a session that never answers /ping is left at the deadline, and the sweep goes on', async () => {
   let answer = true;
   const fleet = await fakeFleet((now) => (answer ? { status: 'Healthy', waitingOnHuman: false, wake: {}, now } : undefined));

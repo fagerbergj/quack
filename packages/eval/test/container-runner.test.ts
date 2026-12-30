@@ -134,3 +134,51 @@ test('runContainerTrial launches via docker-gate with eval-sessions subpath, pro
   const offlineEnv = parseEnv(gate.created[1]!.body.Env as string[]);
   assert.deepEqual([offlineEnv.HTTP_PROXY, offlineEnv.QUACK_EXA_API_KEY], [undefined, 'eval-vcr']);
 });
+
+test('runContainerTrial measures activeMs strictly around drive() excluding container boot and stop teardown', async () => {
+  const dir = dirs.make('quack-eval-timing-');
+  const sessionKey = 'eval:run_timing:case_1:0';
+  const sessionDir = join(dir, 'eval-sessions', sessionDirName(sessionKey));
+  mkdirSync(sessionDir, { recursive: true });
+
+  let clock = Date.now();
+  const gate = await startGate({ image: 'quack:pinned', runtime: 'runsc', network: 'quack-sessions', data: { volume: 'quack-data' } });
+  const timedApi: typeof gate.api = async (method, path, body) => {
+    if (path.startsWith('/containers/create')) clock += 3_000; // 3s container create/boot
+    if (path.includes('/stop')) clock += 10_000; // 10s stop?t=10 teardown
+    return gate.api(method, path, body);
+  };
+  let pingCalls = 0;
+  const runtime = await listenServer((req, res) => {
+    if (req.url === '/ping') {
+      pingCalls++;
+      if (pingCalls === 1) { clock += 2_000; return void res.writeHead(503).end(); }
+      return void res.writeHead(200).end('ok');
+    }
+    if (req.url === '/invocations') {
+      clock += 1_500; // 1.5s actual drive() execution
+      return void res.writeHead(200, { 'content-type': 'application/json' }).end('{"status":"done","answer":"ok"}');
+    }
+    res.writeHead(404).end();
+  });
+  cleanups.push(runtime.close);
+
+  const hostEnv: NodeJS.ProcessEnv = {
+    QUACK_SESSION_DRIVER: 'docker', QUACK_SESSION_IMAGE: 'quack:pinned', QUACK_SESSION_RUNTIME: 'runsc',
+    QUACK_SESSION_NETWORK: 'quack-sessions', QUACK_DATA_VOLUME: 'quack-data',
+    QUACK_SESSION_DISTRIBUTOR_URL: 'http://127.0.0.1:8081', QUACK_SESSION_EGRESS_PROXY: 'http://10.213.0.3:3128',
+  };
+  const out = await runContainerTrial({
+    sessionKey, sessionDir,
+    body: { agentKind: 'reviewer', inputs: ['Go'], fixture: { docs: {} } },
+    env: {},
+    deployment: { providers: { local: { baseUrl: 'http://127.0.0.1:1/v1' } } } as never,
+    environment: { networkMode: 'strict-offline' },
+    writeAgent: (outDir) => { mkdirSync(outDir, { recursive: true }); writeFileSync(join(outDir, 'agent.json'), '{}'); },
+    deadline: clock + 60_000, now: () => clock, hostEnv,
+    seams: { api: timedApi, bindHost: '127.0.0.1', urlFor: () => runtime.url, sleep: async () => {} },
+  });
+  assert.equal(out.error, undefined);
+  assert.equal(out.activeMs, 1_500, 'activeMs excludes 5s boot and 10s stop teardown');
+  assert.equal(out.wallMs, 16_500, 'wallMs preserves full boot + drive + teardown duration');
+});

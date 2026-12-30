@@ -46,6 +46,8 @@ export function createDistributor(driver: HostDriver, opts: { idleMs?: number; w
   const repicked = new Set<string>();
   // Consecutive failed wakes per session, for the retry backoff and so a failure streak is logged once.
   const wakeFailures = new Map<string, number>();
+  // Per-key in-flight wakes: driver.ensure runs outside `maintain` so one slow boot never blocks other wakes or sweeps.
+  const waking = new Map<string, Promise<void>>();
   let draining = false;
   const idleMs = opts.idleMs ?? 10 * 60_000;
   const idle = (key: string) => !holds.get(key) && now() - (lastUse.get(key) ?? 0) >= idleMs;
@@ -68,8 +70,16 @@ export function createDistributor(driver: HostDriver, opts: { idleMs?: number; w
     wakeTimers.set(key, setTimer(() => {
       wakeTimers.delete(key);
       if (now() < at) return arm(key, at);
-      void maintain(() => wake(key));
+      void startWake(key);
     }, Math.min(Math.max(0, at - now()), MAX_TIMER_MS)));
+  }
+
+  function startWake(key: string): Promise<void> {
+    const prev = waking.get(key);
+    const run = prev ? prev.then(() => wake(key), () => wake(key)) : wake(key);
+    const tracked = run.finally(() => { if (waking.get(key) === tracked) waking.delete(key); });
+    waking.set(key, tracked);
+    return tracked;
   }
 
   // A due wake is retried with backoff until it succeeds or the session is gone.
@@ -81,11 +91,13 @@ export function createDistributor(driver: HostDriver, opts: { idleMs?: number; w
   }
 
   async function wake(key: string) {
-    await stopping.get(key)?.catch(() => {});
-    await removing.get(key);
+    if (stopping.has(key)) await stopping.get(key)?.catch(() => {});
+    if (removing.has(key)) await removing.get(key);
+    if (draining) return;
     try {
       if ((await driver.agentOf(key)) === undefined) return void wakeFailures.delete(key);
       await driver.ensure(key);
+      if (draining) { await driver.stop(key).catch(() => {}); return; }
       // A grace period, so the next sweep does not stop the session before it has run.
       lastUse.set(key, now());
       // A busy session keeps its marker, so a crash before its next sweep still restarts it.
@@ -133,7 +145,7 @@ export function createDistributor(driver: HostDriver, opts: { idleMs?: number; w
   // A session last seen busy whose process is gone (it crashed past the driver's restart budget, or its restart failed) is due now.
   function rewakeLost() {
     const running = new Set(driver.running());
-    for (const key of marked) if (!running.has(key) && !stopping.has(key) && !wakeTimers.has(key)) retryWake(key, 'its process exited mid-run');
+    for (const key of marked) if (!running.has(key) && !stopping.has(key) && !waking.has(key) && !wakeTimers.has(key)) retryWake(key, 'its process exited mid-run');
   }
 
   async function sweepOne(key: string) {

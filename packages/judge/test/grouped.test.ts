@@ -4,7 +4,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { SetTimer } from '@earendil-works/pi-durable';
 import { gateGenerations } from '@quack/sdk';
 import { PASS_ONLY, type AggregateDecl, type CheckDecl, type Declaration } from '../src/declaration.ts';
-import { check, feedback, judged, registerSelector, registerSplitter, rejudge, type JudgeOptions, type Progress, type Rubric } from '../src/index.ts';
+import { check, DEFAULT_ESCALATION_CONCURRENCY, feedback, judged, registerSelector, registerSplitter, rejudge, type JudgeOptions, type Progress, type Rubric } from '../src/index.ts';
 import { sessionApi } from './fake-session.ts';
 
 // Each pair is [item, group, evidence?]: the item's piece is its group's claim, the evidence goes on its shared context.
@@ -180,21 +180,88 @@ test('pass-only any: reused answers count for the group, and only its fresh item
   assert.deepEqual([v2.checks[0].met, v2.checks[0].reused, seen.clef.slice(2), seen.judge], [0.5, { 'rows a1f': 1, 'rows a2f': 1 }, ['a4f', 'a3t', 'b1f'], ['b1f']]);
 });
 
-test('a round whose items all escalate puts one judge-model call in flight on the session slot at a time', async () => {
-  const flight = { now: 0, max: 0 };
+test('dedicated non-session judge models run escalations concurrently outside the session slot while Clef stays serialized', async () => {
+  const flight = { judgeNow: 0, judgeMax: 0, clefNow: 0, clefMax: 0, judgeShared: [] as boolean[] };
   const off = gateGenerations({
     before: async (provider, _signal, shared) => {
-      if (provider !== 'judge' || !shared) return;
-      flight.max = Math.max(flight.max, ++flight.now);
-      await new Promise((r) => setImmediate(r));
-      return provider;
+      if (provider === 'clef') {
+        flight.clefMax = Math.max(flight.clefMax, ++flight.clefNow);
+        await new Promise((r) => setImmediate(r));
+        return provider;
+      }
+      if (provider === 'judge') {
+        flight.judgeShared.push(shared === true);
+        flight.judgeMax = Math.max(flight.judgeMax, ++flight.judgeNow);
+        await new Promise((r) => setImmediate(r));
+        return provider;
+      }
+      return undefined;
     },
-    after: (held) => { if (held) flight.now--; },
+    after: (held) => {
+      if (held === 'clef') flight.clefNow--;
+      if (held === 'judge') flight.judgeNow--;
+    },
   });
+  const pairs: Array<[string, string]> = [['a1', 'A'], ['b1', 'B'], ['c1', 'C'], ['d1', 'D'], ['e1', 'E']];
   const { api, seen } = sessionApi(clef, () => said('no'));
-  await round(api, optsOf(declOf(grouped('any', 'share')), [['a1', 'A'], ['b1', 'B'], ['c1', 'C'], ['d1', 'D']]));
+  // Agent runs on a different provider than the dedicated judge model.
+  Object.assign(api as object, { agent: async () => ({ model: { provider: 'local', modelId: 'worker' } }) });
+  await round(api, { ...optsOf(declOf(grouped('any', 'share')), pairs), decisionModel: undefined });
   off();
-  assert.deepEqual([seen.judge.length, flight.max], [4, 1]);
+  assert.equal(seen.judge.length, 5);
+  assert.equal(flight.judgeMax, DEFAULT_ESCALATION_CONCURRENCY, 'escalations run concurrently up to default concurrency (3)');
+  assert.ok(flight.judgeShared.every((s) => s === false), 'dedicated non-session judge model does not force single-slot session riding');
+
+  // Custom escalationConcurrency=2 bounds concurrency, and Clef still stays at 1.
+  const custom = { judgeNow: 0, judgeMax: 0, clefNow: 0, clefMax: 0 };
+  const off2 = gateGenerations({
+    before: async (provider) => {
+      if (provider === 'clef') { custom.clefMax = Math.max(custom.clefMax, ++custom.clefNow); await new Promise((r) => setImmediate(r)); return provider; }
+      if (provider === 'judge') { custom.judgeMax = Math.max(custom.judgeMax, ++custom.judgeNow); await new Promise((r) => setImmediate(r)); return provider; }
+      return undefined;
+    },
+    after: (held) => { if (held === 'clef') custom.clefNow--; if (held === 'judge') custom.judgeNow--; },
+  });
+  const s2 = sessionApi(clef, () => said('no'));
+  await round(s2.api, { ...optsOf(declOf(grouped('any', 'share')), pairs), escalationConcurrency: 2 });
+  off2();
+  assert.equal(custom.clefMax, 1, 'Clef stays serialized at 1');
+  assert.equal(custom.judgeMax, 2, 'custom escalationConcurrency caps judge concurrency');
+});
+
+test('a judge model on the session provider still rides inSessionSlot for capacity-gate safety', async () => {
+  const seenShared: boolean[] = [];
+  const off = gateGenerations({
+    before: async (provider, _signal, shared) => { if (provider === 'local') seenShared.push(shared === true); return provider; },
+    after: () => {},
+  });
+  const { api } = sessionApi(clef, () => said('no'));
+  Object.assign(api as object, { agent: async () => ({ model: { provider: 'local', modelId: 'worker' } }) });
+  const opts: JudgeOptions = { ...optsOf(declOf(grouped('any', 'share')), [['a1', 'A'], ['b1', 'B']]), decisionModel: undefined, judgeModel: { provider: 'local', modelId: 'worker' }, escalationConcurrency: 1 };
+  await round(api, opts);
+  off();
+  assert.ok(seenShared.length === 2 && seenShared.every(Boolean), 'same-provider judge rides the session capacity slot');
+});
+
+test('a failing api.agent lookup does not fail judging or leak progress timers, and unset judgeModel skips api.agent for slot selection', async () => {
+  let agentCalls = 0;
+  const { api } = sessionApi(clef, () => said('no'));
+  Object.assign(api as object, {
+    agent: async () => {
+      agentCalls++;
+      throw new Error('agent lookup unavailable');
+    },
+  });
+  // Unset judgeModel skips api.agent when Clef settles everything (reuse: false isolates modelResults).
+  const settledOpts: JudgeOptions = { ...optsOf(declOf(grouped('any', 'share')), [['a1t', 'A']]), judgeModel: undefined, reuse: false };
+  const v1 = await round(api, settledOpts, 1);
+  assert.equal(v1.checks[0].met, 1);
+  assert.equal(agentCalls, 0, 'unset judgeModel does not call api.agent to decide slot riding');
+
+  // Explicit judgeModel tolerates a failing api.agent lookup and still completes cleanly.
+  const v2 = await round(api, { ...optsOf(declOf(grouped('any', 'share')), [['a1', 'A']]), reuse: false }, 2);
+  assert.equal(v2.checks[0].met, 0);
+  assert.equal(agentCalls, 1);
 });
 
 // A round through check() whose judge-model call waits on `gate`, with progress written by `details` on a clock the test moves.
