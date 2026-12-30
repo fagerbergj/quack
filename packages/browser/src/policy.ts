@@ -16,27 +16,27 @@ export type BrowserLookup = (hostname: string) => Promise<LookupAddress[]>;
 const ALLOWED_DRIVERS = new Set<string>(['crawl4ai']);
 const ALLOWED_SETTINGS_KEYS = new Set(['driver', 'url', 'allowInternalUrls']);
 
+function httpUrlProblem(raw: unknown, field: string): string | undefined {
+  if (typeof raw !== 'string') return `${field} must be a string`;
+  try {
+    const u = new URL(raw);
+    return u.protocol === 'http:' || u.protocol === 'https:' ? undefined : `${field} must use http:// or https://`;
+  } catch {
+    return `${field} must be a valid http(s) URL`;
+  }
+}
+
 /** Validates optional `extensions.browser.settings` values. */
 export function browserSettingsProblems(raw: unknown): string[] {
   if (raw === undefined) return [];
   if (!isPlainObject(raw)) return ['browser settings must be an object'];
-  const problems: string[] = [];
-  for (const key of Object.keys(raw)) {
-    if (!ALLOWED_SETTINGS_KEYS.has(key)) problems.push(`unknown browser setting "${key}"`);
-  }
+  const problems = Object.keys(raw).filter((k) => !ALLOWED_SETTINGS_KEYS.has(k)).map((k) => `unknown browser setting "${k}"`);
   if (raw.driver !== undefined && (typeof raw.driver !== 'string' || !ALLOWED_DRIVERS.has(raw.driver))) {
     problems.push('driver must be "crawl4ai"');
   }
   if (raw.url !== undefined && raw.url !== '') {
-    if (typeof raw.url !== 'string') problems.push('url must be a string');
-    else {
-      try {
-        const u = new URL(raw.url);
-        if (u.protocol !== 'http:' && u.protocol !== 'https:') problems.push('url must use http:// or https://');
-      } catch {
-        problems.push('url must be a valid http(s) URL');
-      }
-    }
+    const urlErr = httpUrlProblem(raw.url, 'url');
+    if (urlErr) problems.push(urlErr);
   }
   if (raw.allowInternalUrls !== undefined && typeof raw.allowInternalUrls !== 'boolean') {
     problems.push('allowInternalUrls must be a boolean');
@@ -46,41 +46,42 @@ export function browserSettingsProblems(raw: unknown): string[] {
 
 const defaultLookup: BrowserLookup = (hostname) => dnsLookup(hostname, { all: true });
 
-/** Validates a target URL and enforces SSRF protection unless `allowInternalUrls` is explicitly enabled. */
-export async function assertAllowedBrowserUrl(
-  rawUrl: string,
-  opts: { allowInternalUrls?: boolean; lookup?: BrowserLookup } = {},
-): Promise<string> {
+function parseTargetUrl(rawUrl: string): URL {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl.trim());
   } catch {
     throw badRequest('url must be a valid http(s) URL');
   }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw badRequest('url must use http:// or https://');
-  }
-  if (parsed.username || parsed.password) {
-    throw badRequest('url must not contain embedded credentials');
-  }
-  if (opts.allowInternalUrls) return parsed.toString();
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw badRequest('url must use http:// or https://');
+  if (parsed.username || parsed.password) throw badRequest('url must not contain embedded credentials');
+  return parsed;
+}
 
-  const host = parsed.hostname.replace(/^\[|\]$/g, '');
-  if (!host || host.toLowerCase() === 'localhost' || host.toLowerCase().endsWith('.local')) {
-    throw badRequest('url targets a non-public host');
-  }
+async function verifyPublicHost(host: string, lookup: BrowserLookup): Promise<void> {
+  const lower = host.toLowerCase();
+  if (!host || lower === 'localhost' || lower.endsWith('.local')) throw badRequest('url targets a non-public host');
   if (isIP(host)) {
     if (!isPublicAddress(host)) throw badRequest('url targets a non-public address');
-    return parsed.toString();
+    return;
   }
   let addrs: LookupAddress[];
   try {
-    addrs = await (opts.lookup ?? defaultLookup)(host);
+    addrs = await lookup(host);
   } catch {
     throw badRequest(`could not resolve host "${host}"`);
   }
-  if (!addrs.length || addrs.some((a) => !isPublicAddress(a.address))) {
-    throw badRequest('url resolves to a non-public address');
+  if (!addrs.length || addrs.some((a) => !isPublicAddress(a.address))) throw badRequest('url resolves to a non-public address');
+}
+
+/** Validates a target URL and enforces SSRF protection unless `allowInternalUrls` is explicitly enabled. */
+export async function assertAllowedBrowserUrl(
+  rawUrl: string,
+  opts: { allowInternalUrls?: boolean; lookup?: BrowserLookup } = {},
+): Promise<string> {
+  const parsed = parseTargetUrl(rawUrl);
+  if (!opts.allowInternalUrls) {
+    await verifyPublicHost(parsed.hostname.replace(/^\[|\]$/g, ''), opts.lookup ?? defaultLookup);
   }
   return parsed.toString();
 }
