@@ -11,6 +11,34 @@ const EVAL_CONFIG_SCHEMA: readonly ConfigFieldDef[] = [
     default: 2,
     aliases: ['concurrency', 'parallel', 'slots'],
   },
+  {
+    key: 'visualRendererUrl',
+    label: 'Visual renderer URL',
+    description: 'Remote Crawl4AI endpoint used to capture desktop and mobile UI screenshots for visual A/B judging.',
+    kind: 'url',
+    section: 'advanced',
+    placeholder: 'http://crawl4ai:11235',
+    aliases: ['crawl4ai', 'screenshots', 'visual'],
+  },
+  {
+    key: 'visualRendererTokenEnv',
+    label: 'Visual renderer token env var',
+    description: 'Environment variable name holding the Bearer token for the visual renderer.',
+    kind: 'string',
+    section: 'advanced',
+    default: 'CRAWL4AI_API_TOKEN',
+    aliases: ['crawl4ai', 'visual'],
+  },
+  {
+    key: 'visualRendererToken',
+    label: 'Visual renderer API token',
+    description: 'Bearer token sent to the remote Crawl4AI visual renderer.',
+    kind: 'secret',
+    section: 'advanced',
+    envVar: 'CRAWL4AI_API_TOKEN',
+    envOnly: true,
+    aliases: ['crawl4ai', 'visual'],
+  },
 ];
 
 // Operator routes behind Authentik/tailnet, matching automations and contracts.

@@ -420,7 +420,7 @@ async function captureVisualPair(plan: CaseJudgePlan, outL: string, outR: string
       visualMeta: { viewportsUsed: viewports, colorSchemesUsed: colorSchemes, capturesUsed: capturesL.length + capturesR.length },
     };
   } catch (err) {
-    if (plan.evaluationMode === 'visual' || plan.visualReq?.requireVision) throw err;
+    if (plan.deps.signal?.aborted || plan.evaluationMode === 'visual' || plan.visualReq?.requireVision) throw err;
     return { effectiveMode: 'text', visualMeta: null };
   }
 }

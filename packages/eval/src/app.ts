@@ -86,9 +86,10 @@ function resolveSessionsDir(settings: EvalSettings, dbPath: string): string | un
 function resolveVisualRenderer(settings: EvalSettings, env: Record<string, string | undefined>, deps: EvalAppDeps): VisualRenderer | undefined {
   if (deps.renderVisual) return deps.renderVisual;
   if (!settings.visualRendererUrl) return undefined;
+  const tokenEnv = settings.visualRendererTokenEnv ?? 'CRAWL4AI_API_TOKEN';
   return createVisualRenderer({
     remoteUrl: settings.visualRendererUrl,
-    token: settings.visualRendererTokenEnv ? env[settings.visualRendererTokenEnv] : undefined,
+    token: env[tokenEnv],
     fetch: deps.upstreamFetch,
   });
 }
