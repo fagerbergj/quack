@@ -18,6 +18,7 @@ export type Crawl4aiHookSpec =
 export const MAX_INTERACT_STEPS = 15;
 export const MAX_WAIT_MS = 15_000;
 export const MAX_SELECTOR_WAIT_MS = 10_000;
+export const MAX_TOTAL_WAIT_MS = 25_000;
 const MAX_SELECTOR_CHARS = 500;
 const MAX_VALUE_CHARS = 10_000;
 const MAX_KEY_CHARS = 64;
@@ -87,18 +88,27 @@ const ACTION_PARSERS: Record<BrowserAction['type'], (step: Record<string, unknow
   extract: (s, l) => ({ type: 'extract', selector: requireSelector(s.selector, l) }),
 };
 
+/** Total worst-case wait time across all `wait` steps (selector waits default to `MAX_SELECTOR_WAIT_MS`). */
+export function totalWaitMs(steps: readonly BrowserAction[]): number {
+  return steps.reduce((sum, step) => (step.type === 'wait' ? sum + (step.ms ?? MAX_SELECTOR_WAIT_MS) : sum), 0);
+}
+
 /** Strictly validates an untrusted array of 1..15 typed `BrowserAction` steps. */
 export function parseBrowserActions(raw: unknown): BrowserAction[] {
   if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_INTERACT_STEPS) {
     throw badRequest(`steps must be an array of 1 to ${MAX_INTERACT_STEPS} actions`);
   }
-  return raw.map((item, idx) => {
+  const parsed = raw.map((item, idx) => {
     const label = `steps[${idx}]`;
     if (!isPlainObject(item) || typeof item.type !== 'string') throw badRequest(`${label}: action must be an object with a string "type"`);
     const parser = Object.hasOwn(ACTION_PARSERS, item.type) ? ACTION_PARSERS[item.type as BrowserAction['type']] : undefined;
     if (!parser) throw badRequest(`${label}: unsupported action type "${item.type}"`);
     return parser(item, label);
   });
+  if (totalWaitMs(parsed) > MAX_TOTAL_WAIT_MS) {
+    throw badRequest(`total wait across steps exceeds ${MAX_TOTAL_WAIT_MS}ms limit`);
+  }
+  return parsed;
 }
 
 function compileScroll(action: Extract<BrowserAction, { type: 'scroll' }>): string {
@@ -170,9 +180,10 @@ export function compileBrowserActions(steps: readonly BrowserAction[]): string[]
 
 /** Converts pure bottom-scroll and timed-wait steps into Crawl4AI `/crawl` declarative hooks, or undefined if `/execute_js` is needed. */
 export function compileCrawlHooks(steps: readonly BrowserAction[]): Crawl4aiHookSpec[] | undefined {
-  if (steps.length === 0 || steps.length > MAX_HOOK_SPECS) return undefined;
+  const validated = parseBrowserActions(steps);
+  if (validated.length > MAX_HOOK_SPECS) return undefined;
   const hooks: Crawl4aiHookSpec[] = [];
-  for (const step of steps) {
+  for (const step of validated) {
     if (step.type === 'scroll' && step.direction === 'bottom' && step.selector === undefined && step.pixels === undefined) {
       hooks.push({ action: 'scroll_to_bottom', params: { max_steps: 1, delay_ms: SCROLL_HOOK_DELAY_MS } });
     } else if (step.type === 'wait' && step.selector === undefined && step.ms !== undefined) {

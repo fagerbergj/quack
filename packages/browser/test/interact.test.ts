@@ -44,6 +44,8 @@ test('parseBrowserActions validates action shapes, bounds, and rejects invalid i
   assert.throws(() => parseBrowserActions([{ type: 'wait' }]), /requires "ms" or "selector"/);
   assert.throws(() => parseBrowserActions([{ type: 'wait', ms: 15_001 }]), /between 0 and 15000/);
   assert.throws(() => parseBrowserActions([{ type: 'wait', selector: '.ok', ms: 10_001 }]), /between 0 and 10000/);
+  assert.throws(() => parseBrowserActions([{ type: 'wait', ms: 15_000 }, { type: 'wait', ms: 10_001 }]), /total wait across steps exceeds 25000ms/);
+  assert.throws(() => parseBrowserActions([{ type: 'wait', selector: '.a' }, { type: 'wait', selector: '.b' }, { type: 'wait', selector: '.c' }]), /total wait across steps exceeds 25000ms/);
   assert.throws(() => parseBrowserActions([{ type: 'extract' }]), /selector/);
 });
 
@@ -87,6 +89,8 @@ test('compileCrawlHooks uses /crawl declarative hooks only for pure bottom-scrol
   assert.equal(compileCrawlHooks([{ type: 'wait', selector: '.ready', ms: 1000 }]), undefined);
   assert.equal(compileCrawlHooks([{ type: 'click', selector: 'button.next' }]), undefined);
   assert.equal(compileCrawlHooks(Array.from({ length: 11 }, () => ({ type: 'wait', ms: 100 }))), undefined);
+  assert.throws(() => compileCrawlHooks([{ type: 'wait', ms: 20_000 }]), /between 0 and 15000/);
+  assert.throws(() => compileCrawlHooks([]), /1 to 15/);
 });
 
 test('POST /interact runs /crawl hooks fast path, /execute_js path, link deduplication, 403 error, and SSRF checks', async () => {
@@ -356,4 +360,59 @@ test('POST /interact falls back from /crawl hooks HTTP 403 to /execute_js and su
   assert.equal(bothOff.status, 502);
   assert.match(bothOff.json.detail, /CRAWL4AI_EXECUTE_JS_ENABLED=true/);
   assert.match(bothOff.json.detail, /CRAWL4AI_HOOKS_ENABLED=true/);
+});
+
+test('POST /interact and browser_interact fail cleanly without recording SourcesDoc when Crawl4AI returns HTTP 200 with failed js_execution_result', async () => {
+  const app = browserApp(
+    makeAppContext({ settings: { url: 'http://crawl4ai:11235' }, env: { CRAWL4AI_API_TOKEN: 'tok' } }),
+    {
+      lookup: PUBLIC_LOOKUP,
+      driverFetch: async () => jsonRes({
+        success: true,
+        url: 'https://docs.example/app',
+        redirected_url: 'https://docs.example/app',
+        markdown: { fit_markdown: '# Unchanged page', raw_markdown: '# Unchanged page' },
+        js_execution_result: {
+          success: false,
+          results: [
+            { success: true },
+            { success: false, error: 'Error: click: selector not found: "#missing"' },
+          ],
+        },
+      }),
+    },
+  );
+  const client = appClient(app);
+
+  const httpRes = await client.post<{ detail: string }>('/interact', {
+    url: 'https://docs.example/app',
+    steps: [{ type: 'scroll', direction: 'down' }, { type: 'click', selector: '#missing' }],
+  });
+  assert.equal(httpRes.status, 502);
+  assert.match(httpRes.json.detail, /step 2 failed: Error: click: selector not found: "#missing"/);
+
+  const storedFiles = new Map<string, string>();
+  const sourcesDoc: { sources: SourceRecord[]; found?: Array<{ url: string; at: number }> } = { sources: [], found: [] };
+  const fakeApi = {
+    now: () => 1_000,
+    env: { writeFile: async (p: string, text: string) => (storedFiles.set(p, text), { ok: true as const }) },
+    commit: async <T>(fn: (tx: { doc: (def: unknown) => Promise<typeof sourcesDoc> }) => Promise<T>) =>
+      fn({ doc: async (def) => (assert.equal(def, SourcesDoc), sourcesDoc) }),
+  };
+  const tool = browserInteractTool({
+    endpoint: { url: 'http://dist.local', token: 'tok' },
+    fetch: async (_input, init) => {
+      const r = await client.post('/interact', JSON.parse(typeof init?.body === 'string' ? init.body : '{}'), { [SESSION_CALL_HEADER]: 's1' });
+      return jsonRes(r.json, r.status);
+    },
+  });
+  const toolRes = await tool.execute(
+    { url: 'https://docs.example/app', steps: [{ type: 'scroll', direction: 'down' }, { type: 'click', selector: '#missing' }] },
+    fakeApi as never,
+    ctx,
+  );
+  assert.equal(toolRes.isError, true);
+  assert.match((toolRes.output?.[0] as { text?: string })?.text ?? '', /step 2 failed/);
+  assert.equal(sourcesDoc.sources.length, 0);
+  assert.equal(storedFiles.size, 0);
 });

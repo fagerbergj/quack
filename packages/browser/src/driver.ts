@@ -7,7 +7,7 @@ import {
   type VisualColorScheme,
   type VisualViewport,
 } from '@quack/sdk';
-import { compileBrowserActions, compileCrawlHooks, type BrowserAction } from './interact.ts';
+import { compileBrowserActions, compileCrawlHooks, totalWaitMs, type BrowserAction } from './interact.ts';
 import type { BrowserDriverKind, BrowserSettings } from './policy.ts';
 
 export type BrowserCapture = {
@@ -81,6 +81,8 @@ const RENDER_CONCURRENCY = 2;
 const PROBE_TIMEOUT_MS = 4_000;
 const MAX_INTERACT_LINKS = 25;
 const MAX_LINK_TEXT_CHARS = 120;
+const INTERACT_TIMEOUT_HEADROOM_MS = 15_000;
+const MAX_INTERACT_TIMEOUT_MS = 60_000;
 
 type Crawl4aiRawRecord = {
   success?: boolean;
@@ -88,6 +90,7 @@ type Crawl4aiRawRecord = {
   redirected_url?: string;
   markdown?: unknown;
   links?: { internal?: unknown[]; external?: unknown[] };
+  js_execution_result?: unknown;
   error_message?: string;
 };
 
@@ -149,7 +152,25 @@ function extractInteractLinks(rawLinks: Crawl4aiRawRecord['links'], baseUrl: str
   return out;
 }
 
+function jsExecutionError(raw: unknown): string | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const results = Array.isArray(raw.results) ? raw.results : [];
+  for (let i = 0; i < results.length; i++) {
+    const item = results[i];
+    if (isPlainObject(item) && item.success === false) {
+      const detail = typeof item.error === 'string' && item.error.trim() ? item.error.trim() : 'unknown error';
+      return `step ${i + 1} failed: ${detail}`;
+    }
+  }
+  if (raw.success === false) {
+    return typeof raw.error === 'string' && raw.error.trim() ? raw.error.trim() : 'script execution failed';
+  }
+  return undefined;
+}
+
 function toInteractResult(rec: Crawl4aiRawRecord | undefined, req: BrowserInteractRequest): BrowserInteractResult {
+  const jsErr = jsExecutionError(rec?.js_execution_result);
+  if (jsErr) throw new Error(`remote browser interact failed: ${jsErr}`);
   const markdown = rec?.success !== false ? readInteractMarkdown(rec?.markdown) : undefined;
   if (markdown === undefined) throw new Error(`remote browser interact failed: ${rec?.error_message ?? 'missing markdown in response'}`);
   const finalUrl = readInteractFinalUrl(rec);
@@ -170,11 +191,12 @@ async function runCrawl4aiInteract(
   baseUrl: string,
   token: string | undefined,
   doFetch: typeof fetch,
-  timeoutMs: number,
+  baseTimeoutMs: number,
   req: BrowserInteractRequest,
   signal?: AbortSignal,
 ): Promise<BrowserInteractResult> {
   const hooks = compileCrawlHooks(req.steps);
+  const timeoutMs = Math.min(MAX_INTERACT_TIMEOUT_MS, Math.max(baseTimeoutMs, totalWaitMs(req.steps) + INTERACT_TIMEOUT_HEADROOM_MS));
   let hooksDisabled = false;
   if (hooks) {
     const res = await crawl4aiFetch(doFetch, `${baseUrl}/crawl`, {
