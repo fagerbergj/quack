@@ -503,3 +503,96 @@ test('createVisualRenderer renders HTML and A2UI screenshots via remote crawl4ai
   assert.equal(abortedReport.errors, 1);
   assert.match(abortedReport.cases[0]!.reason ?? '', /render aborted/);
 });
+
+test('wrapSandboxHtml emulates prefers-color-scheme media queries and matchMedia for dark/light themes', async () => {
+  const { wrapSandboxHtml } = await import('../src/modality.ts');
+  const raw = '<!doctype html><html><head><style>@media (prefers-color-scheme: dark){body{background:#111}}@media screen and (prefers-color-scheme: light){body{background:#fff}}</style></head><body><p>prefers-color-scheme: dark</p></body></html>';
+
+  const dark = wrapSandboxHtml(raw, 'dark');
+  assert.match(dark, /data-theme="dark"/);
+  assert.match(dark, /@media \(min-width:\s*0px\)\{body\{background:#111\}\}/);
+  assert.match(dark, /@media screen and \(max-width:\s*-1px\)\{body\{background:#fff\}\}/);
+  assert.match(dark, /<p>prefers-color-scheme: dark<\/p>/);
+  assert.match(dark, /window\.matchMedia/);
+
+  const light = wrapSandboxHtml(raw, 'light');
+  assert.match(light, /@media \(max-width:\s*-1px\)\{body\{background:#111\}\}/);
+  assert.match(light, /@media screen and \(min-width:\s*0px\)\{body\{background:#fff\}\}/);
+});
+
+test('createVisualRenderer caches PNGs on disk, deduplicates in-flight renders, recovers from corrupt cache files, and pairs labeled visual prompts', async () => {
+  const { mkdtempSync, readdirSync, rmSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { createVisualRenderer } = await import('../src/visual-render.ts');
+  const PNG_HDR = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const cacheDir = mkdtempSync(join(tmpdir(), 'quack-vis-cache-'));
+  try {
+    let calls = 0;
+    const fakeFetch: typeof fetch = async (_input, init) => {
+      calls++;
+      const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as { browser_config: { params: { viewport_width: number; viewport_height: number } } };
+      const { viewport_width: w, viewport_height: ht } = body.browser_config.params;
+      await new Promise((r) => setTimeout(r, 10));
+      const payload = Buffer.concat([PNG_HDR, Buffer.from(`${w}x${ht}#${calls}`)]);
+      return new Response(JSON.stringify({ results: [{ success: true, screenshot: payload.toString('base64') }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+    };
+
+    const req = { html: '<!doctype html><html><body><h1>Cache me</h1></body></html>', viewports: ['desktop', 'mobile'] as Array<'desktop' | 'mobile'>, colorSchemes: ['light', 'dark'] as Array<'light' | 'dark'> };
+    const r1 = createVisualRenderer({ remoteUrl: 'http://crawl4ai:11235', fetch: fakeFetch, cacheDir });
+    // Concurrent identical requests deduplicate in-flight Crawl4AI calls (4 renders, not 8) and preserve order.
+    const [a, b] = await Promise.all([r1(req), r1(req)]);
+    assert.equal(calls, 4);
+    assert.deepEqual(a.map((c) => `${c.colorScheme}/${c.viewport}`), ['light/desktop', 'light/mobile', 'dark/desktop', 'dark/mobile']);
+    assert.deepEqual(b.map((c) => c.base64), a.map((c) => c.base64));
+
+    // A fresh renderer pointing at the same cacheDir gets 100% disk cache hits (0 new fetches).
+    const r2 = createVisualRenderer({ remoteUrl: 'http://crawl4ai:11235', fetch: fakeFetch, cacheDir });
+    const c = await r2(req);
+    assert.equal(calls, 4);
+    assert.deepEqual(c.map((x) => x.base64), a.map((x) => x.base64));
+
+    // Corrupting one cached PNG triggers transparent re-render of only that entry.
+    const files = readdirSync(cacheDir).filter((f) => f.endsWith('.png'));
+    assert.equal(files.length, 4);
+    writeFileSync(join(cacheDir, files[0]!), 'not-a-png');
+    await r2(req);
+    assert.equal(calls, 5);
+
+    // Visual judge sends paired, explicitly labeled screenshots (view-by-view A then B).
+    const store = h.store();
+    const { runs: [runL, runR] } = seedStoreRuns(store);
+    const seenPrompts: Array<Array<{ type: string; text?: string }>> = [];
+    const faux = fauxProvider({ models: [{ id: 'vision-judge', input: ['text', 'image'] }] });
+    faux.setResponses([
+      (ctx) => {
+        const msg = ctx.messages.find((m) => m.role === 'user');
+        seenPrompts.push(Array.isArray(msg?.content) ? msg.content as Array<{ type: string; text?: string }> : []);
+        return verdictMsg('A', 'A is cleaner');
+      },
+    ]);
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const jm = faux.getModel();
+    await runBlindAbJudge(
+      { leftRunId: runL!.id, rightRunId: runR!.id, judgeModel: { provider: jm.provider, modelId: jm.id }, caseIds: ['case-1'], evaluationMode: 'visual', positionSwap: false },
+      {
+        store, models,
+        readOutput: async (k) => `<!doctype html><html><body><div>${k}</div></body></html>`,
+        renderVisual: r2,
+      },
+    );
+    const parts = seenPrompts[0]!;
+    const labels = parts.filter((p) => p.type === 'text').map((p) => p.text ?? '');
+    const joined = labels.join('\n');
+    assert.match(joined, /desktop.*light/i);
+    assert.match(joined, /mobile.*dark/i);
+    // Candidate A desktop/light appears immediately before Candidate B desktop/light (paired by view, not all A then all B).
+    const idxALightDesktop = parts.findIndex((p) => p.type === 'text' && /Candidate A.*desktop.*light/i.test(p.text ?? ''));
+    const idxBLightDesktop = parts.findIndex((p) => p.type === 'text' && /Candidate B.*desktop.*light/i.test(p.text ?? ''));
+    const idxADarkDesktop = parts.findIndex((p) => p.type === 'text' && /Candidate A.*desktop.*dark/i.test(p.text ?? ''));
+    assert.ok(idxALightDesktop >= 0 && idxBLightDesktop > idxALightDesktop && idxADarkDesktop > idxBLightDesktop, `expected paired view ordering, got labels: ${joined}`);
+  } finally {
+    rmSync(cacheDir, { recursive: true, force: true });
+  }
+});

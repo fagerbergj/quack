@@ -57,6 +57,15 @@ test('computeAgreement handles empty/unpaired inputs, perfect kappa=1, chance ka
     pref({ caseId: 'c2', winner: 'left', source: 'llm', judgeModel: 'local/bad' }),
   ]);
   assert.deepEqual([multi.byJudge['local/good']?.kappa, multi.byJudge['local/bad']?.kappa, multi.pairedCount, multi.observedAgreement], [1, -1, 4, 0.5]);
+
+  // Historical human votes saved with default 'prose' modality inherit specific LLM modalities (e.g. 'code'), while explicit non-prose human modalities win.
+  const modResolved = computeAgreement([
+    pref({ caseId: 'rev1', winner: 'left', modality: 'prose' }),
+    pref({ caseId: 'rev1', winner: 'left', source: 'llm', judgeModel: 'local/j1', modality: 'code' }),
+    pref({ caseId: 'ui1', winner: 'right', modality: 'ui' }),
+    pref({ caseId: 'ui1', winner: 'right', source: 'llm', judgeModel: 'local/j1', modality: 'prose' }),
+  ]);
+  assert.deepEqual(modResolved.byModality.map((m) => [m.modality, m.metrics.pairedCount]), [['code', 1], ['ui', 1]]);
 });
 
 test('GET /comparisons/:id/agreement and GET /agreement compute Cohen kappa with orientation normalization', async () => {

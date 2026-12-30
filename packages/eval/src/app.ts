@@ -83,14 +83,16 @@ function resolveSessionsDir(settings: EvalSettings, dbPath: string): string | un
   return settings.sessionsDir ?? (dbPath === ':memory:' ? undefined : join(blobDirFor(dbPath)!, '..', 'eval-sessions'));
 }
 
-function resolveVisualRenderer(settings: EvalSettings, env: Record<string, string | undefined>, deps: EvalAppDeps): VisualRenderer | undefined {
+function resolveVisualRenderer(settings: EvalSettings, env: Record<string, string | undefined>, dbPath: string, deps: EvalAppDeps): VisualRenderer | undefined {
   if (deps.renderVisual) return deps.renderVisual;
   if (!settings.visualRendererUrl) return undefined;
   const tokenEnv = settings.visualRendererTokenEnv ?? 'CRAWL4AI_API_TOKEN';
+  const cacheDir = dbPath === ':memory:' ? undefined : join(blobDirFor(dbPath)!, '..', 'eval-visual-cache');
   return createVisualRenderer({
     remoteUrl: settings.visualRendererUrl,
     token: env[tokenEnv],
     fetch: deps.upstreamFetch,
+    cacheDir,
   });
 }
 
@@ -285,7 +287,7 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     store, sessionsDir, readAbOutput: deps.readAbOutput, listCandidateModelKeys: () => listActiveModelKeys('agent'),
     coinFlip: deps.blindCoinFlip, now, onHumanVote: (_p: AbPreference, suiteId?: string) => taste.maybeAutoRefresh(suiteId),
   };
-  const renderVisual = resolveVisualRenderer(settings, ctx.env, deps);
+  const renderVisual = resolveVisualRenderer(settings, ctx.env, ctx.dbPath, deps);
   const abJobs = createAbJobManager({ store, modelsOf, sessionsDir, readAbOutput: deps.readAbOutput, renderVisual, now });
   const baseline = createBaselineRefreshManager({
     store, now, listCandidateModelKeys: () => listActiveModelKeys('agent'),

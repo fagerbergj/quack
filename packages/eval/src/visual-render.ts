@@ -1,8 +1,11 @@
 import { execFile } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { mapLimit } from '@quack/sdk';
+import { sha256 } from './blobs.ts';
 import { inferModality, renderA2uiPreviewHtml, wrapSandboxHtml } from './modality.ts';
 
 const execFileAsync = promisify(execFile);
@@ -31,6 +34,7 @@ export type RemoteVisualRendererOptions = {
   token?: string;
   fetch?: typeof fetch;
   timeoutMs?: number;
+  cacheDir?: string;
 };
 
 const VIEWPORT_DIMS: Record<VisualViewport, { width: number; height: number }> = {
@@ -40,6 +44,38 @@ const VIEWPORT_DIMS: Record<VisualViewport, { width: number; height: number }> =
 
 const CHROMIUM_CANDIDATES = ['chromium', 'chromium-browser', 'google-chrome'];
 const REMOTE_TIMEOUT_MS = 30_000;
+const REMOTE_RENDER_CONCURRENCY = 2;
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+function isValidPng(buf: Buffer): boolean {
+  return buf.length >= 8 && buf.subarray(0, 8).equals(PNG_MAGIC);
+}
+
+function readCachedPng(cacheDir: string | undefined, key: string): string | undefined {
+  if (!cacheDir) return undefined;
+  const file = join(cacheDir, `${key}.png`);
+  if (!existsSync(file)) return undefined;
+  try {
+    const buf = readFileSync(file);
+    return isValidPng(buf) ? buf.toString('base64') : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeCachedPng(cacheDir: string | undefined, key: string, base64: string): void {
+  if (!cacheDir) return;
+  const buf = Buffer.from(base64, 'base64');
+  if (!isValidPng(buf)) return;
+  try {
+    mkdirSync(cacheDir, { recursive: true });
+    const tmp = join(cacheDir, `${key}.${process.pid}.${Date.now()}.tmp`);
+    writeFileSync(tmp, buf);
+    renameSync(tmp, join(cacheDir, `${key}.png`));
+  } catch {
+    // Best-effort cache write; render result is still returned.
+  }
+}
 
 function prepareSandboxHtml(raw: string, colorScheme: VisualColorScheme): string {
   return inferModality(undefined, undefined, raw).kind === 'a2ui'
@@ -101,21 +137,52 @@ async function captureWithCrawl4ai(
   return { viewport, colorScheme, mimeType: 'image/png', base64: first.screenshot };
 }
 
+function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(signal.reason ?? new Error('aborted'));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new Error('aborted'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (val) => { signal.removeEventListener('abort', onAbort); resolve(val); },
+      (err) => { signal.removeEventListener('abort', onAbort); reject(err); },
+    );
+  });
+}
+
 /** Creates a visual screenshot renderer backed by a remote Crawl4AI service when configured, else local Chromium. */
 export function createVisualRenderer(opts: RemoteVisualRendererOptions = {}): VisualRenderer {
   const baseUrl = opts.remoteUrl?.trim().replace(/\/+$/, '');
   if (!baseUrl) return renderHtmlScreenshots;
   const doFetch = opts.fetch ?? fetch;
   const timeoutMs = opts.timeoutMs ?? REMOTE_TIMEOUT_MS;
+  const inFlight = new Map<string, Promise<VisualCapture>>();
+
+  const renderOne = (html: string, viewport: VisualViewport, colorScheme: VisualColorScheme, signal?: AbortSignal): Promise<VisualCapture> => {
+    if (signal?.aborted) return Promise.reject(signal.reason ?? new Error('aborted'));
+    const cacheKey = sha256(`visual-png-v1\0${colorScheme}\0${viewport}\0${html}`);
+    const hit = readCachedPng(opts.cacheDir, cacheKey);
+    if (hit) return Promise.resolve({ viewport, colorScheme, mimeType: 'image/png', base64: hit });
+    let shared = inFlight.get(cacheKey);
+    if (!shared) {
+      shared = captureWithCrawl4ai(baseUrl, html, viewport, colorScheme, { token: opts.token, doFetch, timeoutMs })
+        .then((cap) => {
+          writeCachedPng(opts.cacheDir, cacheKey, cap.base64);
+          return cap;
+        })
+        .finally(() => { inFlight.delete(cacheKey); });
+      inFlight.set(cacheKey, shared);
+    }
+    return raceAbort(shared, signal);
+  };
+
   return async (req: VisualRenderRequest): Promise<VisualCapture[]> => {
-    const captures: VisualCapture[] = [];
+    const jobs: Array<{ html: string; viewport: VisualViewport; colorScheme: VisualColorScheme }> = [];
     for (const colorScheme of req.colorSchemes) {
       const html = prepareSandboxHtml(req.html, colorScheme);
-      for (const viewport of req.viewports) {
-        captures.push(await captureWithCrawl4ai(baseUrl, html, viewport, colorScheme, { token: opts.token, doFetch, timeoutMs, signal: req.signal }));
-      }
+      for (const viewport of req.viewports) jobs.push({ html, viewport, colorScheme });
     }
-    return captures;
+    return mapLimit(jobs, REMOTE_RENDER_CONCURRENCY, (j) => renderOne(j.html, j.viewport, j.colorScheme, req.signal));
   };
 }
 
