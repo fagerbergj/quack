@@ -70,7 +70,7 @@ function formatCaptures(captures: BrowserCapture[]): Array<TextContent | ImageCo
 export function browserScreenshotTool(opts: BrowserToolOptions = {}) {
   return defineTool({
     name: 'browser_screenshot',
-    description: 'Capture real headless Chromium PNG screenshots of a workspace HTML file, inline HTML, or public URL at desktop (1280x900) and mobile (390x844) in light and dark themes so you can visually inspect the rendered UI.',
+    description: 'Capture real headless Chromium PNG screenshots of a workspace HTML file, inline HTML (supporting desktop 1280x900 and mobile 390x844 in light and dark themes), or a public URL (light theme only) so you can visually inspect the rendered UI.',
     parameters: screenshotParams,
     replay: 'safe',
     async execute(args, api, ctx) {

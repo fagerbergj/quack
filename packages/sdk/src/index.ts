@@ -34,7 +34,9 @@ export {
   VISUAL_VIEWPORT_DIMS,
   wrapSandboxHtml,
   type Crawl4aiMarkdownOptions,
+  type Crawl4aiMarkdownResult,
   type Crawl4aiScreenshotOptions,
+  type Crawl4aiScreenshotResult,
   type VisualColorScheme,
   type VisualViewport,
 } from './visual.ts';

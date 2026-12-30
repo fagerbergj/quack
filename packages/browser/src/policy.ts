@@ -13,8 +13,17 @@ export type BrowserSettings = {
 
 export type BrowserLookup = (hostname: string) => Promise<LookupAddress[]>;
 
+export type BrowserUrlCheckOptions = {
+  allowInternalUrls?: boolean;
+  lookup?: BrowserLookup;
+  /** Optional pre-flight HEAD fetcher to validate redirect chains before handing the URL to a remote browser backend. */
+  probeFetch?: typeof fetch;
+};
+
 const ALLOWED_DRIVERS = new Set<string>(['crawl4ai']);
 const ALLOWED_SETTINGS_KEYS = new Set(['driver', 'url', 'allowInternalUrls']);
+const MAX_REDIRECT_HOPS = 5;
+const PROBE_TIMEOUT_MS = 5_000;
 
 function httpUrlProblem(raw: unknown, field: string): string | undefined {
   if (typeof raw !== 'string') return `${field} must be a string`;
@@ -74,7 +83,7 @@ async function verifyPublicHost(host: string, lookup: BrowserLookup): Promise<vo
   if (!addrs.length || addrs.some((a) => !isPublicAddress(a.address))) throw badRequest('url resolves to a non-public address');
 }
 
-/** Validates a target URL and enforces SSRF protection unless `allowInternalUrls` is explicitly enabled. */
+/** Validates a single URL against the public-host policy (used for both pre-flight hops and post-flight final URLs). */
 export async function assertAllowedBrowserUrl(
   rawUrl: string,
   opts: { allowInternalUrls?: boolean; lookup?: BrowserLookup } = {},
@@ -84,4 +93,22 @@ export async function assertAllowedBrowserUrl(
     await verifyPublicHost(parsed.hostname.replace(/^\[|\]$/g, ''), opts.lookup ?? defaultLookup);
   }
   return parsed.toString();
+}
+
+/** Pre-flights HTTP redirects with `redirect: 'manual'` and validates every hop against `assertAllowedBrowserUrl`. */
+export async function resolveAllowedBrowserUrl(rawUrl: string, opts: BrowserUrlCheckOptions = {}): Promise<string> {
+  let current = await assertAllowedBrowserUrl(rawUrl, opts);
+  if (opts.allowInternalUrls || !opts.probeFetch) return current;
+  for (let hop = 0; hop < MAX_REDIRECT_HOPS; hop++) {
+    let res: Response;
+    try {
+      res = await opts.probeFetch(current, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
+    } catch {
+      return current;
+    }
+    const loc = res.headers.get('location');
+    if (res.status < 300 || res.status >= 400 || !loc) return current;
+    current = await assertAllowedBrowserUrl(new URL(loc, current).toString(), opts);
+  }
+  throw badRequest(`url exceeded ${MAX_REDIRECT_HOPS} redirects`);
 }

@@ -13,12 +13,20 @@ import {
   type VisualViewport,
 } from '@quack/sdk';
 import { resolveBrowserDriver, type BrowserDriver, type BrowserExtractRequest, type BrowserScreenshotRequest } from './driver.ts';
-import { assertAllowedBrowserUrl, browserSettingsProblems, type BrowserLookup, type BrowserSettings } from './policy.ts';
+import {
+  assertAllowedBrowserUrl,
+  browserSettingsProblems,
+  resolveAllowedBrowserUrl,
+  type BrowserLookup,
+  type BrowserSettings,
+  type BrowserUrlCheckOptions,
+} from './policy.ts';
 
 export type BrowserAppDeps = {
   driver?: BrowserDriver;
   driverFetch?: typeof fetch;
   lookup?: BrowserLookup;
+  probeFetch?: typeof fetch;
 };
 
 const { jsonObject, send } = serviceHttp({ maxBody: 512 * 1024 });
@@ -46,26 +54,35 @@ function parseWaitSeconds(raw: unknown): number | undefined {
   return n;
 }
 
-async function parseScreenshotBody(body: Record<string, unknown>, allowInternalUrls: boolean, lookup?: BrowserLookup): Promise<BrowserScreenshotRequest> {
-  const html = typeof body.html === 'string' && body.html.trim() ? body.html.trim() : undefined;
-  const rawUrl = typeof body.url === 'string' && body.url.trim() ? body.url.trim() : undefined;
-  if ((html && rawUrl) || (!html && !rawUrl)) throw badRequest('supply exactly one of "html" or "url"');
+const nonEmptyStr = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+
+function resolveColorSchemes(raw: unknown, isUrl: boolean): VisualColorScheme[] {
+  const schemes = parseEnumList(raw, VALID_SCHEMES, isUrl ? ['light'] : ['light', 'dark'], 'colorSchemes');
+  if (isUrl && (schemes.length > 1 || schemes[0] !== 'light')) {
+    throw badRequest('live URL screenshots only support colorSchemes: ["light"]; pass html or path for light/dark emulation');
+  }
+  return schemes;
+}
+
+async function parseScreenshotBody(body: Record<string, unknown>, urlOpts: BrowserUrlCheckOptions): Promise<BrowserScreenshotRequest> {
+  const html = nonEmptyStr(body.html);
+  const rawUrl = nonEmptyStr(body.url);
+  if (Boolean(html) === Boolean(rawUrl)) throw badRequest('supply exactly one of "html" or "url"');
   if (html && Buffer.byteLength(html, 'utf8') > MAX_HTML_BYTES) throw badRequest(`html exceeds ${MAX_HTML_BYTES} byte limit`);
-  const url = rawUrl ? await assertAllowedBrowserUrl(rawUrl, { allowInternalUrls, lookup }) : undefined;
-  const waitFor = typeof body.waitFor === 'string' && body.waitFor.trim() ? body.waitFor.trim() : undefined;
+  const url = rawUrl ? await resolveAllowedBrowserUrl(rawUrl, urlOpts) : undefined;
   return {
     ...(html !== undefined ? { html } : { url }),
     viewports: parseEnumList(body.viewports, VALID_VIEWPORTS, ['desktop', 'mobile'], 'viewports'),
-    colorSchemes: parseEnumList(body.colorSchemes, VALID_SCHEMES, ['light', 'dark'], 'colorSchemes'),
+    colorSchemes: resolveColorSchemes(body.colorSchemes, Boolean(url)),
     waitSeconds: parseWaitSeconds(body.waitSeconds),
-    waitFor,
+    waitFor: nonEmptyStr(body.waitFor),
   };
 }
 
-async function parseExtractBody(body: Record<string, unknown>, allowInternalUrls: boolean, lookup?: BrowserLookup): Promise<BrowserExtractRequest> {
+async function parseExtractBody(body: Record<string, unknown>, urlOpts: BrowserUrlCheckOptions): Promise<BrowserExtractRequest> {
   const rawUrl = typeof body.url === 'string' ? body.url.trim() : '';
   if (!rawUrl) throw badRequest('url is required');
-  const url = await assertAllowedBrowserUrl(rawUrl, { allowInternalUrls, lookup });
+  const url = await resolveAllowedBrowserUrl(rawUrl, urlOpts);
   const rawMax = body.maxChars === undefined ? DEFAULT_MAX_CHARS : Number(body.maxChars);
   if (!Number.isInteger(rawMax) || rawMax < 1 || rawMax > MAX_EXTRACT_CHARS) {
     throw badRequest(`maxChars must be an integer between 1 and ${MAX_EXTRACT_CHARS}`);
@@ -79,6 +96,12 @@ export function browserApp(ctx: AppContext, deps: BrowserAppDeps = {}): App {
   const allowInternalUrls = Boolean(settings.allowInternalUrls);
   const driver = deps.driver ?? resolveBrowserDriver(settings, ctx.env, deps.driverFetch);
   const driverName = driver?.name ?? settings.driver ?? 'crawl4ai';
+  const urlOpts: BrowserUrlCheckOptions = { allowInternalUrls, lookup: deps.lookup, probeFetch: deps.probeFetch ?? (deps.driverFetch ? undefined : fetch) };
+
+  async function verifyPostFlightUrl(finalUrl: string | undefined): Promise<void> {
+    if (!finalUrl || allowInternalUrls || finalUrl.startsWith('raw:')) return;
+    await assertAllowedBrowserUrl(finalUrl, { allowInternalUrls: false, lookup: deps.lookup });
+  }
 
   async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const path = new URL(req.url ?? '', 'http://x').pathname;
@@ -92,11 +115,18 @@ export function browserApp(ctx: AppContext, deps: BrowserAppDeps = {}): App {
 
     const body = await jsonObject(req);
     if (path === '/screenshot') {
-      const parsed = await parseScreenshotBody(body, allowInternalUrls, deps.lookup);
-      return send(res, 200, { captures: await driver.screenshot(parsed) });
+      const parsed = await parseScreenshotBody(body, urlOpts);
+      const rawCaptures = await driver.screenshot(parsed);
+      if (parsed.url) {
+        for (const cap of rawCaptures) await verifyPostFlightUrl(cap.finalUrl);
+      }
+      const captures = rawCaptures.map(({ viewport, colorScheme, mimeType, data }) => ({ viewport, colorScheme, mimeType, data }));
+      return send(res, 200, { captures });
     }
-    const parsed = await parseExtractBody(body, allowInternalUrls, deps.lookup);
-    return send(res, 200, await driver.extractMarkdown(parsed));
+    const parsed = await parseExtractBody(body, urlOpts);
+    const out = await driver.extractMarkdown(parsed);
+    await verifyPostFlightUrl(out.finalUrl);
+    return send(res, 200, { url: out.url, markdown: out.markdown, chars: out.chars, truncated: out.truncated });
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {

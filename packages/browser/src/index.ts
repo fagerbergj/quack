@@ -9,5 +9,13 @@ export {
   type BrowserScreenshotRequest,
 } from './driver.ts';
 export { manifest } from './manifest.ts';
-export { assertAllowedBrowserUrl, browserSettingsProblems, type BrowserDriverKind, type BrowserLookup, type BrowserSettings } from './policy.ts';
+export {
+  assertAllowedBrowserUrl,
+  browserSettingsProblems,
+  resolveAllowedBrowserUrl,
+  type BrowserDriverKind,
+  type BrowserLookup,
+  type BrowserSettings,
+  type BrowserUrlCheckOptions,
+} from './policy.ts';
 export { browserFetchTool, browserScreenshotTool, browserSessionExtensions, type BrowserToolOptions } from './tools.ts';

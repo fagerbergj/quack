@@ -95,7 +95,8 @@ function resolveVisualRenderer(settings: EvalSettings, ctx: AppContext, deps: Ev
       cacheDir,
     });
   }
-  if (ctx.peerFetch && ctx.deployment.extensions?.browser) {
+  const browserSettings = ctx.deployment.extensions?.browser?.settings as { url?: unknown } | undefined;
+  if (ctx.peerFetch && typeof browserSettings?.url === 'string' && browserSettings.url.trim()) {
     return createPeerVisualRenderer({ peerFetch: ctx.peerFetch('browser'), cacheDir });
   }
   return undefined;

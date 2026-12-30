@@ -13,6 +13,7 @@ export type BrowserCapture = {
   colorScheme: VisualColorScheme;
   mimeType: 'image/png';
   data: string;
+  finalUrl?: string;
 };
 
 export type BrowserScreenshotRequest = {
@@ -34,6 +35,7 @@ export type BrowserExtractResult = {
   markdown: string;
   chars: number;
   truncated: boolean;
+  finalUrl?: string;
 };
 
 /** Pluggable browser execution backend (Crawl4AI today; extensible to stateful Playwright/CDP drivers). */
@@ -66,15 +68,11 @@ export function createCrawl4aiDriver(opts: {
           for (const viewport of req.viewports) jobs.push({ target, viewport, colorScheme });
         }
       } else {
-        const scheme: VisualColorScheme = req.colorSchemes[0] ?? 'light';
-        for (const viewport of req.viewports) jobs.push({ target: req.url!, viewport, colorScheme: scheme });
+        for (const viewport of req.viewports) jobs.push({ target: req.url!, viewport, colorScheme: 'light' });
       }
       const waitSeconds = req.waitSeconds ?? (req.html !== undefined ? 0.15 : 0.5);
-      return mapLimit(jobs, RENDER_CONCURRENCY, async ({ target, viewport, colorScheme }) => ({
-        viewport,
-        colorScheme,
-        mimeType: 'image/png' as const,
-        data: await captureCrawl4aiScreenshot({
+      return mapLimit(jobs, RENDER_CONCURRENCY, async ({ target, viewport, colorScheme }) => {
+        const res = await captureCrawl4aiScreenshot({
           baseUrl,
           target,
           viewport,
@@ -84,11 +82,12 @@ export function createCrawl4aiDriver(opts: {
           waitSeconds,
           waitFor: req.waitFor,
           signal,
-        }),
-      }));
+        });
+        return { viewport, colorScheme, mimeType: 'image/png' as const, data: res.base64, ...(res.finalUrl && { finalUrl: res.finalUrl }) };
+      });
     },
     async extractMarkdown(req, signal) {
-      const full = await extractCrawl4aiMarkdown({
+      const res = await extractCrawl4aiMarkdown({
         baseUrl,
         url: req.url,
         token: opts.token,
@@ -96,12 +95,13 @@ export function createCrawl4aiDriver(opts: {
         timeoutMs,
         signal,
       });
-      const truncated = full.length > req.maxChars;
+      const truncated = res.markdown.length > req.maxChars;
       return {
-        url: req.url,
-        markdown: truncated ? full.slice(0, req.maxChars) : full,
-        chars: full.length,
+        url: res.finalUrl ?? req.url,
+        markdown: truncated ? res.markdown.slice(0, req.maxChars) : res.markdown,
+        chars: res.markdown.length,
         truncated,
+        ...(res.finalUrl && { finalUrl: res.finalUrl }),
       };
     },
   };
@@ -113,7 +113,7 @@ export function resolveBrowserDriver(
   env: Record<string, string | undefined>,
   fetchImpl?: typeof fetch,
 ): BrowserDriver | undefined {
-  const url = (settings?.url ?? env.CRAWL4AI_URL ?? '').trim();
+  const url = settings?.url?.trim() || env.CRAWL4AI_URL?.trim() || '';
   if (!url) return undefined;
   return createCrawl4aiDriver({ url, token: env.CRAWL4AI_API_TOKEN, fetch: fetchImpl });
 }

@@ -114,18 +114,18 @@ function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
 }
 
 function createCachedRenderer(
-  renderCapture: (html: string, viewport: VisualViewport, colorScheme: VisualColorScheme) => Promise<string>,
+  renderCapture: (rawHtml: string, viewport: VisualViewport, colorScheme: VisualColorScheme) => Promise<string>,
   cacheDir?: string,
 ): VisualRenderer {
   const inFlight = new Map<string, Promise<VisualCapture>>();
-  const renderOne = (html: string, viewport: VisualViewport, colorScheme: VisualColorScheme, signal?: AbortSignal): Promise<VisualCapture> => {
+  const renderOne = (rawHtml: string, cacheInput: string, viewport: VisualViewport, colorScheme: VisualColorScheme, signal?: AbortSignal): Promise<VisualCapture> => {
     if (signal?.aborted) return Promise.reject(signal.reason ?? new Error('aborted'));
-    const cacheKey = sha256(`visual-png-v1\0${colorScheme}\0${viewport}\0${html}`);
+    const cacheKey = sha256(`visual-png-v1\0${colorScheme}\0${viewport}\0${cacheInput}`);
     const hit = readCachedPng(cacheDir, cacheKey);
     if (hit) return Promise.resolve({ viewport, colorScheme, mimeType: 'image/png', base64: hit });
     let shared = inFlight.get(cacheKey);
     if (!shared) {
-      shared = renderCapture(html, viewport, colorScheme)
+      shared = renderCapture(rawHtml, viewport, colorScheme)
         .then((base64) => {
           writeCachedPng(cacheDir, cacheKey, base64);
           return { viewport, colorScheme, mimeType: 'image/png', base64 };
@@ -136,18 +136,21 @@ function createCachedRenderer(
     return raceAbort(shared, signal);
   };
   return async (req: VisualRenderRequest): Promise<VisualCapture[]> => {
-    const jobs: Array<{ html: string; viewport: VisualViewport; colorScheme: VisualColorScheme }> = [];
+    const jobs: Array<{ rawHtml: string; cacheInput: string; viewport: VisualViewport; colorScheme: VisualColorScheme }> = [];
     for (const colorScheme of req.colorSchemes) {
-      const html = prepareSandboxHtml(req.html, colorScheme);
-      for (const viewport of req.viewports) jobs.push({ html, viewport, colorScheme });
+      const cacheInput = prepareSandboxHtml(req.html, colorScheme);
+      for (const viewport of req.viewports) jobs.push({ rawHtml: req.html, cacheInput, viewport, colorScheme });
     }
-    return mapLimit(jobs, REMOTE_RENDER_CONCURRENCY, (j) => renderOne(j.html, j.viewport, j.colorScheme, req.signal));
+    return mapLimit(jobs, REMOTE_RENDER_CONCURRENCY, (j) => renderOne(j.rawHtml, j.cacheInput, j.viewport, j.colorScheme, req.signal));
   };
 }
 
 /** Creates a visual screenshot renderer backed by the sibling `browser` extension via `peerFetch('browser')`. */
 export function createPeerVisualRenderer(opts: { peerFetch: typeof fetch; cacheDir?: string }): VisualRenderer {
-  return createCachedRenderer(async (html, viewport, colorScheme) => {
+  return createCachedRenderer(async (rawHtml, viewport, colorScheme) => {
+    const html = inferModality(undefined, undefined, rawHtml).kind === 'a2ui'
+      ? renderA2uiPreviewHtml(rawHtml, colorScheme)
+      : rawHtml;
     const res = await opts.peerFetch('http://browser.local/screenshot', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -168,7 +171,14 @@ export function createVisualRenderer(opts: RemoteVisualRendererOptions = {}): Vi
   const doFetch = opts.fetch ?? fetch;
   const timeoutMs = opts.timeoutMs ?? REMOTE_TIMEOUT_MS;
   return createCachedRenderer(
-    (html, viewport) => captureCrawl4aiScreenshot({ baseUrl, target: `raw:${html}`, viewport, token: opts.token, doFetch, timeoutMs }),
+    async (rawHtml, viewport, colorScheme) => (await captureCrawl4aiScreenshot({
+      baseUrl,
+      target: `raw:${prepareSandboxHtml(rawHtml, colorScheme)}`,
+      viewport,
+      token: opts.token,
+      doFetch,
+      timeoutMs,
+    })).base64,
     opts.cacheDir,
   );
 }

@@ -103,6 +103,38 @@ test('browserApp serves GET /status, POST /screenshot (HTML and URL), and POST /
   // Validation and SSRF failures return 400.
   assert.equal((await client.post('/screenshot', {})).status, 400);
   assert.equal((await client.post('/screenshot', { html: SAMPLE_HTML, url: 'https://example.com' })).status, 400);
+  assert.equal((await client.post('/screenshot', { url: 'https://example.com', colorSchemes: ['light', 'dark'] })).status, 400);
+
+  // Pre-flight 302 redirect to a private host is blocked before Crawl4AI is called.
+  let crawlCallsOnRedirect = 0;
+  const redirectApp = appClient(browserApp(
+    makeAppContext({ settings: { url: 'http://crawl4ai:11235' }, env: { CRAWL4AI_API_TOKEN: 'tok' } }),
+    {
+      driverFetch: async () => { crawlCallsOnRedirect++; return jsonRes({}); },
+      lookup: async (h) => (h === 'public.example' ? [{ address: '93.184.216.34', family: 4 }] : [{ address: '127.0.0.1', family: 4 }]),
+      probeFetch: async () => new Response(null, { status: 302, headers: { location: 'http://127.0.0.1:9120/admin' } }),
+    },
+  ));
+  assert.equal((await redirectApp.post('/screenshot', { url: 'https://public.example/jump' })).status, 400);
+  assert.equal((await redirectApp.post('/extract', { url: 'https://public.example/jump' })).status, 400);
+  assert.equal(crawlCallsOnRedirect, 0);
+
+  // Post-flight Crawl4AI redirect (e.g. JS/meta-refresh) to a private host is rejected before returning bytes.
+  const postRedirectApp = appClient(browserApp(
+    makeAppContext({ settings: { url: '' }, env: { CRAWL4AI_URL: 'http://crawl4ai:11235', CRAWL4AI_API_TOKEN: 'tok' } }),
+    {
+      driverFetch: async (input) => {
+        const u = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (u.endsWith('/md')) return jsonRes({ success: true, url: 'http://192.168.50.186/secret', markdown: 'leaked' });
+        return jsonRes({ results: [{ success: true, redirected_url: 'http://192.168.50.186/secret', screenshot: Buffer.concat([PNG_HDR, Buffer.from('x')]).toString('base64') }] });
+      },
+      lookup: async (h) => (h === 'public.example' ? [{ address: '93.184.216.34', family: 4 }] : [{ address: '192.168.50.186', family: 4 }]),
+    },
+  ));
+  assert.equal((await postRedirectApp.get<{ configured: boolean }>('/status')).json.configured, true);
+  assert.equal((await postRedirectApp.post('/screenshot', { url: 'https://public.example/meta' })).status, 400);
+  assert.equal((await postRedirectApp.post('/extract', { url: 'https://public.example/meta' })).status, 400);
+
   const blockedApp = appClient(browserApp(
     makeAppContext({ settings: { url: 'http://crawl4ai:11235' }, env: { CRAWL4AI_API_TOKEN: 'tok' } }),
     { driverFetch: fakeCrawl, lookup: PRIVATE_LOOKUP },

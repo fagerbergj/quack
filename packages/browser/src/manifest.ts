@@ -21,6 +21,7 @@ const BROWSER_CONFIG_SCHEMA: readonly ConfigFieldDef[] = [
     kind: 'url',
     section: 'essential',
     placeholder: 'http://crawl4ai:11235',
+    envVar: 'CRAWL4AI_URL',
     aliases: ['crawl4ai', 'screenshots', 'visual', 'browser'],
   },
   {
@@ -36,7 +37,7 @@ const BROWSER_CONFIG_SCHEMA: readonly ConfigFieldDef[] = [
   {
     key: 'allowInternalUrls',
     label: 'Allow internal URLs',
-    description: 'Permit live URL captures against private or tailnet hosts. Keep disabled for untrusted public sessions.',
+    description: 'Permit live URL captures against private or tailnet hosts. Keep disabled (and keep Crawl4AI SSRF protection enabled) for untrusted public sessions.',
     kind: 'boolean',
     section: 'advanced',
     default: false,

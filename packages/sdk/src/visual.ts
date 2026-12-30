@@ -57,8 +57,13 @@ function combinedSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
   return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
 
+export type Crawl4aiScreenshotResult = {
+  base64: string;
+  finalUrl?: string;
+};
+
 /** Captures one PNG screenshot (`raw:` HTML or URL) via a remote Crawl4AI `POST /crawl` endpoint. */
-export async function captureCrawl4aiScreenshot(opts: Crawl4aiScreenshotOptions): Promise<string> {
+export async function captureCrawl4aiScreenshot(opts: Crawl4aiScreenshotOptions): Promise<Crawl4aiScreenshotResult> {
   const { width, height } = VISUAL_VIEWPORT_DIMS[opts.viewport];
   const res = await (opts.doFetch ?? fetch)(`${opts.baseUrl.replace(/\/+$/, '')}/crawl`, {
     method: 'POST',
@@ -79,12 +84,17 @@ export async function captureCrawl4aiScreenshot(opts: Crawl4aiScreenshotOptions)
     }),
   });
   if (!res.ok) throw new Error(`remote visual renderer HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`);
-  const data = (await res.json()) as { results?: Array<{ success?: boolean; screenshot?: string; error_message?: string }> };
+  const data = (await res.json()) as {
+    results?: Array<{ success?: boolean; screenshot?: string; error_message?: string; redirected_url?: string; url?: string }>;
+  };
   const first = data.results?.[0];
   if (!first?.success || !first.screenshot) {
     throw new Error(`remote visual renderer failed: ${first?.error_message ?? 'missing screenshot in response'}`);
   }
-  return first.screenshot;
+  const finalUrl = typeof first.redirected_url === 'string' && first.redirected_url.trim()
+    ? first.redirected_url.trim()
+    : (typeof first.url === 'string' && first.url.trim() ? first.url.trim() : undefined);
+  return { base64: first.screenshot, ...(finalUrl && { finalUrl }) };
 }
 
 export type Crawl4aiMarkdownOptions = {
@@ -96,8 +106,13 @@ export type Crawl4aiMarkdownOptions = {
   signal?: AbortSignal;
 };
 
+export type Crawl4aiMarkdownResult = {
+  markdown: string;
+  finalUrl?: string;
+};
+
 /** Extracts JS-rendered Markdown from a URL via a remote Crawl4AI `POST /md` endpoint. */
-export async function extractCrawl4aiMarkdown(opts: Crawl4aiMarkdownOptions): Promise<string> {
+export async function extractCrawl4aiMarkdown(opts: Crawl4aiMarkdownOptions): Promise<Crawl4aiMarkdownResult> {
   const res = await (opts.doFetch ?? fetch)(`${opts.baseUrl.replace(/\/+$/, '')}/md`, {
     method: 'POST',
     headers: authHeaders(opts.token),
@@ -105,9 +120,10 @@ export async function extractCrawl4aiMarkdown(opts: Crawl4aiMarkdownOptions): Pr
     body: JSON.stringify({ url: opts.url }),
   });
   if (!res.ok) throw new Error(`remote browser extract HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`);
-  const data = (await res.json()) as { success?: boolean; markdown?: string; error?: string };
+  const data = (await res.json()) as { success?: boolean; markdown?: string; url?: string; error?: string };
   if (data.success === false || typeof data.markdown !== 'string') {
     throw new Error(`remote browser extract failed: ${data.error ?? 'missing markdown in response'}`);
   }
-  return data.markdown;
+  const finalUrl = typeof data.url === 'string' && data.url.trim() ? data.url.trim() : undefined;
+  return { markdown: data.markdown, ...(finalUrl && { finalUrl }) };
 }
