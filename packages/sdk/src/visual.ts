@@ -20,9 +20,6 @@ function emulateColorSchemeCss(html: string, themeAttr: VisualColorScheme): stri
 /** Wraps HTML artifact content with a strict CSP meta tag and optional light/dark theme + media-query emulation. */
 export function wrapSandboxHtml(rawHtml: string, theme?: string | null): string {
   const themeAttr: VisualColorScheme = theme === 'dark' ? 'dark' : 'light';
-  if (rawHtml.includes('data-quack-sandbox="true"')) {
-    return rawHtml.replace(/<html([^>]*)>/i, (_, attrs: string) => `<html${attrs.replace(/\sdata-theme="[^"]*"/i, '')} data-theme="${themeAttr}">`);
-  }
   const explicit = theme === 'dark' || theme === 'light';
   const themeCss = `<style>:root{color-scheme:${themeAttr};}</style>`;
   const themeShim = explicit
@@ -31,10 +28,10 @@ export function wrapSandboxHtml(rawHtml: string, theme?: string | null): string 
   const themed = explicit ? emulateColorSchemeCss(rawHtml, themeAttr) : rawHtml;
   if (/<head[\s>]/i.test(themed)) {
     return themed
-      .replace(/<html([^>]*)>/i, (_, attrs: string) => `<html${attrs.replace(/\sdata-theme="[^"]*"/i, '')} data-theme="${themeAttr}" data-quack-sandbox="true">`)
+      .replace(/<html([^>]*)>/i, (_, attrs: string) => `<html${attrs.replace(/\sdata-theme="[^"]*"/i, '')} data-theme="${themeAttr}">`)
       .replace(/<head([^>]*)>/i, `<head$1>\n${SANDBOX_CSP}\n${themeCss}${themeShim ? `\n${themeShim}` : ''}`);
   }
-  return `<!doctype html><html lang="en" data-theme="${themeAttr}" data-quack-sandbox="true"><head><meta charset="utf-8">${SANDBOX_CSP}${themeCss}${themeShim}</head><body>${themed}</body></html>`;
+  return `<!doctype html><html lang="en" data-theme="${themeAttr}"><head><meta charset="utf-8">${SANDBOX_CSP}${themeCss}${themeShim}</head><body>${themed}</body></html>`;
 }
 
 export type Crawl4aiScreenshotOptions = {

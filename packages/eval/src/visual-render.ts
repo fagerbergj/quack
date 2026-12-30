@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { captureCrawl4aiScreenshot, mapLimit, VISUAL_VIEWPORT_DIMS, type VisualColorScheme, type VisualViewport } from '@quack/sdk';
 import { sha256 } from './blobs.ts';
-import { inferModality, renderA2uiPreviewHtml, wrapSandboxHtml } from './modality.ts';
+import { inferModality, renderA2uiBodyHtml, renderA2uiPreviewHtml, wrapSandboxHtml } from './modality.ts';
 
 export type { VisualColorScheme, VisualViewport };
 
@@ -149,7 +149,7 @@ function createCachedRenderer(
 export function createPeerVisualRenderer(opts: { peerFetch: typeof fetch; cacheDir?: string }): VisualRenderer {
   return createCachedRenderer(async (rawHtml, viewport, colorScheme) => {
     const html = inferModality(undefined, undefined, rawHtml).kind === 'a2ui'
-      ? renderA2uiPreviewHtml(rawHtml, colorScheme)
+      ? renderA2uiBodyHtml(rawHtml, colorScheme)
       : rawHtml;
     const res = await opts.peerFetch('http://browser.local/screenshot', {
       method: 'POST',
