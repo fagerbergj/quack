@@ -45,7 +45,6 @@ async function compileMallardCss() {
     build: {
       write: false,
       minify: true,
-      cssCodeSplit: false,
       assetsInlineLimit: 100_000,
       rolldownOptions: { input: join(WEB_ROOT, 'src', 'index.css') },
     },
@@ -61,8 +60,8 @@ async function compileMallardCss() {
   return inlineAssetUrls(cssParts.join('\n'), '');
 }
 
-async function loadMallardCss() {
-  if (existsSync(DIST_ASSETS_DIR)) {
+async function loadMallardCss(compileCss = false) {
+  if (!compileCss && existsSync(DIST_ASSETS_DIR)) {
     const files = readdirSync(DIST_ASSETS_DIR)
       .filter((f) => f.endsWith('.css'))
       .sort((a, b) => (a.startsWith('index-') ? -1 : b.startsWith('index-') ? 1 : a.localeCompare(b)));
@@ -200,9 +199,9 @@ function resolveEntryPath(entry, baseCwd) {
   throw new Error(`Preview entry file not found: ${entry} (checked ${fromCwd} and ${fromWeb})`);
 }
 
-async function renderArtifacts(entryAbs, hydrate) {
+async function renderArtifacts(entryAbs, hydrate, compileCss) {
   if (!hydrate) {
-    const [markup, css] = await Promise.all([ssrEntry(entryAbs, false), loadMallardCss()]);
+    const [markup, css] = await Promise.all([ssrEntry(entryAbs, false), loadMallardCss(compileCss)]);
     return { markup, css, js: '' };
   }
   let markup = '';
@@ -221,7 +220,7 @@ export async function renderPreview(opts) {
   const entryAbs = resolveEntryPath(opts.entry, baseCwd);
   const outAbs = resolve(baseCwd, opts.out);
   const title = opts.title ?? 'Quack UI Preview';
-  const artifacts = await renderArtifacts(entryAbs, Boolean(opts.hydrate));
+  const artifacts = await renderArtifacts(entryAbs, Boolean(opts.hydrate), Boolean(opts.compileCss));
   const html = buildHtmlDocument({ title, ...artifacts });
   await mkdir(dirname(outAbs), { recursive: true });
   await writeFile(outAbs, html, 'utf8');
@@ -231,24 +230,26 @@ export async function renderPreview(opts) {
 function parseCliArgs(argv) {
   const positional = [];
   let hydrate = false;
+  let compileCss = false;
   let title;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--hydrate') hydrate = true;
+    else if (arg === '--compile-css') compileCss = true;
     else if (arg === '--title' && argv[i + 1]) title = argv[++i];
     else if (arg.startsWith('--title=')) title = arg.slice('--title='.length);
     else if (arg === '-h' || arg === '--help') return { help: true };
     else if (arg.startsWith('-')) throw new Error(`Unknown flag: ${arg}`);
     else positional.push(arg);
   }
-  return { help: false, entry: positional[0], out: positional[1], hydrate, title };
+  return { help: false, entry: positional[0], out: positional[1], hydrate, compileCss, title };
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
 if (isMain) {
   const parsed = parseCliArgs(process.argv.slice(2));
   if (parsed.help || !parsed.entry || !parsed.out) {
-    console.error('Usage: render-preview.mjs <entry.tsx> <out.html> [--hydrate] [--title "Title"]');
+    console.error('Usage: render-preview.mjs <entry.tsx> <out.html> [--hydrate] [--compile-css] [--title "Title"]');
     process.exit(parsed.help ? 0 : 2);
   }
   const res = await renderPreview(parsed);

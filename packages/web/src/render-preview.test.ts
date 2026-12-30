@@ -64,6 +64,22 @@ describe('render-preview.mjs', () => {
     expect(Buffer.byteLength(html, 'utf8')).toBeLessThan(MAX_BROWSER_HTML_BYTES);
   });
 
+  it('compiles Mallard Tailwind CSS on the fly when dist/assets is absent (--compile-css fallback)', async () => {
+    const { dir, entry } = makeFixtureDir();
+    const out = join(dir, 'artifacts', 'compiled-css.html');
+
+    await execFileAsync(process.execPath, [SCRIPT, entry, out, '--compile-css', '--title', 'Fresh Checkout'], { cwd: dir });
+    const html = readFileSync(out, 'utf8');
+
+    expect(html).toContain('<title>Fresh Checkout</title>');
+    expect(html).toContain('Mallard Preview');
+    expect(html).toContain('--color-canvas');
+    expect(html).toContain('--color-accent');
+    expect(html).not.toContain('<script');
+    expect(html).not.toMatch(/url\((['"]?)\.\/[^)]+\)/);
+    expect(Buffer.byteLength(html, 'utf8')).toBeLessThan(MAX_BROWSER_HTML_BYTES);
+  });
+
   it('supports --hydrate to inline the interactive client bundle within the 1.5 MB browser screenshot limit', async () => {
     const { dir, entry } = makeFixtureDir();
     const out = join(dir, 'artifacts', 'hydrated.html');
