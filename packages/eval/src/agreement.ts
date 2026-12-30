@@ -262,7 +262,8 @@ export function computeAgreement(
       if (!h) continue;
       samples.push({
         datasetId: h.datasetId, caseId: h.caseId, judgeModel, humanWinner: h.winner, llmWinner: entry.winner,
-        humanScore: h.score, llmScore: entry.score, modality: h.modality ?? entry.modality,
+        humanScore: h.score, llmScore: entry.score,
+        modality: h.modality === 'prose' && entry.modality !== 'prose' ? entry.modality : h.modality,
         tasteVersion: entry.tasteProfileVersion, humanWhy: h.why, judgeReason: entry.why, createdAt: entry.createdAt,
       });
     }
