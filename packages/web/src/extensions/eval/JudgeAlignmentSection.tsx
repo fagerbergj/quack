@@ -1,16 +1,19 @@
-import { useState } from 'react';
+import { useState, type SubmitEvent } from 'react';
 import { errMsg, plural, usePoll } from '../../format.ts';
-import { ActionMenu, Button, DisclosureCard, MenuItem, Select, StatusStrip } from '../../ui/index.ts';
+import { ActionMenu, Badge, Button, DisclosureCard, MenuItem, Select, StatusStrip, Textarea, ToggleChip } from '../../ui/index.ts';
 import {
-  getAbJudgeJob, startAlignmentCheck, startArenaAutomate,
-  type AbJudgeJob, type AgreementDisagreement, type AgreementMetrics, type ComparisonAgreement,
-  type DeploymentModelRow, type TasteProfile,
+  createTasteTrait, getAbJudgeJob, startAlignmentCheck, startArenaAutomate,
+  type AbJudgeJob, type AbWinner, type AgreementDisagreement, type AgreementMetrics, type ComparisonAgreement,
+  type DeploymentModelRow, type Modality, type TasteProfile, type TasteProfileScope, type TraitModality,
 } from './api.ts';
 import { fmtPct } from './format.ts';
+import { PreferenceScopeFields } from './ui.tsx';
 
 const READY_AGREEMENT = 0.8;
 const READY_MIN_VOTES = 20;
+const INITIAL_DISAGREEMENTS = 5;
 const NON_JUDGE_RE = /embed|asr|diariz|whisper|transcrib/i;
+const MODALITY_LABELS: Record<Modality, string> = { ui: 'UI', prose: 'Prose', code: 'Code', analysis: 'Analysis' };
 
 const isClassifierModel = (m: DeploymentModelRow): boolean =>
   m.api === 'systemone' || m.provider === 'clef' || /^clef\b/i.test(m.modelId);
@@ -152,28 +155,188 @@ function JudgeBreakdownRows({ judges }: { judges: NonNullable<ComparisonAgreemen
   );
 }
 
-function DisagreementList({ items }: { items: AgreementDisagreement[] }) {
-  const [open, setOpen] = useState(false);
+function winnerDisplay(winner: AbWinner, leftModel?: string, rightModel?: string): string {
+  if (winner === 'tie') return 'Tie';
+  return (winner === 'left' ? leftModel : rightModel) || winner;
+}
+
+function ModalityAlignmentStrip({ items, selected, onSelect }: {
+  items: NonNullable<ComparisonAgreement['byModality']>;
+  selected: Modality | null;
+  onSelect: (m: Modality | null) => void;
+}) {
   if (!items.length) return null;
   return (
-    <div className="mt-3 border-t border-line pt-2.5">
-      <button type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)} className="focus-ring flex w-full cursor-pointer items-center justify-between border-0 bg-transparent p-0 text-xs font-medium text-muted hover:text-ink">
-        <span>{`${plural(items.length, 'disagreement')}`}</span>
-        <span className="text-link">{open ? 'Hide' : 'Inspect'}</span>
-      </button>
-      {open && (
-        <ul className="m-0 mt-2 list-none divide-y divide-line p-0 text-xs">
-          {items.map((d, i) => (
-            <li key={`${d.datasetId}:${d.caseId}:${d.judgeModel}:${i}`} className="py-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="truncate font-mono font-medium text-ink">{d.caseId}</span>
-                <span className="flex-none text-muted">{`Judge: ${d.judgeWinner}`}</span>
-              </div>
-              <div className="mt-0.5 text-muted">{`You picked ${d.humanWinner}`}</div>
-              {d.humanWhy && <div className="mt-0.5 text-ink-2">{`“${d.humanWhy}”`}</div>}
-            </li>
-          ))}
-        </ul>
+    <div className="mt-3 border-t border-line pt-3">
+      <div className="mb-2 text-[11px] font-semibold tracking-wider text-muted uppercase">By modality</div>
+      <div role="group" aria-label="Alignment by modality" className="flex flex-wrap gap-1.5">
+        {items.map((item) => {
+          const active = selected === item.modality;
+          return (
+            <ToggleChip
+              key={item.modality}
+              active={active}
+              onToggle={() => onSelect(active ? null : item.modality)}
+              className="inline-flex items-center gap-1.5 text-xs"
+            >
+              <span>{MODALITY_LABELS[item.modality]}</span>
+              <span className="font-semibold tabular-nums">{fmtPct(item.metrics.observedAgreement)}</span>
+              <span className="text-[11px] opacity-75 tabular-nums">{plural(item.metrics.pairedCount, 'pair')}</span>
+            </ToggleChip>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function DisagreementRuleComposer({ initialText, initialModality, scope, onSaved, onCancel, onError }: {
+  initialText: string; initialModality: Modality; scope: TasteProfileScope;
+  onSaved: () => void; onCancel: () => void; onError: (msg: string) => void;
+}) {
+  const [text, setText] = useState(initialText);
+  const [modality, setModality] = useState<TraitModality>(initialModality);
+  const [importance, setImportance] = useState<'low' | 'medium' | 'high'>('high');
+  const [saving, setSaving] = useState(false);
+
+  const handleSubmit = async (e: SubmitEvent) => {
+    e.preventDefault();
+    if (!text.trim()) return;
+    setSaving(true);
+    try {
+      await createTasteTrait({ text: text.trim(), modalities: [modality], importance, scope });
+      onSaved();
+    } catch (err) {
+      onError(errMsg(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <form onSubmit={(e) => void handleSubmit(e)} className="mt-2.5 flex flex-col gap-2 border-t border-line pt-2.5">
+      <Textarea
+        aria-label="Preference rule"
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        rows={2}
+        maxLength={500}
+        placeholder="Turn this disagreement into a reusable preference rule"
+      />
+      <PreferenceScopeFields
+        compact
+        modalityLabel="Rule modality"
+        strengthLabel="Rule strength"
+        modality={modality}
+        importance={importance}
+        onModality={setModality}
+        onImportance={setImportance}
+      />
+      <div className="flex justify-end gap-1.5">
+        <Button size="sm" onClick={onCancel}>Cancel</Button>
+        <Button type="submit" size="sm" variant="primary" disabled={saving || !text.trim()}>
+          {saving ? 'Saving…' : 'Save rule'}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+function DisagreementCard({ item, scope, onTraitAdded, onError }: {
+  item: AgreementDisagreement; scope: TasteProfileScope; onTraitAdded?: () => void; onError: (msg: string) => void;
+}) {
+  const [composing, setComposing] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const humanPick = winnerDisplay(item.humanWinner, item.leftModel, item.rightModel);
+  const judgePick = winnerDisplay(item.judgeWinner, item.leftModel, item.rightModel);
+
+  return (
+    <li className="rounded-2xl border border-line bg-soft/40 p-3 text-xs">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <span className="truncate text-[13px] font-semibold text-ink" title={item.caseTitle && item.caseTitle !== item.caseId ? item.caseId : undefined}>
+            {item.caseTitle || item.caseId}
+          </span>
+          <Badge tone="neutral">{MODALITY_LABELS[item.modality]}</Badge>
+        </div>
+        <span className="max-w-[45%] flex-none truncate font-mono text-[11px] text-muted" title={item.judgeModel}>
+          {item.judgeModel}
+        </span>
+      </div>
+      <div className="mt-2.5 flex flex-col gap-1.5">
+        <div className="grid grid-cols-[3.5rem_minmax(0,1fr)] gap-2">
+          <span className="font-semibold text-ink">You</span>
+          <div className="min-w-0">
+            <div className="truncate font-mono text-ink-2">{humanPick}</div>
+            {item.humanWhy && <p className="m-0 mt-0.5 text-ink">{`“${item.humanWhy}”`}</p>}
+          </div>
+        </div>
+        <div className="grid grid-cols-[3.5rem_minmax(0,1fr)] gap-2">
+          <span className="font-semibold text-muted">Judge</span>
+          <div className="min-w-0">
+            <div className="truncate font-mono text-muted">{judgePick}</div>
+            {item.judgeReason && <p className="m-0 mt-0.5 text-muted">{item.judgeReason}</p>}
+          </div>
+        </div>
+      </div>
+      {composing ? (
+        <DisagreementRuleComposer
+          initialText={item.humanWhy ?? ''}
+          initialModality={item.modality}
+          scope={scope}
+          onSaved={() => { setComposing(false); setSaved(true); onTraitAdded?.(); }}
+          onCancel={() => setComposing(false)}
+          onError={onError}
+        />
+      ) : (
+        <div className="mt-2 flex items-center justify-end gap-2">
+          {saved && <span className="text-[11px] font-medium text-success">Rule added</span>}
+          <Button size="sm" variant="ghost" onClick={() => { setSaved(false); setComposing(true); }}>+ Add rule</Button>
+        </div>
+      )}
+    </li>
+  );
+}
+
+function DisagreementList({ items, modalityFilter, scope, onClearFilter, onTraitAdded, onError }: {
+  items: AgreementDisagreement[]; modalityFilter: Modality | null; scope: TasteProfileScope;
+  onClearFilter: () => void; onTraitAdded?: () => void; onError: (msg: string) => void;
+}) {
+  const [showAll, setShowAll] = useState(false);
+  if (!items.length) return null;
+  const visible = modalityFilter ? items.filter((d) => d.modality === modalityFilter) : items;
+  const shown = showAll ? visible : visible.slice(0, INITIAL_DISAGREEMENTS);
+  const heading = modalityFilter
+    ? `${plural(visible.length, 'disagreement')} in ${MODALITY_LABELS[modalityFilter]}`
+    : plural(visible.length, 'disagreement');
+
+  return (
+    <div className="mt-3 border-t border-line pt-3">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-semibold tracking-wider text-muted uppercase">{heading}</span>
+        {modalityFilter && (
+          <button type="button" onClick={onClearFilter} className="focus-ring cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-link hover:underline">
+            Show all
+          </button>
+        )}
+      </div>
+      {visible.length === 0 ? (
+        <p className="m-0 mt-2 text-xs text-muted">{`No disagreements in ${MODALITY_LABELS[modalityFilter!]}.`}</p>
+      ) : (
+        <>
+          <ul aria-label="Judge disagreements" className="m-0 mt-2 flex list-none flex-col gap-2 p-0">
+            {shown.map((d, i) => (
+              <DisagreementCard key={`${d.datasetId}:${d.caseId}:${d.judgeModel}:${i}`} item={d} scope={scope} onTraitAdded={onTraitAdded} onError={onError} />
+            ))}
+          </ul>
+          {visible.length > INITIAL_DISAGREEMENTS && (
+            <div className="mt-2 flex justify-center">
+              <Button size="sm" variant="ghost" onClick={() => setShowAll((v) => !v)}>
+                {showAll ? 'Show fewer' : `Show all ${visible.length}`}
+              </Button>
+            </div>
+          )}
+        </>
       )}
     </div>
   );
@@ -214,27 +377,40 @@ function useJudgeJob(onRefreshAgreement: () => void, onError: (msg: string) => v
   return { activeJob, lastSummary, running, launch };
 }
 
-export function JudgeAlignmentSection({ profile, suiteId, models, agreement, onRefreshAgreement, onError }: {
+function deriveAlignmentView(
+  agreement: ComparisonAgreement | null,
+  profile: TasteProfile | null,
+  suiteId: string,
+  modalityFilter: Modality | null,
+) {
+  const tc = agreement?.tasteComparison;
+  const status = alignmentStatus(tc?.withTaste);
+  const deltaPts = tc?.deltaObservedAgreement != null ? Math.round(tc.deltaObservedAgreement * 100) : null;
+  const withSub = deltaPts !== null ? `${deltaPts >= 0 ? `+${deltaPts}` : deltaPts} pts vs baseline` : null;
+  const scope: TasteProfileScope = profile?.scope ?? (suiteId ? { type: 'suite', suiteId } : { type: 'global', suiteId: null });
+  const byModality = agreement?.byModality ?? [];
+  const activeModality = modalityFilter && byModality.some((m) => m.modality === modalityFilter) ? modalityFilter : null;
+  return { tc, status, withSub, scope, byModality, activeModality };
+}
+
+export function JudgeAlignmentSection({ profile, suiteId, models, agreement, onRefreshAgreement, onProfileChange, onError }: {
   profile: TasteProfile | null; suiteId: string; models: DeploymentModelRow[];
-  agreement: ComparisonAgreement | null; onRefreshAgreement: () => void; onError: (msg: string) => void;
+  agreement: ComparisonAgreement | null; onRefreshAgreement: () => void; onProfileChange?: () => void; onError: (msg: string) => void;
 }) {
   const [judgeChoice, setJudgeChoice] = useState(() => defaultJudgeChoice(models));
   const [maxCases, setMaxCases] = useState('48');
   const [showPreview, setShowPreview] = useState(false);
+  const [modalityFilter, setModalityFilter] = useState<Modality | null>(null);
   const { activeJob, lastSummary, running, launch } = useJudgeJob(onRefreshAgreement, onError);
 
   const clefModel = models.find(isClassifierModel);
   const llmModels = models.filter(isLlmJudgeModel);
   const effectiveJudgeChoice = resolveJudgeChoice(judgeChoice, models, clefModel, llmModels);
+  const { tc, status, withSub, scope, byModality, activeModality } = deriveAlignmentView(agreement, profile, suiteId, modalityFilter);
   const startJob = (kind: 'align' | 'automate') => {
-    const includeBaseline = kind === 'align' && !agreement?.tasteComparison?.withoutTaste;
+    const includeBaseline = kind === 'align' && !tc?.withoutTaste;
     void launch(kind, buildJudgePayload(effectiveJudgeChoice, maxCases, profile, models, suiteId, includeBaseline));
   };
-
-  const tc = agreement?.tasteComparison;
-  const status = alignmentStatus(tc?.withTaste);
-  const deltaPts = tc?.deltaObservedAgreement != null ? Math.round(tc.deltaObservedAgreement * 100) : null;
-  const withSub = deltaPts !== null ? `${deltaPts >= 0 ? `+${deltaPts}` : deltaPts} pts vs baseline` : null;
 
   return (
     <DisclosureCard
@@ -269,8 +445,16 @@ export function JudgeAlignmentSection({ profile, suiteId, models, agreement, onR
         <AlignmentStat label="Baseline" obs={tc?.withoutTaste?.observedAgreement} paired={tc?.withoutTaste?.pairedCount} kappa={tc?.withoutTaste?.kappa} />
       </div>
 
+      <ModalityAlignmentStrip items={byModality} selected={activeModality} onSelect={setModalityFilter} />
       <JudgeBreakdownRows judges={agreement?.judges ?? []} />
-      <DisagreementList items={agreement?.disagreements ?? []} />
+      <DisagreementList
+        items={agreement?.disagreements ?? []}
+        modalityFilter={activeModality}
+        scope={scope}
+        onClearFilter={() => setModalityFilter(null)}
+        onTraitAdded={onProfileChange}
+        onError={onError}
+      />
     </DisclosureCard>
   );
 }

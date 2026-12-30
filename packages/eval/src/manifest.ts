@@ -96,6 +96,7 @@ const EVAL_PAGES: PageRoute[] = [
   { method: 'PATCH', path: /^\/taste-profile\/traits\/[^/]+$/ },
   { method: 'DELETE', path: /^\/taste-profile\/traits\/[^/]+$/ },
   { method: 'GET', path: /^\/taste-profile\/traits\/[^/]+\/evidence$/ },
+  { method: 'GET', path: '/baseline/refresh' },
   { method: 'POST', path: '/baseline/refresh' },
   { method: 'GET', path: /^\/baseline\/refresh\/[^/]+$/ },
   { method: 'POST', path: /^\/baseline\/refresh\/[^/]+\/cancel$/ },

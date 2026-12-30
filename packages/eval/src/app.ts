@@ -30,6 +30,7 @@ import { runJudgeTrial } from './judge-runner.ts';
 import { mirrorRunToLangfuse } from './langfuse-mirror.ts';
 import { buildLeaderboard } from './leaderboard.ts';
 import { parsePageQuery, sendPage, slicePage } from './pagination.ts';
+import { primaryModelKey } from './rates.ts';
 import { readSession } from './record.ts';
 import { createScheduler, type TrialExecutor } from './scheduler.ts';
 import { settingsProblems, type EvalSettings } from './settings.ts';
@@ -38,7 +39,7 @@ import { openEvalStore, type EvalStore } from './store.ts';
 import { syncFromUpstream } from './sync.ts';
 import { createTasteProfileManager, type TasteSynthesizer } from './taste-profile.ts';
 import type {
-  AbPreference, AbSource, AbWinner, AgentCriteria, AgentSubject, ArenaWinner, ArtifactKind, EvalCriteria,
+  AbPreference, AbSource, AbWinner, AgentCriteria, AgentSubject, AgreementDisagreement, ArenaWinner, ArtifactKind, EvalCriteria,
   EvalMatrix, EvalRun, EvalSubject, EvalTrack, JudgeCriteria, JudgeSubject, LeaderboardSortBy, Modality, RunStatus, TasteScopeType,
 } from './types.ts';
 import { buildV2Routes } from './v2-routes.ts';
@@ -77,6 +78,42 @@ function parsePreferenceWinner(rawWinner: unknown, rawScore: unknown): { winner:
   const derived = arenaWinnerToAb(deriveArenaWinner(rawScore));
   if (normalized && normalized !== derived) throw unprocessable('winner must match the winner derived from score (|score| < 0.25 => tie)', 'validation');
   return { winner: derived, score: rawScore };
+}
+
+function parseDisagreementLimit(url: URL): number {
+  const raw = url.searchParams.get('disagreementLimit');
+  if (raw === null) return 20;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1 || n > 50) throw unprocessable('disagreementLimit must be an integer between 1 and 50', 'validation');
+  return n;
+}
+
+function loadDatasetCaseTitles(store: EvalStore, datasetId: string, version?: number): Map<string, string> {
+  const map = new Map<string, string>();
+  const ver = version ?? store.getDataset(datasetId)?.latestVersion ?? 0;
+  if (ver > 0) for (const c of store.getVersionCases(datasetId, ver)) map.set(c.id, c.title);
+  for (const c of store.listDraftCases(datasetId)) if (!map.has(c.id)) map.set(c.id, c.title);
+  return map;
+}
+
+function enrichDisagreements(store: EvalStore, items: AgreementDisagreement[] | undefined): AgreementDisagreement[] {
+  if (!items?.length) return [];
+  const runCache = new Map<string, EvalRun | undefined>();
+  const titleCache = new Map<string, Map<string, string>>();
+  const runOf = (id?: string) => {
+    if (!id) return undefined;
+    if (!runCache.has(id)) runCache.set(id, store.getRun(id));
+    return runCache.get(id);
+  };
+  return items.map((d) => {
+    const [leftRun, rightRun] = [runOf(d.leftRunId), runOf(d.rightRunId)];
+    const ver = leftRun?.datasetVersion ?? rightRun?.datasetVersion;
+    const tKey = `${d.datasetId}@${ver ?? 'latest'}`;
+    let titles = titleCache.get(tKey);
+    if (!titles) { titles = loadDatasetCaseTitles(store, d.datasetId, ver); titleCache.set(tKey, titles); }
+    const [leftModel, rightModel, caseTitle] = [leftRun && primaryModelKey(leftRun.subject), rightRun && primaryModelKey(rightRun.subject), titles.get(d.caseId)];
+    return { ...d, ...(leftModel && { leftModel }), ...(rightModel && { rightModel }), ...(caseTitle && { caseTitle }) };
+  });
 }
 
 function resolveSessionsDir(settings: EvalSettings, dbPath: string): string | undefined {
@@ -296,7 +333,7 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
   const renderVisual = resolveVisualRenderer(settings, ctx, deps);
   const abJobs = createAbJobManager({ store, modelsOf, sessionsDir, readAbOutput: deps.readAbOutput, renderVisual, now });
   const baseline = createBaselineRefreshManager({
-    store, now, listCandidateModelKeys: () => listActiveModelKeys('agent'),
+    store, now, listCandidateModelKeys: (track) => listActiveModelKeys(track),
     startSuiteRun: (suite, subject, name, datasetVersion) => startRun(suiteRunBase(suite, { name, subject, datasetVersion })),
     subscribeRun: (runId, listener) => scheduler.subscribe(runId, listener),
   });
@@ -354,13 +391,15 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
   function handleAgreementGet(url: URL, res: ServerResponse) {
     const rawMod = url.searchParams.get('modality');
     if (rawMod && !['ui', 'prose', 'code', 'analysis'].includes(rawMod)) throw unprocessable('modality must be ui, prose, code, or analysis', 'validation');
+    const disagreementLimit = parseDisagreementLimit(url);
     const datasetId = datasetForAgreement(url);
     const [leftRunId, rightRunId, judgeModel] = [url.searchParams.get('leftRunId') ?? undefined, url.searchParams.get('rightRunId') ?? undefined, url.searchParams.get('judgeModel') ?? undefined];
     const allPrefs = store.listPreferences({ datasetId, leftRunId, rightRunId, modality: (rawMod as Modality | null) ?? undefined });
     const prefs = judgeModel ? allPrefs.filter((p) => (p.source ?? 'human') === 'human' || p.judgeModel === judgeModel || Boolean(p.judgeModel?.endsWith(` + ${judgeModel}`))) : allPrefs;
+    const report = computeAgreement(prefs, { ...(leftRunId && rightRunId ? { leftRunId, rightRunId } : {}), disagreementLimit, now });
     send(res, 200, {
       comparisonId: null, leftRunId: leftRunId ?? null, rightRunId: rightRunId ?? null, ...(datasetId && { datasetId }),
-      ...computeAgreement(prefs, { ...(leftRunId && rightRunId ? { leftRunId, rightRunId } : {}), now }),
+      ...report, disagreements: enrichDisagreements(store, report.disagreements),
     });
   }
 
@@ -575,9 +614,10 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     [/^\/comparisons\/([^/]+)\/agreement$/, ({ method, match, res }) => {
       if (method !== 'GET') return methodNotAllowed(res, 'GET');
       const cmp = needComparison(match[1]);
+      const report = computeAgreement(store.listPreferences({ leftRunId: cmp.baselineRunId, rightRunId: cmp.candidateRunId }), { leftRunId: cmp.baselineRunId, rightRunId: cmp.candidateRunId, now });
       send(res, 200, {
         comparisonId: cmp.id, leftRunId: cmp.baselineRunId, rightRunId: cmp.candidateRunId,
-        ...computeAgreement(store.listPreferences({ leftRunId: cmp.baselineRunId, rightRunId: cmp.candidateRunId }), { leftRunId: cmp.baselineRunId, rightRunId: cmp.candidateRunId, now }),
+        ...report, disagreements: enrichDisagreements(store, report.disagreements),
       });
     }],
     [/^\/agreement$/, ({ method, url, res }) => (method === 'GET' ? handleAgreementGet(url, res) : methodNotAllowed(res, 'GET'))],

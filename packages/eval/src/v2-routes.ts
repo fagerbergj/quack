@@ -155,7 +155,8 @@ export function buildV2Routes(deps: {
       send(res, 200, job);
     }],
     [/^\/baseline\/refresh$/, async ({ method, req, res }) => {
-      if (method !== 'POST') return methodNotAllowed(res, 'POST');
+      if (method === 'GET') return send(res, 200, { jobs: baseline.list() });
+      if (method !== 'POST') return methodNotAllowed(res, 'GET, POST');
       const body = await readJson(req);
       await idempotency.run(req, res, 'POST /baseline/refresh', body, async () => {
         const job = await baseline.start(parseBaselineRefreshRequest(body));

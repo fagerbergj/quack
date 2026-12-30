@@ -1,5 +1,5 @@
 import { Card, Field, Select, ToggleChip } from '../../ui/index.ts';
-import type { Dataset, EvalTrack } from './api.ts';
+import type { Dataset, EvalTrack, TraitModality } from './api.ts';
 
 export type ScatterPoint = { id: string; label: string; x: number; y: number; pareto: boolean };
 
@@ -120,5 +120,22 @@ export function JudgeOptionFields({ rubricName, onRubricName, reuse, onReuse, de
         <ToggleChip active={decisionOnly} onToggle={() => onDecisionOnly(!decisionOnly)}>Decision model only</ToggleChip>
       </div>
     </>
+  );
+}
+
+export function PreferenceScopeFields({ modality, importance, onModality, onImportance, compact = false, modalityLabel = 'Applies to', strengthLabel = 'Strength' }: {
+  modality: TraitModality; importance: 'low' | 'medium' | 'high';
+  onModality: (m: TraitModality) => void; onImportance: (i: 'low' | 'medium' | 'high') => void;
+  compact?: boolean; modalityLabel?: string; strengthLabel?: string;
+}) {
+  return (
+    <div className={`grid grid-cols-2 ${compact ? 'gap-2' : 'gap-2.5'}`}>
+      <Select compact={compact} label={compact ? undefined : modalityLabel} aria-label={compact ? modalityLabel : undefined} value={modality} onChange={(e) => onModality(e.target.value as TraitModality)}>
+        <option value="all">All</option><option value="prose">Prose</option><option value="code">Code</option><option value="ui">UI</option><option value="analysis">Analysis</option>
+      </Select>
+      <Select compact={compact} label={compact ? undefined : strengthLabel} aria-label={compact ? strengthLabel : undefined} value={importance} onChange={(e) => onImportance(e.target.value as 'low' | 'medium' | 'high')}>
+        <option value="high">Strong</option><option value="medium">Moderate</option><option value="low">Mild</option>
+      </Select>
+    </div>
   );
 }

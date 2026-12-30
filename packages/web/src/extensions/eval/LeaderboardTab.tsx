@@ -322,8 +322,68 @@ function LeaderboardFilterPanel({ open, mode, sortBy, freshOnly, minVotesOnly, i
   ) : null;
 }
 
-export function LeaderboardTab({ setError, onOpenSuite, onOpenArena, onOpenBaseline }: {
-  setError: (m: string) => void; onOpenSuite: (suiteId: string) => void; onOpenArena?: () => void; onOpenBaseline?: () => void;
+type BakeOffSummary = { jobId: string; modelKeys: string[]; track?: EvalTrack };
+
+function deriveLeaderboardView(data: LeaderboardSummary, sortBy: SortKey, focusModels: string[] | null) {
+  const entryMap = new Map((data.entries ?? []).map((e) => [e.modelId, e]));
+  const combined = data.models.map((row) => ({ row, entry: entryMap.get(row.modelKey) ?? entryFromLegacyRow(row) }));
+  const focusSet = focusModels ? new Set(focusModels) : null;
+  const sorted = sortEntries(focusSet ? combined.filter(({ row }) => focusSet.has(row.modelKey)) : combined, sortBy);
+  const staleCells = (data.freshnessSummary?.stale ?? 0) + (data.freshnessSummary?.missing ?? 0);
+  const staleModelCount = combined.filter(({ entry }) => entry.configured !== false && entry.freshnessSummary.stale + entry.freshnessSummary.missing > 0).length;
+  const speedPoints = sorted.flatMap(({ row: m }) => (m.medianActiveMs > 0 ? [{ id: m.modelKey, label: m.modelLabel, x: m.medianActiveMs, y: m.passRate, pareto: m.paretoSpeed }] : []));
+  const costPoints = sorted.flatMap(({ row: m }) => (m.costPerTaskUsd != null ? [{ id: m.modelKey, label: m.modelLabel, x: m.costPerTaskUsd, y: m.passRate, pareto: m.paretoCost }] : []));
+  return { sorted, staleCells, staleModelCount, speedPoints, costPoints };
+}
+
+function BakeOffFocusStrip({ job, active, onToggle, onOpenArena }: {
+  job: BakeOffSummary; active: boolean; onToggle: () => void; onOpenArena?: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <ToggleChip active={active} onToggle={onToggle}>
+        {`Bake-off models (${job.modelKeys.length})`}
+      </ToggleChip>
+      {onOpenArena && <Button size="sm" variant="ghost" onClick={onOpenArena}>Compare in Arena ›</Button>}
+    </div>
+  );
+}
+
+function resolveActiveBakeOff(bakeOffJob: BakeOffSummary | null | undefined, track: EvalTrack): BakeOffSummary | null {
+  if (!bakeOffJob || !bakeOffJob.modelKeys.length) return null;
+  return !bakeOffJob.track || bakeOffJob.track === track ? bakeOffJob : null;
+}
+
+function LeaderboardContent({ sorted, suites, track, focusBakeOff, speedPoints, costPoints, onOpenSuite, onOpenArena }: {
+  sorted: PairItem[]; suites: LeaderboardSummary['suites']; track: EvalTrack; focusBakeOff: boolean;
+  speedPoints: Array<{ id: string; label: string; x: number; y: number; pareto: boolean }>;
+  costPoints: Array<{ id: string; label: string; x: number; y: number; pareto: boolean }>;
+  onOpenSuite: (suiteId: string) => void; onOpenArena?: () => void;
+}) {
+  if (sorted.length === 0) {
+    return <EmptyState title={focusBakeOff ? 'No completed runs for those bake-off models yet.' : `No completed ${track} suite runs yet.`} />;
+  }
+  return (
+    <>
+      <ModelRankingsCard items={sorted} onOpenArena={onOpenArena} />
+      {suites.length > 0 && <CrossSuiteMatrix models={sorted.map((x) => x.row)} suites={suites} onOpenSuite={onOpenSuite} />}
+      <DisclosureCard title="Speed & cost curves" meta="2 charts" keepMounted>
+        <div className="grid gap-4 md:grid-cols-2">
+          <ScatterCurve title="Model Speed Frontier" xLabel="median time" yLabel="Pass rate" points={speedPoints} fmtX={fmtDuration} />
+          <ScatterCurve title="Model Cost Frontier" xLabel="$/task" yLabel="Pass rate" points={costPoints} fmtX={fmtCost} />
+        </div>
+      </DisclosureCard>
+    </>
+  );
+}
+
+export function LeaderboardTab({ setError, onOpenSuite, onOpenArena, onOpenBaseline, refreshTick = 0, bakeOffJob }: {
+  setError: (m: string) => void;
+  onOpenSuite: (suiteId: string) => void;
+  onOpenArena?: () => void;
+  onOpenBaseline?: (opts?: { track?: EvalTrack; mode?: 'stale_and_missing' | 'force_all' }) => void;
+  refreshTick?: number;
+  bakeOffJob?: BakeOffSummary | null;
 }) {
   const [track, setTrack] = useState<EvalTrack>('agent');
   const [mode, setMode] = useState<LeaderboardMode>('latest');
@@ -332,49 +392,47 @@ export function LeaderboardTab({ setError, onOpenSuite, onOpenArena, onOpenBasel
   const [minVotesOnly, setMinVotesOnly] = useState(false);
   const [includeRetired, setIncludeRetired] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [bakeOffFilterJobId, setBakeOffFilterJobId] = useState<string | null>(null);
 
   const { data, error: loadError } = useLoad(
-    () => getLeaderboard({ track, mode, ...(freshOnly && { freshOnly: true }), ...(minVotesOnly && { includeUnrated: false }), ...(includeRetired && { includeRetired: true }) }),
-    [track, mode, freshOnly, minVotesOnly, includeRetired],
+    () => getLeaderboard({ track, mode, freshOnly: freshOnly || undefined, includeUnrated: minVotesOnly ? false : undefined, includeRetired: includeRetired || undefined }),
+    [track, mode, freshOnly, minVotesOnly, includeRetired, refreshTick],
     EMPTY,
   );
   useEffect(() => { if (loadError) setError(loadError); }, [loadError, setError]);
 
-  const entryMap = new Map((data.entries ?? []).map((e) => [e.modelId, e]));
-  const combined = data.models.map((row) => ({ row, entry: entryMap.get(row.modelKey) ?? entryFromLegacyRow(row) }));
-  const sorted = sortEntries(combined, sortBy);
+  const activeBakeOff = resolveActiveBakeOff(bakeOffJob, track);
+  const focusBakeOff = Boolean(activeBakeOff && bakeOffFilterJobId === activeBakeOff.jobId);
+  const { sorted, staleCells, staleModelCount, speedPoints, costPoints } = deriveLeaderboardView(data, sortBy, focusBakeOff ? activeBakeOff!.modelKeys : null);
   const activeFilterCount = Number(mode !== 'latest') + Number(sortBy !== 'rank') + Number(freshOnly) + Number(minVotesOnly) + Number(includeRetired);
-  const staleCells = (data.freshnessSummary?.stale ?? 0) + (data.freshnessSummary?.missing ?? 0);
-  const staleModelCount = combined.filter(({ entry }) => entry.configured !== false && entry.freshnessSummary.stale + entry.freshnessSummary.missing > 0).length;
-  const speedPoints = sorted.flatMap(({ row: m }) => (m.medianActiveMs > 0 ? [{ id: m.modelKey, label: m.modelLabel, x: m.medianActiveMs, y: m.passRate, pareto: m.paretoSpeed }] : []));
-  const costPoints = sorted.flatMap(({ row: m }) => (m.costPerTaskUsd != null ? [{ id: m.modelKey, label: m.modelLabel, x: m.costPerTaskUsd, y: m.passRate, pareto: m.paretoCost }] : []));
+  const showStaleStrip = Boolean(staleCells > 0 && staleModelCount > 0 && onOpenBaseline);
 
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-col gap-2">
         <div className="flex items-center justify-between gap-2">
           <Segmented label="Leaderboard track" value={track} options={[['agent', 'Agent'], ['judge', 'Judge']]} onChange={setTrack} />
-          <FilterButton open={filtersOpen} activeCount={activeFilterCount} onToggle={() => setFiltersOpen((v) => !v)} label="Filter leaderboard" />
+          <div className="flex items-center gap-1.5">
+            {onOpenBaseline && (
+              <Button size="sm" variant="secondary" onClick={() => onOpenBaseline({ track, mode: 'force_all' })}>Bake-off</Button>
+            )}
+            <FilterButton open={filtersOpen} activeCount={activeFilterCount} onToggle={() => setFiltersOpen((v) => !v)} label="Filter leaderboard" />
+          </div>
         </div>
         <LeaderboardFilterPanel open={filtersOpen} mode={mode} sortBy={sortBy} freshOnly={freshOnly} minVotesOnly={minVotesOnly} includeRetired={includeRetired} onMode={setMode} onSortBy={setSortBy} onFreshOnly={setFreshOnly} onMinVotesOnly={setMinVotesOnly} onIncludeRetired={setIncludeRetired} />
+        {activeBakeOff && (
+          <BakeOffFocusStrip
+            job={activeBakeOff}
+            active={focusBakeOff}
+            onToggle={() => setBakeOffFilterJobId((cur) => (cur === activeBakeOff.jobId ? null : activeBakeOff.jobId))}
+            onOpenArena={onOpenArena}
+          />
+        )}
       </div>
-      {staleCells > 0 && staleModelCount > 0 && onOpenBaseline && (
-        <StatusStrip tone="warning" message={`${staleModelCount} ${staleModelCount === 1 ? 'model has' : 'models have'} stale or missing suite runs`} actionLabel="Re-run baseline" onAction={onOpenBaseline} />
+      {showStaleStrip && (
+        <StatusStrip tone="warning" message={`${staleModelCount} ${staleModelCount === 1 ? 'model has' : 'models have'} stale or missing suite runs`} actionLabel="Re-run baseline" onAction={() => onOpenBaseline!({ track, mode: 'stale_and_missing' })} />
       )}
-      {sorted.length === 0 ? (
-        <EmptyState title={`No completed ${track} suite runs yet.`} />
-      ) : (
-        <>
-          <ModelRankingsCard items={sorted} onOpenArena={onOpenArena} />
-          {data.suites.length > 0 && <CrossSuiteMatrix models={sorted.map((x) => x.row)} suites={data.suites} onOpenSuite={onOpenSuite} />}
-          <DisclosureCard title="Speed & cost curves" meta="2 charts" keepMounted>
-            <div className="grid gap-4 md:grid-cols-2">
-              <ScatterCurve title="Model Speed Frontier" xLabel="median time" yLabel="Pass rate" points={speedPoints} fmtX={fmtDuration} />
-              <ScatterCurve title="Model Cost Frontier" xLabel="$/task" yLabel="Pass rate" points={costPoints} fmtX={fmtCost} />
-            </div>
-          </DisclosureCard>
-        </>
-      )}
+      <LeaderboardContent sorted={sorted} suites={data.suites} track={track} focusBakeOff={focusBakeOff} speedPoints={speedPoints} costPoints={costPoints} onOpenSuite={onOpenSuite} onOpenArena={onOpenArena} />
     </div>
   );
 }

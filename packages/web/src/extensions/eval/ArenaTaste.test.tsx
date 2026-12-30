@@ -92,10 +92,22 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
         withTaste: mkAgreement({ pairedCount: 20, humanCount: 20, llmCount: 20, observedAgreement: 0.81, expectedAgreement: 0.5, kappa: 0.62 }),
         gradedAlignment: { n: 20, meanAbsoluteDifference: 0.2, meanSignedDifference: 0, correlation: 0.8, withinDeadZoneRate: 0.8 },
       }],
-      disagreements: [{
-        caseId: 'UI-009', datasetId: 'ds-ui', modality: 'ui', judgeModel: 'local/clef + local/sonnet',
-        humanWinner: 'left', judgeWinner: 'right', humanWhy: 'Too many badges on right', judgeReason: null, tasteProfileVersion: 4,
-      }],
+      byModality: [
+        { modality: 'ui', metrics: mkAgreement({ pairedCount: 12, humanCount: 12, llmCount: 12, observedAgreement: 0.75, expectedAgreement: 0.5, kappa: 0.5 }), gradedAlignment: { n: 12, meanAbsoluteDifference: 0.25, meanSignedDifference: 0, correlation: 0.7, withinDeadZoneRate: 0.75 } },
+        { modality: 'code', metrics: mkAgreement({ pairedCount: 8, humanCount: 8, llmCount: 8, observedAgreement: 0.9, expectedAgreement: 0.5, kappa: 0.8 }), gradedAlignment: { n: 8, meanAbsoluteDifference: 0.1, meanSignedDifference: 0, correlation: 0.9, withinDeadZoneRate: 0.9 } },
+      ],
+      disagreements: [
+        {
+          caseId: 'UI-009', caseTitle: 'Settings notification drawer', datasetId: 'ds-ui', modality: 'ui',
+          judgeModel: 'local/clef + local/sonnet', leftModel: 'local/sonnet', rightModel: 'local/gpt',
+          humanWinner: 'left', judgeWinner: 'right', humanWhy: 'Too many badges on right', judgeReason: 'Right had more detail', tasteProfileVersion: 4,
+        },
+        {
+          caseId: 'CODE-002', caseTitle: 'Retry timer race fix', datasetId: 'ds-code', modality: 'code',
+          judgeModel: 'local/clef + local/sonnet', leftModel: 'local/sonnet', rightModel: 'local/gpt',
+          humanWinner: 'right', judgeWinner: 'left', humanWhy: 'Caught missing cleanup guard', judgeReason: 'Left had shorter diff', tasteProfileVersion: 4,
+        },
+      ],
       tasteComparison: {
         withoutTaste: mkAgreement({ pairedCount: 20, humanCount: 20, llmCount: 20, observedAgreement: 0.58, expectedAgreement: 0.5, kappa: 0.18 }),
         withTaste: mkAgreement({ pairedCount: 20, humanCount: 20, llmCount: 20, observedAgreement: 0.81, expectedAgreement: 0.5, kappa: 0.62 }),
@@ -186,9 +198,48 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
     }
     expect(screen.getAllByText('With Constitution').length).toBeGreaterThan(0);
 
-    fireEvent.click(screen.getByRole('button', { name: /1 disagreement/ }));
-    expect(await screen.findByText(/Too many badges on right/)).toBeInTheDocument();
-    expect(screen.getByText(/You picked left/)).toBeInTheDocument();
+    // Per-modality alignment strip shows % + pair count and filters disagreement cards.
+    const modalityGroup = screen.getByRole('group', { name: 'Alignment by modality' });
+    const uiChip = within(modalityGroup).getByRole('button', { name: /UI.*75%.*12 pairs/ });
+    const codeChip = within(modalityGroup).getByRole('button', { name: /Code.*90%.*8 pairs/ });
+    expect(uiChip).toBeInTheDocument();
+    expect(codeChip).toBeInTheDocument();
+
+    const list = screen.getByRole('list', { name: 'Judge disagreements' });
+    expect(within(list).getAllByRole('listitem')).toHaveLength(2);
+    expect(within(list).getByText('Settings notification drawer')).toBeInTheDocument();
+    expect(within(list).getByText('Retry timer race fix')).toBeInTheDocument();
+    expect(within(list).getByText(/Too many badges on right/)).toBeInTheDocument();
+    expect(within(list).getByText('Right had more detail')).toBeInTheDocument();
+
+    // Filter disagreements to UI modality only.
+    fireEvent.click(uiChip);
+    expect(within(list).getAllByRole('listitem')).toHaveLength(1);
+    expect(within(list).queryByText('Retry timer race fix')).toBeNull();
+
+    // + Add rule opens pre-filled composer with modality pre-selected and saves via createTasteTrait.
+    const uiCard = within(list).getAllByRole('listitem')[0]!;
+    fireEvent.click(within(uiCard).getByRole('button', { name: '+ Add rule' }));
+    const ruleInput = within(uiCard).getByLabelText('Preference rule') as HTMLTextAreaElement;
+    const modSelect = within(uiCard).getByLabelText('Rule modality') as HTMLSelectElement;
+    expect(ruleInput.value).toBe('Too many badges on right');
+    expect(modSelect.value).toBe('ui');
+    fireEvent.change(ruleInput, { target: { value: 'Avoid badge clutter on UI cards' } });
+    fireEvent.click(within(uiCard).getByRole('button', { name: 'Save rule' }));
+    await waitFor(() => {
+      const traitCall = fetchMock.mock.calls.find(([u, init]) => String(u).includes('apps/eval/taste-profile/traits') && init?.method === 'POST');
+      expect(traitCall).toBeDefined();
+      expect(JSON.parse(String((traitCall?.[1] as { body?: string })?.body ?? '{}'))).toEqual({
+        text: 'Avoid badge clutter on UI cards',
+        modalities: ['ui'],
+        importance: 'high',
+        scope: { type: 'global', suiteId: null },
+      });
+    });
+    expect(await within(uiCard).findByText('Rule added')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show all' }));
+    expect(within(list).getAllByRole('listitem')).toHaveLength(2);
 
     fireEvent.click(screen.getByRole('button', { name: 'Test alignment' }));
     await waitFor(() => {
@@ -452,5 +503,70 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
     const rowBtn = screen.getByRole('button', { name: /research-core/ });
     expect(rowBtn.className).toContain('min-w-0');
     expect(rowBtn.closest('li')?.className).toContain('overflow-hidden');
+  });
+
+  test('Bake-off button scopes modal by active track, reconnects running jobs on mount, and focuses leaderboard & matrix on completion', async () => {
+    const runningJob = {
+      jobId: 'base_live', status: 'running', mode: 'force_all', track: 'agent',
+      modelKeys: ['local/sonnet'], suiteIds: ['s-ui'], plannedCount: 1, skippedCount: 0,
+      progress: { totalRuns: 1, completedRuns: 0, failedRuns: 0, runningRuns: 1, pendingRuns: 0 },
+      spawnedRunIds: ['r-bake-1'], spawnedMatrixIds: [], concurrency: 4, error: null,
+      createdAt: '2026-12-24T00:00:00Z', updatedAt: '2026-12-24T00:00:00Z', completedAt: null,
+    };
+    routes['GET /apps/eval/baseline/refresh'] = { jobs: [runningJob] };
+    routes['GET /apps/eval/suites'] = {
+      suites: [
+        mkSuite('s-ui', 'UI & Mockups', { track: 'agent', datasetId: 'ds-ui' }),
+        mkSuite('s-judge', 'Judge Core', { track: 'judge', datasetId: 'ds-ui' }),
+      ],
+    };
+    routes['POST /apps/eval/baseline/refresh'] = {
+      ...runningJob, jobId: 'base_done', status: 'completed',
+      modelKeys: ['local/sonnet'], progress: { totalRuns: 1, completedRuns: 1, failedRuns: 0, runningRuns: 0, pendingRuns: 0 },
+      completedAt: '2026-12-24T00:05:00Z',
+    };
+
+    render(<Evals rows={undefined} />);
+
+    // Reconnects running job from GET /baseline/refresh on mount.
+    const bar = await screen.findByRole('status', { name: 'Baseline refresh progress' });
+    expect(within(bar).getByText(/Model bake-off \(1 planned\)/)).toBeInTheDocument();
+
+    // Open Bake-off modal from LeaderboardTab (agent track): excludes judge suites and supports presets.
+    fireEvent.click(screen.getByRole('button', { name: 'Bake-off' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('button', { name: 'Fill missing' })).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Fresh bake-off' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(dialog).getByText('UI & Mockups')).toBeInTheDocument();
+    expect(within(dialog).queryByText('Judge Core')).toBeNull();
+    expect(within(dialog).getByText(/2 runs to start/i)).toBeInTheDocument();
+
+    // Deselect local/gpt so only local/sonnet is compared, then launch.
+    fireEvent.click(within(dialog).getByRole('button', { name: 'local/gpt' }));
+    expect(within(dialog).getByText(/1 run to start/i)).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Start bake-off' }));
+
+    await waitFor(() => {
+      const postCall = fetchMock.mock.calls.find(([u, init]) => String(u).includes('apps/eval/baseline/refresh') && init?.method === 'POST');
+      expect(postCall).toBeDefined();
+      expect(JSON.parse(String((postCall?.[1] as { body?: string })?.body ?? '{}'))).toEqual({
+        mode: 'force_all', track: 'agent', modelKeys: ['local/sonnet'],
+      });
+    });
+
+    // Completed bake-off offers 1-click "Bake-off models (N)" chip that filters rankings & CrossSuiteMatrix.
+    const chip = await screen.findByRole('button', { name: 'Bake-off models (1)' });
+    fireEvent.click(chip);
+    fireEvent.click(screen.getByRole('button', { name: /Cross-Suite Matrix/ }));
+    const tables = screen.getAllByRole('table');
+    expect(tables).toHaveLength(2);
+    expect(within(tables[0]!).getByText('local/sonnet')).toBeInTheDocument();
+    expect(within(tables[0]!).queryByText('local/gpt')).toBeNull();
+    expect(within(tables[1]!).getByText('local/sonnet')).toBeInTheDocument();
+    expect(within(tables[1]!).queryByText('local/gpt')).toBeNull();
+
+    // Shortcut navigates to Arena.
+    fireEvent.click(screen.getByRole('button', { name: /Compare in Arena/ }));
+    expect(await screen.findByText('Design a calm notification settings screen.')).toBeInTheDocument();
   });
 });

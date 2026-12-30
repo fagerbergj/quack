@@ -77,11 +77,22 @@ export type TasteComparison = {
   deltaKappa: number | null; deltaObservedAgreement: number | null;
   withTasteGradedAlignment?: GradedAlignment; withoutTasteGradedAlignment?: GradedAlignment; tasteProfileVersions?: number[];
 };
-export type AgreementDisagreement = {
-  caseId: string; datasetId: string; modality: Modality; judgeModel: string;
-  humanWinner: AbWinner; judgeWinner: AbWinner;
-  humanWhy: string | null; judgeReason: string | null; tasteProfileVersion: number | null;
-};
+export interface AgreementDisagreement {
+  tasteProfileVersion: number | null;
+  judgeReason: string | null;
+  humanWhy: string | null;
+  judgeWinner: AbWinner;
+  humanWinner: AbWinner;
+  judgeModel: string;
+  modality: Modality;
+  datasetId: string;
+  caseId: string;
+  caseTitle?: string;
+  rightModel?: string;
+  leftModel?: string;
+  rightRunId?: string;
+  leftRunId?: string;
+}
 export type ComparisonAgreement = AgreementMetrics & {
   comparisonId?: string | null; leftRunId?: string | null; rightRunId?: string | null; overall?: AgreementMetrics;
   byJudge: Record<string, AgreementMetrics>;
@@ -184,7 +195,7 @@ export type LeaderboardSummary = {
 };
 export type BaselineRefreshJob = {
   jobId: string; status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
-  mode: 'stale_and_missing' | 'force_all'; modelKeys: string[]; suiteIds: string[];
+  mode: 'stale_and_missing' | 'force_all'; track?: EvalTrack; modelKeys: string[]; suiteIds: string[];
   plannedCount: number; skippedCount: number;
   progress: { totalRuns: number; completedRuns: number; failedRuns: number; runningRuns: number; pendingRuns: number };
   spawnedRunIds: string[]; spawnedMatrixIds: string[]; concurrency: number;
@@ -268,13 +279,15 @@ export const refreshTasteProfile = (scope: TasteProfileScope) => api.post<TasteR
 export const getTasteRefreshJob = (jobId: string) => api.get<TasteRefreshJob>(`/taste-profile/refresh/jobs/${enc(jobId)}`);
 
 export const getComparisonAgreement = (comparisonId: string) => api.get<ComparisonAgreement>(`/comparisons/${enc(comparisonId)}/agreement`);
-export const getAgreement = (opts?: { suiteId?: string; datasetId?: string; judgeModel?: string; modality?: Modality }) => api.get<ComparisonAgreement>('/agreement', opts);
+export const getAgreement = (opts?: { suiteId?: string; datasetId?: string; judgeModel?: string; modality?: Modality; disagreementLimit?: number }) => api.get<ComparisonAgreement>('/agreement', opts);
 export const runBlindAb = (body: { leftRunId: string; rightRunId: string; judgeModel: { provider: string; modelId: string }; maxCases?: number }) => api.post<AbJudgeRunReport>('/ab', body);
 export const startAlignmentCheck = (body: Record<string, unknown>) => api.post<AbJudgeJob>('/agreement/check', body);
 export const startArenaAutomate = (body: Record<string, unknown>) => api.post<AbJudgeJob>('/arena/automate', body);
 export const getAbJudgeJob = (jobId: string) => api.get<AbJudgeJob>(`/ab/jobs/${enc(jobId)}`);
 
-export const startBaselineRefresh = (body: { modelKeys?: string[]; suiteIds?: string[]; mode: 'stale_and_missing' | 'force_all'; concurrency?: number }) =>
+export const listBaselineRefreshJobs = () =>
+  api.get<{ jobs: BaselineRefreshJob[] }>('/baseline/refresh').then((d) => d.jobs);
+export const startBaselineRefresh = (body: { modelKeys?: string[]; suiteIds?: string[]; track?: EvalTrack; mode: 'stale_and_missing' | 'force_all'; concurrency?: number }) =>
   api.post<BaselineRefreshJob>('/baseline/refresh', body);
 export const getBaselineRefreshJob = (jobId: string) => api.get<BaselineRefreshJob>(`/baseline/refresh/${enc(jobId)}`);
 export const cancelBaselineRefreshJob = (jobId: string) => api.post<BaselineRefreshJob>(`/baseline/refresh/${enc(jobId)}/cancel`, {});

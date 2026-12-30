@@ -758,3 +758,60 @@ test('Arena does not treat two empty waiver cards as agreeing decisions', async 
   await runPair(app, ds.id, [{ name: 'run-a', modelId: 'm-a' }, { name: 'run-b', modelId: 'm-b' }], { datasetVersion: 1 });
   assert.equal((await evalReq<BlindPair>(app, 'POST', '/arena/next', { datasetId: ds.id })).data.caseId, 'CASE-ZZZ-AGREEING-WAIVERS');
 });
+
+test('POST /baseline/refresh filters suites by track when suiteIds is omitted and GET /baseline/refresh lists active and recent jobs', async () => {
+  let releaseTrial!: () => void;
+  const gate = new Promise<void>((r) => { releaseTrial = r; });
+  let blockRuns = false;
+
+  const app = h.app({
+    deployment: {
+      providers: {
+        local: { models: { 'm-a': {}, 'm-b': {}, clef: { api: 'systemone' } } },
+      },
+    } as never,
+  }, {
+    executeTrial: async () => {
+      if (blockRuns) await gate;
+      return { passed: true, metrics: ARENA_METRICS };
+    },
+  });
+
+  const { suite: agentSuite } = await seedDatasetAndSuite(app, 'agent-bake-ds', ['c1']);
+  const judgeDs = (await evalReq<{ id: string }>(app, 'POST', '/datasets', { name: 'judge-bake-ds', track: 'judge', description: '' })).data;
+  await evalReq(app, 'POST', `/datasets/${judgeDs.id}/cases`, {
+    id: 'j1', title: 'Judge case', tags: [],
+    body: { artifactKind: 'research.report', versions: [{ version: 1, content: 'Report', evidenceInputsBlob: '0'.repeat(64) }] },
+  });
+  await evalReq(app, 'POST', `/datasets/${judgeDs.id}/versions`, { note: 'v1' });
+  const judgeSuite = (await evalReq<{ id: string }>(app, 'POST', '/suites', { name: 'judge-bake-suite', track: 'judge', datasetId: judgeDs.id, defaultRepeat: 1 })).data;
+
+  // Agent track scopes only to agent suites and excludes decision/clef models.
+  const agentJob = await evalReq<BaselineRefreshJob>(app, 'POST', '/baseline/refresh', { track: 'agent', mode: 'force_all' });
+  assert.deepEqual([agentJob.status, agentJob.data.track, agentJob.data.suiteIds], [202, 'agent', [agentSuite.id]]);
+  assert.deepEqual(agentJob.data.modelKeys, ['local/m-a', 'local/m-b']);
+  await app.waitIdle();
+
+  // Judge track scopes only to judge suites and stays active while gated.
+  blockRuns = true;
+  const judgeJob = await evalReq<BaselineRefreshJob>(app, 'POST', '/baseline/refresh', { track: 'judge', mode: 'force_all', modelKeys: ['local/m-a'] });
+  assert.deepEqual([judgeJob.status, judgeJob.data.track, judgeJob.data.suiteIds], [202, 'judge', [judgeSuite.id]]);
+
+  // GET /baseline/refresh lists active job first, followed by recent completed jobs.
+  const listed = await evalReq<{ jobs: BaselineRefreshJob[] }>(app, 'GET', '/baseline/refresh');
+  assert.equal(listed.status, 200);
+  assert.deepEqual(listed.data.jobs.map((j) => j.jobId), [judgeJob.data.jobId, agentJob.data.jobId]);
+  assert.ok(listed.data.jobs[0]!.status === 'queued' || listed.data.jobs[0]!.status === 'running');
+  assert.equal(listed.data.jobs[1]!.status, 'completed');
+
+  releaseTrial();
+  await app.waitIdle();
+
+  const after = await evalReq<{ jobs: BaselineRefreshJob[] }>(app, 'GET', '/baseline/refresh');
+  assert.equal(after.data.jobs.every((j) => j.status === 'completed'), true);
+  assert.equal((await evalReq(app, 'POST', '/baseline/refresh', { track: 'bogus' })).status, 422);
+
+  // Verify manifest registers GET /baseline/refresh in EVAL_PAGES.
+  const { manifest } = await import('../src/manifest.ts');
+  assert.ok(manifest.pages?.some((p) => p.method === 'GET' && p.path === '/baseline/refresh'));
+});

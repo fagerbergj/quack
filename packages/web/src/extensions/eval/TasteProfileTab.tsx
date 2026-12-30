@@ -8,27 +8,12 @@ import {
   type EvalSuite, type TasteProfile, type TasteProfileScope, type TasteTrait, type TraitModality,
 } from './api.ts';
 import { JudgeAlignmentSection } from './JudgeAlignmentSection.tsx';
+import { PreferenceScopeFields } from './ui.tsx';
 
 const formatModality = (m: TraitModality) => (m === 'ui' ? 'UI' : m === 'all' ? 'All' : m.charAt(0).toUpperCase() + m.slice(1));
 const STRENGTH_LABEL = { high: 'Strong', medium: 'Moderate', low: 'Mild' } as const;
 const STRENGTH_RANK = { high: 2, medium: 1, low: 0 } as const;
 const isAutoGuidance = (s: string) => !s.trim() || /^User preferences \(\d+ votes/i.test(s.trim());
-
-function PreferenceScopeFields({ modality, importance, onModality, onImportance }: {
-  modality: TraitModality; importance: 'low' | 'medium' | 'high';
-  onModality: (m: TraitModality) => void; onImportance: (i: 'low' | 'medium' | 'high') => void;
-}) {
-  return (
-    <div className="grid grid-cols-2 gap-2.5">
-      <Select label="Applies to" value={modality} onChange={(e) => onModality(e.target.value as TraitModality)}>
-        <option value="all">All</option><option value="prose">Prose</option><option value="code">Code</option><option value="ui">UI</option><option value="analysis">Analysis</option>
-      </Select>
-      <Select label="Strength" value={importance} onChange={(e) => onImportance(e.target.value as 'low' | 'medium' | 'high')}>
-        <option value="high">Strong</option><option value="medium">Moderate</option><option value="low">Mild</option>
-      </Select>
-    </div>
-  );
-}
 
 function AddPreferenceCard({ onSubmit, onCancel }: {
   onSubmit: (pref: { text: string; modalities: TraitModality[]; importance: 'low' | 'medium' | 'high' }) => Promise<void>;
@@ -319,7 +304,7 @@ export function TasteProfileTab({ suites, models, onError }: {
         </div>
       </Section>
 
-      <JudgeAlignmentSection profile={profile} suiteId={suiteId} models={models} agreement={agreement} onRefreshAgreement={loadAgreement} onError={onError} />
+      <JudgeAlignmentSection profile={profile} suiteId={suiteId} models={models} agreement={agreement} onRefreshAgreement={loadAgreement} onProfileChange={loadProfile} onError={onError} />
     </div>
   );
 }
