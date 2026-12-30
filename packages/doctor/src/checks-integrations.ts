@@ -246,12 +246,15 @@ export const checkBrowser = (ctx: CheckContext): Promise<CheckItem> =>
         'warning',
       );
     }
-    if (reply.data?.reachable === false) {
+    if (reply.data?.reachable !== true) {
+      const probed = reply.data?.reachable === false;
+      const reason = probed ? (reply.data?.error ?? 'Health probe failed') : 'Browser driver does not support health probing';
       return failedOutcome(
-        'integrations.browser', 'Browser backend is unreachable',
+        'integrations.browser',
+        probed ? 'Browser backend is unreachable' : 'Browser health probe unavailable',
         'Headless screenshots and JS-rendered page extraction will fail until the browser service recovers.',
         '#/settings/extensions/browser?field=url', 'Configure browser',
-        [{ label: 'Driver', value: driver }, { label: 'Error', value: reply.data.error ?? 'Health probe failed' }],
+        [{ label: 'Driver', value: driver }, { label: 'Error', value: reason }],
       );
     }
     const parts = [driver];

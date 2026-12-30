@@ -811,6 +811,12 @@ test('integrations.browser reports skipped, warning when unconfigured, failing w
   assert.equal(down.status, 'failing');
   assert.ok(down.evidence?.some((e) => e.label === 'Error' && e.value.includes('HTTP 503')));
 
+  // Failing when a configured driver omits probe results (reachable missing).
+  peerBody = { configured: true, driver: 'crawl4ai', allowInternalUrls: false };
+  const unprobed = (await h.api.post<RetestResult>('/checks/integrations.browser/retest')).json.check;
+  assert.equal(unprobed.status, 'failing');
+  assert.ok(unprobed.evidence?.some((e) => e.label === 'Error' && e.value.includes('does not support health probing')));
+
   // Failing when the browser peer endpoint itself fails.
   peerStatus = 502;
   const peerDown = (await h.api.post<RetestResult>('/checks/integrations.browser/retest')).json.check;
