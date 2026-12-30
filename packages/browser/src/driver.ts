@@ -175,6 +175,7 @@ async function runCrawl4aiInteract(
   signal?: AbortSignal,
 ): Promise<BrowserInteractResult> {
   const hooks = compileCrawlHooks(req.steps);
+  let hooksDisabled = false;
   if (hooks) {
     const res = await crawl4aiFetch(doFetch, `${baseUrl}/crawl`, {
       method: 'POST',
@@ -187,9 +188,13 @@ async function runCrawl4aiInteract(
         hooks: { hooks },
       },
     });
-    if (!res.ok) throw new Error(`remote browser interact HTTP ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}`);
-    const data = (await res.json()) as { results?: Crawl4aiRawRecord[] };
-    return toInteractResult(data.results?.[0], req);
+    if (res.status === 403) {
+      hooksDisabled = true;
+    } else {
+      if (!res.ok) throw new Error(`remote browser interact HTTP ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}`);
+      const data = (await res.json()) as { results?: Crawl4aiRawRecord[] };
+      return toInteractResult(data.results?.[0], req);
+    }
   }
   const res = await crawl4aiFetch(doFetch, `${baseUrl}/execute_js`, {
     method: 'POST',
@@ -199,7 +204,10 @@ async function runCrawl4aiInteract(
     body: { url: req.url, scripts: compileBrowserActions(req.steps) },
   });
   if (res.status === 403) {
-    throw new Error('Crawl4AI /execute_js is disabled (HTTP 403); set CRAWL4AI_EXECUTE_JS_ENABLED=true on Crawl4AI to enable interactive actions');
+    const hint = hooksDisabled
+      ? 'set CRAWL4AI_EXECUTE_JS_ENABLED=true (or CRAWL4AI_HOOKS_ENABLED=true for scroll/wait hooks)'
+      : 'set CRAWL4AI_EXECUTE_JS_ENABLED=true';
+    throw new Error(`Crawl4AI /execute_js is disabled (HTTP 403); ${hint} on Crawl4AI to enable interactive actions`);
   }
   if (!res.ok) throw new Error(`remote browser interact HTTP ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}`);
   return toInteractResult((await res.json()) as Crawl4aiRawRecord, req);

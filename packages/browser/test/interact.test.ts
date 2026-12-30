@@ -309,3 +309,51 @@ test('browser_interact tool posts to /apps/browser/interact, records SourcesDoc,
   assert.equal(errRes.isError, true);
   assert.match((errRes.output?.[0] as { text?: string })?.text ?? '', /CRAWL4AI_EXECUTE_JS_ENABLED=true/);
 });
+
+test('POST /interact falls back from /crawl hooks HTTP 403 to /execute_js and surfaces both flags if both return 403', async () => {
+  const calls: string[] = [];
+  let disableExecuteJs = false;
+  const client = appClient(browserApp(
+    makeAppContext({ settings: { url: 'http://crawl4ai:11235' }, env: { CRAWL4AI_API_TOKEN: 'tok' } }),
+    {
+      lookup: PUBLIC_LOOKUP,
+      driverFetch: async (input, init) => {
+        const u = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        calls.push(u);
+        if (u.endsWith('/crawl')) {
+          return jsonRes({ detail: 'Hooks are disabled. Set CRAWL4AI_HOOKS_ENABLED=true to enable.' }, 403);
+        }
+        if (disableExecuteJs) {
+          return jsonRes({ detail: 'execute_js endpoint is disabled. Set CRAWL4AI_EXECUTE_JS_ENABLED=true to enable.' }, 403);
+        }
+        const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as { url?: string; scripts?: string[] };
+        assert.equal(body.scripts?.length, 2);
+        return jsonRes({
+          success: true,
+          url: body.url,
+          redirected_url: body.url,
+          markdown: { fit_markdown: '# Fallback OK\n\nScrolled via /execute_js.', raw_markdown: '' },
+          links: { internal: [], external: [] },
+        });
+      },
+    },
+  ));
+
+  const ok = await client.post<{ markdown: string; stepsExecuted: number }>('/interact', {
+    url: 'https://docs.example/feed',
+    steps: [{ type: 'scroll', direction: 'bottom' }, { type: 'wait', ms: 300 }],
+  });
+  assert.equal(ok.status, 200);
+  assert.deepEqual(calls, ['http://crawl4ai:11235/crawl', 'http://crawl4ai:11235/execute_js']);
+  assert.match(ok.json.markdown, /Scrolled via \/execute_js/);
+  assert.equal(ok.json.stepsExecuted, 2);
+
+  disableExecuteJs = true;
+  const bothOff = await client.post<{ detail: string }>('/interact', {
+    url: 'https://docs.example/feed',
+    steps: [{ type: 'scroll', direction: 'bottom' }],
+  });
+  assert.equal(bothOff.status, 502);
+  assert.match(bothOff.json.detail, /CRAWL4AI_EXECUTE_JS_ENABLED=true/);
+  assert.match(bothOff.json.detail, /CRAWL4AI_HOOKS_ENABLED=true/);
+});
