@@ -484,4 +484,22 @@ test('createVisualRenderer renders HTML and A2UI screenshots via remote crawl4ai
   );
   assert.equal(strictReport.errors, 1);
   assert.match(strictReport.cases[0]!.reason ?? '', /headless chromium/);
+
+  const reqVisionReport = await runBlindAbJudge(
+    { leftRunId: r1!.id, rightRunId: r2!.id, judgeModel: { provider: jm.provider, modelId: jm.id }, caseIds: ['case-1'], evaluationMode: 'auto', visual: { requireVision: true } },
+    { store, models, readOutput: htmlOutputs, renderVisual: brokenRender },
+  );
+  assert.equal(reqVisionReport.errors, 1);
+  assert.match(reqVisionReport.cases[0]!.reason ?? '', /headless chromium/);
+
+  const ac = new AbortController();
+  const abortedReport = await runBlindAbJudge(
+    { leftRunId: r1!.id, rightRunId: r2!.id, judgeModel: { provider: jm.provider, modelId: jm.id }, caseIds: ['case-1'], evaluationMode: 'auto' },
+    {
+      store, models, readOutput: htmlOutputs, signal: ac.signal,
+      renderVisual: async () => { ac.abort(); throw new Error('render aborted'); },
+    },
+  );
+  assert.equal(abortedReport.errors, 1);
+  assert.match(abortedReport.cases[0]!.reason ?? '', /render aborted/);
 });

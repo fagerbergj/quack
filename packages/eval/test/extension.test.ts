@@ -33,6 +33,11 @@ test('settingsProblems validates eval settings cleanly', () => {
   assert.ok(settingsProblems({ maxConcurrency: 0 }).length > 0);
   assert.ok(settingsProblems({ bogus: true }).length > 0);
   assert.ok(settingsProblems({ upstreamUrl: 'not-a-url' }).length > 0);
+
+  const schemaKeys = new Map((manifest.configSchema ?? []).map((f) => [f.key, f]));
+  assert.equal(schemaKeys.get('visualRendererUrl')?.kind, 'url');
+  assert.equal(schemaKeys.get('visualRendererTokenEnv')?.default, 'CRAWL4AI_API_TOKEN');
+  assert.equal(schemaKeys.get('visualRendererToken')?.envVar, 'CRAWL4AI_API_TOKEN');
 });
 
 test('datasets, immutable versions, judge track execution, baselines, comparison reports, and markdown', async () => {

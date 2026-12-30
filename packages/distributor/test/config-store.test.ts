@@ -378,11 +378,17 @@ test('real github, google, and remarkable manifests accept env-only fields via s
   assert.equal(rmEnv.RMFAKECLOUD_URL, 'https://cloud.example');
   assert.equal(rmEnv.RMFAKECLOUD_EMAIL, 'me@example.com');
 
-  const dep = store.toDeploymentFile(new Set(['github', 'google', 'remarkable']));
+  const ev = store.setExtensionConfig('eval', { values: { visualRendererUrl: 'http://crawl4ai:11235' } });
+  assert.equal(ev.view.values.visualRendererUrl, 'http://crawl4ai:11235');
+  assert.equal(store.resolvedExtensionEnv('eval', { CRAWL4AI_API_TOKEN: 'tok-from-env' }).CRAWL4AI_API_TOKEN, 'tok-from-env');
+
+  const dep = store.toDeploymentFile(new Set(['github', 'google', 'remarkable', 'eval']));
   assert.deepEqual(dep.extensions?.github?.settings, { publicBaseUrl: 'https://quack.example' });
   assert.equal((dep.extensions?.google?.settings as Record<string, unknown>)?.clientId, undefined);
   assert.deepEqual(dep.extensions?.remarkable?.settings, { pollIntervalMs: 0 });
-  for (const name of ['github', 'google', 'remarkable']) {
+  assert.equal((dep.extensions?.eval?.settings as Record<string, unknown>)?.visualRendererUrl, 'http://crawl4ai:11235');
+  assert.equal((dep.extensions?.eval?.settings as Record<string, unknown>)?.visualRendererToken, undefined);
+  for (const name of ['github', 'google', 'remarkable', 'eval']) {
     const m = realManifests.find((x) => x.name === name)!;
     assert.deepEqual(m.settings?.(dep.extensions?.[name]?.settings) ?? [], [], `${name} deployment settings must pass manifest validator`);
   }
