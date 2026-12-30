@@ -9,6 +9,7 @@ import type {
   BaselineRefreshMode,
   EvalRun,
   EvalSubject,
+  EvalTrack,
   Freshness,
   JudgeSubject,
   ModelRef,
@@ -22,7 +23,7 @@ const MAX_JOBS = 100;
 export type BaselineRefreshDeps = {
   store: EvalStore;
   now: () => Date;
-  listCandidateModelKeys: () => Promise<string[]>;
+  listCandidateModelKeys: (track?: EvalTrack) => Promise<string[]>;
   startSuiteRun: (suite: Suite, subject: EvalSubject, name: string, datasetVersion: number) => EvalRun;
   subscribeRun: (runId: string, listener: (ev: RunEvent) => void) => () => void;
 };
@@ -30,6 +31,7 @@ export type BaselineRefreshDeps = {
 export type ParsedBaselineRefresh = {
   modelKeys?: string[];
   suiteIds?: string[];
+  track?: EvalTrack;
   mode: BaselineRefreshMode;
   concurrency: number;
 };
@@ -49,9 +51,15 @@ export function parseBaselineRefreshRequest(raw: Record<string, unknown>): Parse
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 16) {
     throw unprocessable('concurrency must be an integer between 1 and 16', 'validation');
   }
+  let track: EvalTrack | undefined;
+  if (raw.track !== undefined) {
+    if (raw.track !== 'agent' && raw.track !== 'judge') throw unprocessable('track must be "agent" or "judge"', 'validation');
+    track = raw.track;
+  }
   return {
     modelKeys: parseNonEmptyStrings(raw.modelKeys, 'modelKeys'),
     suiteIds: parseNonEmptyStrings(raw.suiteIds, 'suiteIds'),
+    ...(track && { track }),
     mode,
     concurrency,
   };
@@ -175,17 +183,21 @@ export function createBaselineRefreshManager(deps: BaselineRefreshDeps) {
         if (!s) throw notFound(`no such suite: ${id}`);
         return s;
       })
-      : store.listSuites().filter((s) => (store.getDataset(s.datasetId)?.latestVersion ?? 0) >= 1);
+      : store.listSuites().filter((s) => (!req.track || s.track === req.track) && (store.getDataset(s.datasetId)?.latestVersion ?? 0) >= 1);
 
     const allRuns = store.listRuns({ limit: 500 });
-    let modelKeys = req.modelKeys ?? await deps.listCandidateModelKeys();
-    if (!modelKeys.length) modelKeys = [...new Set(allRuns.map((r) => primaryModelKey(r.subject)))].sort();
+    let modelKeys = req.modelKeys ?? await deps.listCandidateModelKeys(req.track);
+    if (!modelKeys.length) {
+      const pool = req.track ? allRuns.filter((r) => r.track === req.track) : allRuns;
+      modelKeys = [...new Set(pool.map((r) => primaryModelKey(r.subject)))].sort();
+    }
 
     const { planned, skipped } = planBaselineCells(modelKeys, suites, allRuns, req.mode);
     const jobId = `base_${randomUUID().slice(0, 12)}`;
     const at = now().toISOString();
+    const jobTrack = req.track ?? (suites.length > 0 && suites.every((s) => s.track === suites[0]!.track) ? suites[0]!.track : undefined);
     const job: BaselineRefreshJob = {
-      jobId, status: planned.length === 0 ? 'completed' : 'queued', mode: req.mode,
+      jobId, status: planned.length === 0 ? 'completed' : 'queued', mode: req.mode, ...(jobTrack && { track: jobTrack }),
       modelKeys, suiteIds: suites.map((s) => s.id), plannedCount: planned.length, skippedCount: skipped.length,
       planned, skipped,
       progress: { totalRuns: planned.length, completedRuns: 0, failedRuns: 0, runningRuns: 0, pendingRuns: planned.length },
@@ -209,8 +221,16 @@ export function createBaselineRefreshManager(deps: BaselineRefreshDeps) {
     return cloneBaselineJob(job);
   }
 
+  const list = (): BaselineRefreshJob[] =>
+    [...mgr.jobs.values()]
+      .map((e) => cloneBaselineJob(e.job))
+      .sort((a, b) => {
+        const activeDiff = Number(b.status === 'queued' || b.status === 'running') - Number(a.status === 'queued' || a.status === 'running');
+        return activeDiff !== 0 ? activeDiff : b.createdAt.localeCompare(a.createdAt);
+      });
+
   return {
-    start, cancel,
+    start, cancel, list,
     get: (jobId: string) => { const e = mgr.get(jobId); return e ? cloneBaselineJob(e.job) : undefined; },
     waitIdle: mgr.waitIdle,
     stop: async () => { for (const id of mgr.jobs.keys()) cancelledJobs.add(id); await mgr.stop(); },

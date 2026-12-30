@@ -16,6 +16,8 @@ import type {
 } from './types.ts';
 
 const WINNERS: readonly AbWinner[] = ['left', 'right', 'tie'];
+const DEFAULT_DISAGREEMENT_LIMIT = 20;
+const MAX_DISAGREEMENT_LIMIT = 50;
 
 function round4(n: number): number {
   const v = Math.round(n * 10_000) / 10_000;
@@ -44,13 +46,15 @@ function toArenaMatrix(m: ConfusionMatrix): ArenaConfusionMatrix {
 
 type PreferenceInput = AbPreference & { judge?: string };
 type NormEntry = {
-  datasetId: string; caseId: string; winner: AbWinner; score: number; createdAt: string;
+  datasetId: string; caseId: string; leftRunId: string; rightRunId: string;
+  winner: AbWinner; score: number; createdAt: string;
   modality: Modality; judgeKind: JudgeKind; tasteProfileVersion: number | null; why: string | null;
 };
 type PairedSample = {
   datasetId: string; caseId: string; judgeModel: string; humanWinner: AbWinner; llmWinner: AbWinner;
   humanScore: number; llmScore: number; modality: Modality; tasteVersion: number | null;
   humanWhy: string | null; judgeReason: string | null; createdAt: string;
+  leftRunId?: string; rightRunId?: string; leftModel?: string; rightModel?: string; caseTitle?: string;
 };
 
 function classifyPreference(p: PreferenceInput): { kind: 'human' } | { kind: 'llm'; judgeModel: string; judgeKind: JudgeKind } {
@@ -65,14 +69,14 @@ function classifyPreference(p: PreferenceInput): { kind: 'human' } | { kind: 'll
 function normalizePair(
   p: AbPreference,
   fixed?: { leftRunId: string; rightRunId: string },
-): { key: string; winner: AbWinner; score: number } | undefined {
+): { key: string; winner: AbWinner; score: number; leftRunId: string; rightRunId: string } | undefined {
   const baseScore = scoreFromPreference(p);
   if (fixed) {
     if (p.leftRunId === fixed.leftRunId && p.rightRunId === fixed.rightRunId) {
-      return { key: `${p.datasetId}\0${p.caseId}\0${fixed.leftRunId}\0${fixed.rightRunId}`, winner: p.winner, score: baseScore };
+      return { key: `${p.datasetId}\0${p.caseId}\0${fixed.leftRunId}\0${fixed.rightRunId}`, winner: p.winner, score: baseScore, leftRunId: fixed.leftRunId, rightRunId: fixed.rightRunId };
     }
     if (p.leftRunId === fixed.rightRunId && p.rightRunId === fixed.leftRunId) {
-      return { key: `${p.datasetId}\0${p.caseId}\0${fixed.leftRunId}\0${fixed.rightRunId}`, winner: flipWinner(p.winner), score: -baseScore };
+      return { key: `${p.datasetId}\0${p.caseId}\0${fixed.leftRunId}\0${fixed.rightRunId}`, winner: flipWinner(p.winner), score: -baseScore, leftRunId: fixed.leftRunId, rightRunId: fixed.rightRunId };
     }
     return undefined;
   }
@@ -82,6 +86,8 @@ function normalizePair(
     key: `${p.datasetId}\0${p.caseId}\0${a}\0${b}`,
     winner: reversed ? flipWinner(p.winner) : p.winner,
     score: reversed ? -baseScore : baseScore,
+    leftRunId: a,
+    rightRunId: b,
   };
 }
 
@@ -192,7 +198,8 @@ function bucketPreferences(
     if (!norm) continue;
     const role = classifyPreference(p);
     const entry: NormEntry = {
-      datasetId: p.datasetId, caseId: p.caseId, winner: norm.winner, score: norm.score, createdAt: p.createdAt,
+      datasetId: p.datasetId, caseId: p.caseId, leftRunId: norm.leftRunId, rightRunId: norm.rightRunId,
+      winner: norm.winner, score: norm.score, createdAt: p.createdAt,
       modality: p.modality ?? 'prose',
       judgeKind: role.kind === 'llm' ? role.judgeKind : 'llm',
       tasteProfileVersion: p.tasteProfileVersion ?? null,
@@ -227,24 +234,30 @@ function buildModalityBreakdown(allSamples: PairedSample[], humanCount: number):
     }));
 }
 
-function collectDisagreements(allSamples: PairedSample[], limit = 10): AgreementDisagreement[] {
+function collectDisagreements(allSamples: PairedSample[], limit = DEFAULT_DISAGREEMENT_LIMIT): AgreementDisagreement[] {
+  const bounded = Math.min(MAX_DISAGREEMENT_LIMIT, Math.max(0, Math.floor(limit)));
   const hasTaste = allSamples.some((s) => s.tasteVersion !== null);
   const pool = hasTaste ? allSamples.filter((s) => s.tasteVersion !== null) : allSamples;
   return pool
     .filter((s) => s.humanWinner !== s.llmWinner)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-    .slice(0, limit)
+    .slice(0, bounded)
     .map((s) => ({
       caseId: s.caseId, datasetId: s.datasetId, modality: s.modality, judgeModel: s.judgeModel,
       humanWinner: s.humanWinner, judgeWinner: s.llmWinner,
       humanWhy: s.humanWhy, judgeReason: s.judgeReason, tasteProfileVersion: s.tasteVersion,
+      ...(s.leftRunId && { leftRunId: s.leftRunId }),
+      ...(s.rightRunId && { rightRunId: s.rightRunId }),
+      ...(s.leftModel && { leftModel: s.leftModel }),
+      ...(s.rightModel && { rightModel: s.rightModel }),
+      ...(s.caseTitle && { caseTitle: s.caseTitle }),
     }));
 }
 
 /** Computes human-vs-judge agreement (Cohen's kappa, confusion matrix, graded alignment, by-modality, and with/without taste comparison). */
 export function computeAgreement(
   preferences: PreferenceInput[],
-  opts?: { leftRunId?: string; rightRunId?: string; now?: () => Date },
+  opts?: { leftRunId?: string; rightRunId?: string; disagreementLimit?: number; now?: () => Date },
 ): AgreementReport {
   const fixed = opts?.leftRunId && opts?.rightRunId ? { leftRunId: opts.leftRunId, rightRunId: opts.rightRunId } : undefined;
   const { humanByKey, llmByJudge } = bucketPreferences(preferences, fixed);
@@ -261,7 +274,8 @@ export function computeAgreement(
       const h = humanByKey.get(subKey.slice(0, subKey.lastIndexOf('\0')));
       if (!h) continue;
       samples.push({
-        datasetId: h.datasetId, caseId: h.caseId, judgeModel, humanWinner: h.winner, llmWinner: entry.winner,
+        datasetId: h.datasetId, caseId: h.caseId, leftRunId: h.leftRunId, rightRunId: h.rightRunId,
+        judgeModel, humanWinner: h.winner, llmWinner: entry.winner,
         humanScore: h.score, llmScore: entry.score,
         modality: h.modality === 'prose' && entry.modality !== 'prose' ? entry.modality : h.modality,
         tasteVersion: entry.tasteProfileVersion, humanWhy: h.why, judgeReason: entry.why, createdAt: entry.createdAt,
@@ -283,7 +297,7 @@ export function computeAgreement(
   const overall = metricsFromPairs(allSamples.map((s) => [s.humanWinner, s.llmWinner]), humanByKey.size, totalLlmCount);
   const byModality = buildModalityBreakdown(allSamples, humanByKey.size);
   const tasteComparison = buildTasteComparison(allSamples, humanByKey.size);
-  const disagreements = collectDisagreements(allSamples);
+  const disagreements = collectDisagreements(allSamples, opts?.disagreementLimit ?? DEFAULT_DISAGREEMENT_LIMIT);
   const computedAt = (opts?.now?.() ?? new Date()).toISOString();
 
   return { ...overall, overall, byJudge, judges, byModality, tasteComparison, disagreements, computedAt };

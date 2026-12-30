@@ -6,9 +6,9 @@ import type { Row } from '../../sessions.ts';
 import { ActionMenu, Alert, MenuDivider, MenuItem, Section, TabBar } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
 import {
-  getArenaProgress, getBaselineRefreshJob,
+  getArenaProgress, getBaselineRefreshJob, listBaselineRefreshJobs,
   listDatasets, listModelsAndRates, listRuns, listSuites,
-  type BaselineRefreshJob, type Dataset, type DeploymentModelRow, type EvalRun, type EvalSuite,
+  type BaselineRefreshJob, type Dataset, type DeploymentModelRow, type EvalRun, type EvalSuite, type EvalTrack,
 } from './api.ts';
 import { BaselineProgressBar, BaselineRefreshModal } from './BaselineRefreshModal.tsx';
 import { LeaderboardTab } from './LeaderboardTab.tsx';
@@ -70,13 +70,26 @@ function EvalHomeSheets({ sheet, data, onDone, onCancel, setError }: {
   return null;
 }
 
-function EvalHomeBody({ tab, data, actions, recentRuns, onTab, onNavigate, onOpenBaseline, onVoted, setError }: {
+type BaselineModalState = { open: boolean; suiteId?: string; track?: EvalTrack; mode?: 'stale_and_missing' | 'force_all' };
+type CompletedBakeOff = { jobId: string; modelKeys: string[]; track?: EvalTrack };
+
+function EvalHomeBody({ tab, data, actions, recentRuns, leaderboardTick, completedBakeOff, onTab, onNavigate, onOpenBaseline, onVoted, setError }: {
   tab: TopTab; data: Loaded; actions: ReturnType<typeof useRunActions>; recentRuns: EvalRun[];
-  onTab: (t: TopTab) => void; onNavigate: (v: View) => void; onOpenBaseline: (suiteId?: string) => void;
+  leaderboardTick: number; completedBakeOff: CompletedBakeOff | null;
+  onTab: (t: TopTab) => void; onNavigate: (v: View) => void; onOpenBaseline: (opts?: Omit<BaselineModalState, 'open'>) => void;
   onVoted: () => void; setError: (m: string) => void;
 }) {
   if (tab === 'leaderboard') {
-    return <LeaderboardTab setError={setError} onOpenSuite={(suiteId) => onNavigate({ kind: 'suite', suiteId })} onOpenArena={() => onTab('arena')} onOpenBaseline={() => onOpenBaseline()} />;
+    return (
+      <LeaderboardTab
+        setError={setError}
+        refreshTick={leaderboardTick}
+        bakeOffJob={completedBakeOff}
+        onOpenSuite={(suiteId) => onNavigate({ kind: 'suite', suiteId })}
+        onOpenArena={() => onTab('arena')}
+        onOpenBaseline={(opts) => onOpenBaseline(opts)}
+      />
+    );
   }
   if (tab === 'arena') return <ArenaTab suites={data.suites} onVoted={onVoted} onOpenTaste={() => onTab('taste')} onError={setError} />;
   if (tab === 'taste') return <TasteProfileTab suites={data.suites} models={data.models} runs={data.runs} onError={setError} />;
@@ -100,17 +113,41 @@ function EvalHome({ tab, onTab, data, reload, setError, onNavigate }: {
   tab: TopTab; onTab: (t: TopTab) => void; data: Loaded; reload: () => void; setError: (m: string) => void; onNavigate: (v: View) => void;
 }) {
   const [sheet, setSheet] = useState<Sheet>('none');
-  const [baselineModal, setBaselineModal] = useState<{ open: boolean; suiteId?: string }>({ open: false });
+  const [baselineModal, setBaselineModal] = useState<BaselineModalState>({ open: false });
   const [baselineJob, setBaselineJob] = useState<BaselineRefreshJob | null>(null);
+  const [completedBakeOff, setCompletedBakeOff] = useState<CompletedBakeOff | null>(null);
+  const [leaderboardTick, setLeaderboardTick] = useState(0);
   const [badgeTick, setBadgeTick] = useState(0);
   const arenaRemaining = useArenaRemaining(badgeTick);
+
+  useEffect(() => {
+    let alive = true;
+    listBaselineRefreshJobs()
+      .then((jobs) => {
+        if (!alive) return;
+        const active = jobs.find((j) => j.status === 'queued' || j.status === 'running');
+        if (active) setBaselineJob((cur) => cur ?? active);
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, []);
+
+  const recordBakeOffComplete = (job: BaselineRefreshJob) => {
+    setLeaderboardTick((t) => t + 1);
+    if (job.status === 'completed' && job.modelKeys.length > 0) {
+      setCompletedBakeOff({ jobId: job.jobId, modelKeys: job.modelKeys, track: job.track });
+    }
+  };
 
   const jobActive = Boolean(baselineJob && (baselineJob.status === 'queued' || baselineJob.status === 'running'));
   usePoll(jobActive, () => {
     if (!baselineJob) return;
     return getBaselineRefreshJob(baselineJob.jobId).then((next) => {
       setBaselineJob(next);
-      if (next.status !== 'queued' && next.status !== 'running') reload();
+      if (next.status !== 'queued' && next.status !== 'running') {
+        reload();
+        recordBakeOffComplete(next);
+      }
     }).catch(() => {});
   }, 1500);
 
@@ -121,7 +158,7 @@ function EvalHome({ tab, onTab, data, reload, setError, onNavigate }: {
   const onMenuAction = (action: MenuAction) => {
     setError('');
     if (action === 'runs' || action === 'datasets' || action === 'rates') return onNavigate({ kind: action });
-    if (action === 'baseline') return setBaselineModal({ open: true });
+    if (action === 'baseline') return setBaselineModal({ open: true, mode: 'stale_and_missing' });
     setSheet((s) => (s === action ? 'none' : action));
   };
 
@@ -141,20 +178,34 @@ function EvalHome({ tab, onTab, data, reload, setError, onNavigate }: {
         onChange={onTab}
         trailing={<HomeMenu hasSuites={data.suites.length > 0} onAction={onMenuAction} />}
       />
-      {baselineJob && <BaselineProgressBar job={baselineJob} onUpdated={setBaselineJob} onError={setError} />}
+      {baselineJob && (
+        <BaselineProgressBar job={baselineJob} onUpdated={setBaselineJob} onDismiss={() => setBaselineJob(null)} onError={setError} />
+      )}
       <EvalHomeSheets sheet={sheet} data={data} onDone={() => (setSheet('none'), reload())} onCancel={() => setSheet('none')} setError={setError} />
       <ActiveComparison actions={actions} models={data.models} onError={setError} />
       {liveRuns.length > 0 && <Section title="Running"><RunListCard items={liveRuns} allRuns={data.runs} actions={actions} /></Section>}
       <EvalHomeBody
         tab={tab} data={data} actions={actions} recentRuns={recentRuns}
-        onTab={onTab} onNavigate={onNavigate} onOpenBaseline={(suiteId) => setBaselineModal({ open: true, suiteId })}
+        leaderboardTick={leaderboardTick} completedBakeOff={completedBakeOff}
+        onTab={onTab} onNavigate={onNavigate}
+        onOpenBaseline={(opts) => setBaselineModal({ open: true, ...opts })}
         onVoted={() => setBadgeTick((t) => t + 1)} setError={setError}
       />
       {baselineModal.open && (
         <BaselineRefreshModal
-          key={baselineModal.suiteId ?? 'all'} open={baselineModal.open} initialSuiteId={baselineModal.suiteId}
+          key={`${baselineModal.suiteId ?? 'all'}:${baselineModal.track ?? 'any'}:${baselineModal.mode ?? 'stale_and_missing'}`}
+          open={baselineModal.open}
+          initialSuiteId={baselineModal.suiteId}
+          initialTrack={baselineModal.track}
+          initialMode={baselineModal.mode}
           models={data.models} suites={data.suites} datasets={data.datasets} runs={data.runs}
-          onStarted={(job) => { setBaselineJob(job); reload(); }} onClose={() => setBaselineModal({ open: false })} onError={setError}
+          onStarted={(job) => {
+            setBaselineJob(job);
+            reload();
+            if (job.status !== 'queued' && job.status !== 'running') recordBakeOffComplete(job);
+          }}
+          onClose={() => setBaselineModal({ open: false })}
+          onError={setError}
         />
       )}
     </div>

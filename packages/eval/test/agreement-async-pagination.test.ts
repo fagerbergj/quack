@@ -253,3 +253,70 @@ test('cursor pagination works across GET /datasets, /runs, /comparisons, and /pr
     assert.equal((await evalReq(app, 'GET', `/runs?${q}`)).status, 400, q);
   }
 });
+
+test('GET /agreement enriches disagreements with run models and case titles and bounds ?disagreementLimit=', async () => {
+  const app = h.app({}, { executeTrial: async () => ({ passed: true, metrics: BASE_METRICS }) });
+  const ds = (await evalReq<{ id: string }>(app, 'POST', '/datasets', { name: 'enrich-ds', track: 'agent', description: '' })).data;
+  for (let i = 1; i <= 25; i++) {
+    const id = `c${String(i).padStart(2, '0')}`;
+    await evalReq(app, 'POST', `/datasets/${ds.id}/cases`, {
+      id, title: `Case Title ${i}`, tags: [], body: { agentKind: 'reviewer', inputs: [`Prompt ${i}`], fixture: { docs: {} } },
+    });
+  }
+  await evalReq(app, 'POST', `/datasets/${ds.id}/versions`, { note: 'v1' });
+
+  const rA = (await evalReq<EvalRun>(app, 'POST', '/runs', {
+    track: 'agent', datasetId: ds.id, name: 'run-alpha',
+    subject: { track: 'agent', agent: 'reviewer', model: { provider: 'local', modelId: 'model-alpha' } },
+  })).data;
+  const rB = (await evalReq<EvalRun>(app, 'POST', '/runs', {
+    track: 'agent', datasetId: ds.id, name: 'run-beta',
+    subject: { track: 'agent', agent: 'reviewer', model: { provider: 'local', modelId: 'model-beta' } },
+  })).data;
+  await app.waitIdle();
+
+  const [canonLeft, canonRight] = rA.id < rB.id ? [rA, rB] : [rB, rA];
+  const [leftModel, rightModel] = rA.id < rB.id ? ['local/model-alpha', 'local/model-beta'] : ['local/model-beta', 'local/model-alpha'];
+
+  for (let i = 1; i <= 25; i++) {
+    const caseId = `c${String(i).padStart(2, '0')}`;
+    // Store human votes with reversed run order on odd cases to verify canonical left/right alignment.
+    const reversed = i % 2 === 1;
+    app.store.savePreference({
+      datasetId: ds.id, caseId,
+      leftRunId: reversed ? canonRight.id : canonLeft.id,
+      rightRunId: reversed ? canonLeft.id : canonRight.id,
+      winner: reversed ? 'right' : 'left',
+      why: `Human preferred ${leftModel} on ${caseId}`,
+      modality: i <= 12 ? 'ui' : 'code', blind: true, source: 'human',
+    });
+    app.store.savePreference({
+      datasetId: ds.id, caseId,
+      leftRunId: canonLeft.id, rightRunId: canonRight.id,
+      winner: 'right',
+      why: `Judge preferred ${rightModel}`,
+      modality: i <= 12 ? 'ui' : 'code', blind: true, source: 'llm', judgeModel: 'local/judge-1',
+    });
+  }
+
+  const def = await evalReq<AgreementReport>(app, 'GET', `/agreement?datasetId=${ds.id}`);
+  assert.equal(def.status, 200);
+  assert.equal(def.data.disagreements?.length, 20);
+  const first = def.data.disagreements![0]!;
+  assert.deepEqual(
+    [first.leftRunId, first.rightRunId, first.leftModel, first.rightModel, first.humanWinner, first.judgeWinner],
+    [canonLeft.id, canonRight.id, leftModel, rightModel, 'left', 'right'],
+  );
+  assert.match(first.caseTitle ?? '', /^Case Title \d+$/);
+  assert.equal(first.judgeReason, `Judge preferred ${rightModel}`);
+
+  const limited = await evalReq<AgreementReport>(app, 'GET', `/agreement?datasetId=${ds.id}&disagreementLimit=3`);
+  assert.deepEqual([limited.status, limited.data.disagreements?.length], [200, 3]);
+
+  const max25 = await evalReq<AgreementReport>(app, 'GET', `/agreement?datasetId=${ds.id}&disagreementLimit=50`);
+  assert.deepEqual([max25.status, max25.data.disagreements?.length], [200, 25]);
+
+  for (const bad of ['0', '-1', '51', 'abc', '2.5']) {
+    assert.equal((await evalReq(app, 'GET', `/agreement?disagreementLimit=${bad}`)).status, 422, bad);
+  }
+});

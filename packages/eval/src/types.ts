@@ -295,6 +295,7 @@ export type AgreementDisagreement = {
   caseId: string; datasetId: string; modality: Modality; judgeModel: string;
   humanWinner: AbWinner; judgeWinner: AbWinner;
   humanWhy: string | null; judgeReason: string | null; tasteProfileVersion: number | null;
+  leftRunId?: string; rightRunId?: string; leftModel?: string; rightModel?: string; caseTitle?: string;
 };
 
 export type TasteAgreementComparison = {
@@ -398,7 +399,7 @@ export type BaselineCellPlan = { modelKey: string; suiteId: string; datasetId: s
 export type BaselineRefreshProgress = { totalRuns: number; completedRuns: number; failedRuns: number; runningRuns: number; pendingRuns: number };
 
 export type BaselineRefreshJob = {
-  jobId: string; status: RunStatus; mode: BaselineRefreshMode;
+  jobId: string; status: RunStatus; mode: BaselineRefreshMode; track?: EvalTrack;
   modelKeys: string[]; suiteIds: string[]; plannedCount: number; skippedCount: number;
   planned: BaselineCellPlan[]; skipped: BaselineCellPlan[]; progress: BaselineRefreshProgress;
   spawnedRunIds: string[]; spawnedMatrixIds: string[]; concurrency: number;
