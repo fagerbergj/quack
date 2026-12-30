@@ -3,14 +3,16 @@ import { defineExtension, type Extension, type ToolExecutionApi, type ToolRegist
 import { artifactsExtension, deferTools, gate, isPlanningSessionKey, sealedVersion, setDefaultSessionTitle, type ArtifactKind, type GateVerdict, type SealedArtifact } from '@quack/sdk';
 import { awaitingMockupApproval, proposeMockupVersion, supersedeMockupProposals } from './approval.ts';
 import { askDesignQuestionTool } from './ask.ts';
+import { previewScreenshotTool } from './screenshot.ts';
 import { MOCKUP_KIND, MOCKUP_PATH, parseMockupMeta, summarizeMockup, validateMockupHtml } from './spec.ts';
 
 export { designMockup } from './action.ts';
-export { MOCKUP_PAGE_ROUTE, mockupRecordOf, mockupsApp, mockupVersionsOf, type MockupRecord, type MockupVersion, type MockupVersionStatus } from './app.ts';
+export { MOCKUP_PAGE_ROUTE, mockupRecordOf, mockupsApp, mockupVersionsOf, type MockupAppDeps, type MockupRecord, type MockupVersion, type MockupVersionStatus } from './app.ts';
 export { MOCKUP_APPROVED_KIND, MOCKUP_CHANGES_KIND } from './approval.ts';
 export { askDesignQuestionTool } from './ask.ts';
 export { mockupDeclaration, mockupEvalAdapter, mockupRubric } from './eval.ts';
 export { manifest } from './manifest.ts';
+export { mockupSettingsProblems, previewScreenshotTool, renderPreviewScreenshots, wrapPreviewHtml, type PreviewCapture, type PreviewColorScheme, type PreviewViewport } from './screenshot.ts';
 export { MOCKUP_KIND, MOCKUP_PATH, parseMockupMeta, summarizeMockup, validateMockupHtml, type MockupMeta } from './spec.ts';
 
 const MOCKUP_SCHEMA = [
@@ -46,7 +48,11 @@ export function mockupsSessionExtensions(opts: { deferred?: boolean } = {}): Ext
     return outcome.isError ? { kind: 'continue', feedback: outcome.text } : { kind: 'pass', note: outcome.text };
   }, { timeoutMs: 60 * 60_000 });
   return [
-    defineExtension({ name: 'mockups', tools: deferTools([askDesignQuestionTool as unknown as ToolRegistration], opts.deferred), hooks: [awaitingMockupApproval(mockupKind)] }),
+    defineExtension({
+      name: 'mockups',
+      tools: deferTools([askDesignQuestionTool as unknown as ToolRegistration, previewScreenshotTool() as unknown as ToolRegistration], opts.deferred),
+      hooks: [awaitingMockupApproval(mockupKind)],
+    }),
     artifactsExtension([mockupKind], { deferred: opts.deferred }),
   ];
 }

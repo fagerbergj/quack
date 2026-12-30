@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { escapeTerm, safeDecode, sendProblem, serviceHttp, sessionCallOf, type App, type AppContext } from '@quack/sdk';
+import { escapeTerm, HttpError, safeDecode, sendError, sendProblem, serviceHttp, sessionCallOf, tooLarge, type App, type AppContext } from '@quack/sdk';
 import { MOCKUP_APPROVED_KIND, MOCKUP_CHANGES_KIND } from './approval.ts';
+import { parseRenderRequest, renderPreviewScreenshots } from './screenshot.ts';
 import { MOCKUP_KIND, parseMockupMeta } from './spec.ts';
 
 export type MockupVersionStatus = 'draft' | 'proposed' | 'approved' | 'changes_requested';
@@ -25,7 +26,11 @@ type CatalogAsk = { state: string; resolution?: { choice: string }; toolCall?: {
 
 export const MOCKUP_PAGE_ROUTE = /^\/mockups(?:\/[^/]+)?$/;
 const ONE_ROUTE = /^\/mockups\/([^/]+)$/;
-const { send } = serviceHttp();
+const { jsonObject, send } = serviceHttp({ maxBody: 512 * 1024 });
+
+export type MockupAppDeps = {
+  renderFetch?: typeof fetch;
+};
 
 const parseJson = (content: string | undefined): Record<string, unknown> => {
   try { return (JSON.parse(content ?? '') ?? {}) as Record<string, unknown>; } catch { return {}; }
@@ -88,8 +93,8 @@ const MAX_EXTRA_SESSIONS = 100;
 
 const safeDecodeKey = (raw: string): string => safeDecode(raw) ?? '';
 
-/** Read-only catalog app serving Mockup Studio session summaries and per-version standing. */
-export function mockupsApp(ctx: AppContext): App {
+/** Catalog and visual-preview app serving Mockup Studio session summaries, per-version standing, and `POST /render`. */
+export function mockupsApp(ctx: AppContext, deps: MockupAppDeps = {}): App {
   async function fetchPages<T>(endpoint: string, query: Record<string, string>, listKey: string, pageSize = '1000'): Promise<T[]> {
     const collected: T[] = [];
     let cursor: string | undefined;
@@ -143,11 +148,30 @@ export function mockupsApp(ctx: AppContext): App {
     return [...prefixed, ...extras];
   }
 
+  async function handleRender(req: IncomingMessage, res: ServerResponse, caller: string | undefined): Promise<void> {
+    if (caller === undefined) return sendProblem(res, 401, 'session credential required');
+    const rawUrl = (ctx.settings as { visualRendererUrl?: string } | undefined)?.visualRendererUrl ?? ctx.env.CRAWL4AI_URL;
+    const rendererUrl = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+    if (!rendererUrl) return sendProblem(res, 503, 'visual renderer is not configured (set mockups.visualRendererUrl)');
+    const body = await jsonObject(req);
+    const parsed = parseRenderRequest(body);
+    const captures = await renderPreviewScreenshots(parsed, {
+      rendererUrl,
+      token: ctx.env.CRAWL4AI_API_TOKEN,
+      fetch: deps.renderFetch,
+    });
+    return send(res, 200, { captures });
+  }
+
   async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const path = new URL(req.url ?? '', 'http://x').pathname;
+    const caller = sessionCallOf(req);
+    if (path === '/render') {
+      if (req.method !== 'POST') return sendProblem(res, 405, `${req.method} is not allowed`);
+      return handleRender(req, res, caller);
+    }
     if (req.method !== 'GET') return sendProblem(res, 405, `${req.method} is not allowed`);
     // A session's call reads only the caller's own mockup; a credential-free page read keeps the catalog listing.
-    const caller = sessionCallOf(req);
     if (path === '/mockups') {
       if (caller !== undefined) {
         const own = await ownOf(caller);
@@ -181,6 +205,7 @@ export function mockupsApp(ctx: AppContext): App {
     try {
       await route(req, res);
     } catch (err) {
+      if (err instanceof HttpError || err instanceof SyntaxError || tooLarge(err)) return sendError(res, err);
       sendProblem(res, 503, `the catalog is unavailable: ${err instanceof Error ? err.message : String(err)}`);
     }
   }

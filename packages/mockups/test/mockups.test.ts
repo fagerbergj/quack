@@ -231,3 +231,82 @@ test('mockupsApp returns 503 problem+json when the catalog is unavailable', asyn
   assert.equal(res.status, 503);
   assert.match(res.json.detail, /catalog is unavailable/);
 });
+
+test('POST /render and preview_screenshot tool capture desktop/mobile light/dark PNGs via remote crawl4ai', async () => {
+  const { manifest, previewScreenshotTool } = await import('../src/index.ts');
+  const schemaKeys = new Map((manifest.configSchema ?? []).map((f) => [f.key, f]));
+  assert.equal(schemaKeys.get('visualRendererUrl')?.kind, 'url');
+  assert.equal(schemaKeys.get('visualRendererToken')?.envVar, 'CRAWL4AI_API_TOKEN');
+  assert.deepEqual(manifest.settings?.({ visualRendererUrl: 'http://crawl4ai:11235' }) ?? [], []);
+  assert.ok((manifest.settings?.({ visualRendererUrl: 'ftp://bad' }) ?? []).length > 0);
+
+  const PNG_HDR = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const seenCrawl: Array<{ url: string; auth: string | null; body: Record<string, unknown> }> = [];
+  const fakeCrawlFetch: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as Record<string, unknown>;
+    seenCrawl.push({ url, auth: new Headers(init?.headers).get('authorization'), body });
+    const bc = (body.browser_config as { params: { viewport_width: number; viewport_height: number } }).params;
+    const png = Buffer.concat([PNG_HDR, Buffer.from(`${bc.viewport_width}x${bc.viewport_height}`)]).toString('base64');
+    return jsonRes({ results: [{ success: true, screenshot: png }] });
+  };
+
+  // Unconfigured visual renderer returns 503 for session calls and 401 for unauthenticated calls.
+  const unconfigured = appClient(mockupsApp(makeAppContext({ distributorUrl: 'http://dist.test', fetch: routeFetch({}) })));
+  assert.equal((await unconfigured.post('/render', { html: VALID_V1 })).status, 401);
+  assert.equal((await unconfigured.post('/render', { html: VALID_V1 }, { [SESSION_CALL_HEADER]: 'impl:acme/repo#1' })).status, 503);
+
+  const app = mockupsApp(
+    makeAppContext({
+      distributorUrl: 'http://dist.test',
+      fetch: routeFetch({}),
+      settings: { visualRendererUrl: 'http://crawl4ai:11235/' },
+      env: { CRAWL4AI_API_TOKEN: 'tok-mock-vis' },
+    }),
+    { renderFetch: fakeCrawlFetch },
+  );
+  const client = appClient(app);
+
+  // Validation rejects empty HTML and bad viewports.
+  assert.equal((await client.post('/render', { html: '   ' }, { [SESSION_CALL_HEADER]: 'impl:acme/repo#1' })).status, 400);
+  assert.equal((await client.post('/render', { html: VALID_V1, viewports: ['tablet'] }, { [SESSION_CALL_HEADER]: 'impl:acme/repo#1' })).status, 400);
+
+  // Valid render captures desktop+mobile x light+dark with Bearer auth and prefers-color-scheme emulation.
+  const mediaHtml = VALID_V1.replace('</style>', ' @media (prefers-color-scheme: dark) { body { background: #111; } }</style>');
+  const rendered = await client.post<{ captures: Array<{ viewport: string; colorScheme: string; mimeType: string; data: string }> }>(
+    '/render',
+    { html: mediaHtml, viewports: ['desktop', 'mobile'], colorSchemes: ['light', 'dark'] },
+    { [SESSION_CALL_HEADER]: 'impl:acme/repo#1' },
+  );
+  assert.equal(rendered.status, 200);
+  assert.equal(rendered.json.captures.length, 4);
+  assert.equal(seenCrawl.length, 4);
+  assert.equal(seenCrawl[0]!.url, 'http://crawl4ai:11235/crawl');
+  assert.equal(seenCrawl[0]!.auth, 'Bearer tok-mock-vis');
+  assert.ok(seenCrawl.some((c) => /^raw:.*data-theme="dark".*\(min-width:\s*0px\)/s.test((c.body.urls as string[])[0]!)));
+
+  // Session tool reads workspace HTML file, calls /render with Bearer session token, and returns ImageContent blocks.
+  let authHeaderSeen: string | null = null;
+  const toolFetch: typeof fetch = async (input, init) => {
+    authHeaderSeen = new Headers(init?.headers).get('authorization');
+    const path = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url).pathname;
+    const body = typeof init?.body === 'string' ? JSON.parse(init.body) : {};
+    const r = await client.post(path, body, { [SESSION_CALL_HEADER]: 'impl:acme/repo#1' });
+    return jsonRes(r.json, r.status);
+  };
+  const tool = previewScreenshotTool({ endpoint: { url: 'http://dist.local', token: 'sess-tok' }, fetch: toolFetch });
+  const fakeApi = {
+    env: {
+      readTextFile: async (p: string) => (p === MOCKUP_PATH ? { ok: true as const, value: VALID_V1 } : { ok: false as const, error: 'not found' }),
+    },
+  };
+  const res = await tool.execute({ path: MOCKUP_PATH, viewports: ['desktop'], colorSchemes: ['light', 'dark'] }, fakeApi as never, ctx);
+  assert.equal(res.isError, undefined);
+  assert.equal(authHeaderSeen, 'Bearer sess-tok');
+  const images = (res.output ?? []).filter((b) => b.type === 'image');
+  assert.equal(images.length, 2);
+  assert.equal(images[0]!.mimeType, 'image/png');
+
+  const missing = await tool.execute({}, fakeApi as never, ctx);
+  assert.equal(missing.isError, true);
+});
