@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -25,7 +25,8 @@ type RenderPreviewOpts = {
 };
 type RenderPreviewResult = { outPath: string; bytes: number; html: string };
 
-const { renderPreview } = (await import(pathToFileURL(SCRIPT).href)) as {
+// @ts-expect-error untyped .mjs script module
+const { renderPreview } = (await import('../scripts/render-preview.mjs')) as {
   renderPreview: (opts: RenderPreviewOpts) => Promise<RenderPreviewResult>;
 };
 
