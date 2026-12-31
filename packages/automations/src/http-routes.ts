@@ -3,7 +3,7 @@ import {
   badRequest, createMcpHandler, isPlainObject, methodNotAllowed, PageError, pageCursor, safeDecode,
   sendError, sendProblem, serviceHttp, unprocessable, type DomainEvent, type ExtensionManifest, type LoopEvent,
 } from '@quack/sdk';
-import { AUTOMATION_FIELDS, nextAfter, validate, type Automation, type EventTrigger } from './automation.ts';
+import { AUTOMATION_FIELDS, nextAfter, parseScalarParams, validate, type ActionParams, type Automation, type EventTrigger, type RunNowResult } from './automation.ts';
 import { PENDING_TTL_MS, type AutomationRow, type AutomationsStore, type PauseState, type PendingTrigger, type RunsCursor } from './store.ts';
 import { automationsMcpTools } from './tools.ts';
 
@@ -184,6 +184,14 @@ export async function sweepIdleRetention(opts: { distributorUrl: string; distrib
   return { due, deleted, refused };
 }
 
+function parseRunNowParams(body: Record<string, unknown>): ActionParams | undefined {
+  try {
+    return parseScalarParams(body.params);
+  } catch (err) {
+    throw badRequest((err as Error).message);
+  }
+}
+
 export function createAutomationsRouter(deps: {
   store: AutomationsStore;
   manifests?: readonly ExtensionManifest[];
@@ -191,8 +199,9 @@ export function createAutomationsRouter(deps: {
   dispatchEvent: (session: string, event: LoopEvent) => Promise<unknown>;
   pause: (reason?: string) => PauseState;
   resume: () => PauseState;
+  runNow: (id: string, overrideParams?: ActionParams) => Promise<RunNowResult>;
 }) {
-  const { store, manifests, now, dispatchEvent, pause, resume } = deps;
+  const { store, manifests, now, dispatchEvent, pause, resume, runNow } = deps;
 
   const view = (r: AutomationRow) => {
     const s = JSON.parse(r.def) as Automation;
@@ -243,7 +252,7 @@ export function createAutomationsRouter(deps: {
     name: 'quack-automations', version: '1.0.0',
     tools: automationsMcpTools({
       list: () => store.rows().map(view), register, remove: (id) => store.remove(id),
-      getPauseState: () => store.getPauseState(), pause, resume,
+      getPauseState: () => store.getPauseState(), pause, resume, runNow,
     }),
   });
 
@@ -365,6 +374,15 @@ export function createAutomationsRouter(deps: {
     res.writeHead(204).end();
   }
 
+  async function handleRunNow(method: string, rawId: string, req: IncomingMessage, res: ServerResponse) {
+    if (method !== 'POST') return methodNotAllowed(res, 'POST');
+    const id = safeDecode(rawId);
+    if (id === undefined) throw badRequest('automationId is not valid percent-encoding');
+    const body = await http.jsonObject(req, { optional: true });
+    const out = await runNow(id, parseRunNowParams(body));
+    return 'error' in out ? sendProblem(res, out.status, out.error) : send(res, out.status, out.body);
+  }
+
   return async function handle(req: IncomingMessage, res: ServerResponse) {
     try {
       const url = new URL(req.url ?? '', 'http://x');
@@ -372,6 +390,8 @@ export function createAutomationsRouter(deps: {
       const method = req.method ?? 'GET';
       if (url.pathname === '/') return method === 'GET' ? send(res, 200, list(url)) : methodNotAllowed(res, 'GET');
       if (await handleAuxRoute(method, url, req, res)) return;
+      const runMatch = /^\/([^/]+)\/run$/.exec(url.pathname);
+      if (runMatch) return await handleRunNow(method, runMatch[1]!, req, res);
       const one = /^\/([^/]+)$/.exec(url.pathname);
       if (!one) return sendProblem(res, 404, 'not found');
       const id = safeDecode(one[1]!);

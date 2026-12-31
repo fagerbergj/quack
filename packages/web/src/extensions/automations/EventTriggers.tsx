@@ -1,8 +1,12 @@
-import { useState, type ReactNode } from 'react';
+import { useCallback, useState, type ReactNode } from 'react';
 import { errMsg } from '../../format.ts';
 import { Badge, Button, Field, ListCard, Section, Select, SwitchRow, Textarea } from '../../ui/index.ts';
-import { automationPayload, type AutomationInput, type AutomationItem, type EventTriggerDef } from './api.ts';
-import { formatActionParams, formatMatchFilters, matchChips, parseActionParams, parseMatchFilters, parseMaxRounds, splitNamespace } from './trigger-graph.ts';
+import { useLoad } from '../../useLoad.ts';
+import { ActionParamsEditor, paramsToDraft, paramsToLines, resolveEditorParams, type ActionParamDraft } from './ActionParamsEditor.tsx';
+import { automationPayload, getTriggerCatalog, type AutomationInput, type AutomationItem, type CatalogAction, type EventTriggerDef, type TriggerCatalog } from './api.ts';
+import { formatMatchFilters, matchChips, parseMatchFilters, parseMaxRounds, splitNamespace } from './trigger-graph.ts';
+
+const NO_CATALOG: TriggerCatalog = { events: [], actions: [] };
 
 const WHEN_FMT = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
@@ -69,7 +73,8 @@ export function groupTriggers(items: AutomationItem[]): Array<{ key: string; lab
 
 type EditDraft = {
   event: string; sessionKey: string; filters: string; maxRounds: string;
-  sessionExists: boolean; whenBusy: string; trust: string; input: string; params: string;
+  sessionExists: boolean; whenBusy: string; trust: string; input: string;
+  paramDraft: ActionParamDraft; paramFallback: string;
 };
 type TriggerActions = { onToggle: () => void; onSave: (id: string, input: AutomationInput) => Promise<void>; onDelete: () => void };
 
@@ -83,7 +88,7 @@ function buildWhenGuard(d: EditDraft, prev?: EventTriggerDef['when']) {
   return Object.keys(when).length ? when : undefined;
 }
 
-function buildEditedTrigger(s: AutomationItem, d: EditDraft): AutomationInput {
+function buildEditedTrigger(s: AutomationItem, d: EditDraft, catalogAction?: CatalogAction): AutomationInput {
   const [event, sessionKey, input] = [d.event.trim(), d.sessionKey.trim(), d.input.trim()];
   if (!event || (!s.action && (!sessionKey || !input))) throw new Error('Event, session target, and input are required');
   const { match, notMatch } = parseMatchFilters(d.filters, s.on);
@@ -93,7 +98,7 @@ function buildEditedTrigger(s: AutomationItem, d: EditDraft): AutomationInput {
     on: { event, ...(match && { match }), ...(notMatch && { notMatch }), ...(when && { when }) },
   });
   const setOrDel = <K extends keyof AutomationInput>(k: K, v: AutomationInput[K] | undefined) => { if (v) base[k] = v; else delete base[k]; };
-  if (s.action) setOrDel('params', parseActionParams(d.params));
+  if (s.action) setOrDel('params', resolveEditorParams(catalogAction, d.paramDraft, d.paramFallback, s.params));
   setOrDel('trust', parseTrust(d.trust));
   setOrDel('whenBusy', s.action ? undefined : parseWhenBusy(d.whenBusy));
   return base;
@@ -113,10 +118,14 @@ function MetaRow({ label, span2, gap = 'gap-0.5', children }: { label: string; s
 function TriggerEditor({ s, onSave, onCancel }: { s: AutomationItem; onSave: (id: string, input: AutomationInput) => Promise<void>; onCancel: () => void }) {
   const on = s.on!;
   const isAction = Boolean(s.action);
+  const loadCatalog = useCallback(() => (isAction ? getTriggerCatalog() : Promise.resolve(NO_CATALOG)), [isAction]);
+  const { data: catalog } = useLoad(loadCatalog, [loadCatalog], NO_CATALOG);
+  const catalogAction = isAction ? catalog.actions.find((a) => a.id === s.action) : undefined;
   const [draft, setDraft] = useState<EditDraft>(() => ({
     event: on.event, sessionKey: s.sessionKey ?? '', filters: formatMatchFilters(on.match, on.notMatch),
     maxRounds: on.when?.maxRounds ? String(on.when.maxRounds) : '', sessionExists: Boolean(on.when?.sessionExists),
-    whenBusy: s.whenBusy ?? '', trust: s.trust ?? '', input: s.input ?? '', params: formatActionParams(s.params),
+    whenBusy: s.whenBusy ?? '', trust: s.trust ?? '', input: s.input ?? '',
+    paramDraft: paramsToDraft(s.params), paramFallback: paramsToLines(s.params),
   }));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -125,7 +134,7 @@ function TriggerEditor({ s, onSave, onCancel }: { s: AutomationItem; onSave: (id
   const submit = async () => {
     setError('');
     let payload: AutomationInput;
-    try { payload = buildEditedTrigger(s, draft); } catch (err) { return setError(errMsg(err)); }
+    try { payload = buildEditedTrigger(s, draft, catalogAction); } catch (err) { return setError(errMsg(err)); }
     setBusy(true);
     try { await onSave(s.id, payload); onCancel(); } catch (err) { setError(errMsg(err)); } finally { setBusy(false); }
   };
@@ -141,7 +150,15 @@ function TriggerEditor({ s, onSave, onCancel }: { s: AutomationItem; onSave: (id
         </Select>
         <Field label="Max rounds" value={draft.maxRounds} onChange={(e) => set('maxRounds', e.target.value)} placeholder="Unlimited" />
         {isAction ? (
-          <Field label="Params (key=value, ...)" wrapperClassName="sm:col-span-2" value={draft.params} onChange={(e) => set('params', e.target.value)} className="font-mono" />
+          <div className="sm:col-span-2">
+            <ActionParamsEditor
+              action={catalogAction}
+              draft={draft.paramDraft}
+              fallbackText={draft.paramFallback}
+              onDraftChange={(next) => set('paramDraft', next)}
+              onFallbackChange={(next) => set('paramFallback', next)}
+            />
+          </div>
         ) : (
           <>
             <Select label="When busy" value={draft.whenBusy} onChange={(e) => set('whenBusy', e.target.value)}>

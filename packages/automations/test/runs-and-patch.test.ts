@@ -196,7 +196,9 @@ test('manifest pages allowlist exposes GET /runs, GET /state, POST /pause, POST 
     ['GET', '/runs', true], ['GET', '/pending', true], ['DELETE', '/pending/x', true],
     ['GET', '/state', true], ['POST', '/pause', true], ['POST', '/resume', true],
     ['GET', '/daily', true], ['PATCH', '/daily', true],
+    ['POST', '/sdlc%2Fweekly-test-audit/run', true], ['POST', '/daily/run', true],
     ['GET', '/mcp', false], ['GET', '/events', false], ['PATCH', '/mcp', false], ['POST', '/events', false],
+    ['POST', '/mcp/run', false], ['POST', '/events/run', false],
   ] as const) {
     assert.equal(allows(m, p), want, `${m} ${p}`);
   }

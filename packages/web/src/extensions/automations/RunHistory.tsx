@@ -11,13 +11,15 @@ const CLOCK = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-dig
 const DAY = new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
 const PAGE_LIMIT = 50;
 
-const STATUS_OPTIONS = [['', 'All'], ['fired', 'Fired'], ['missed', 'Missed'], ['queued', 'Queued'], ['dropped', 'Dropped'], ['capped', 'Capped'], ['expired', 'Expired']] as const;
+const STATUS_OPTIONS = [['', 'All'], ['fired', 'Fired'], ['failed', 'Failed'], ['missed', 'Missed'], ['queued', 'Queued'], ['dropped', 'Dropped'], ['capped', 'Capped'], ['expired', 'Expired']] as const;
 const WARN_ICON = 'M12 8v5M12 16h.01M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z';
+const FAIL_ICON = 'M15 9l-6 6M9 9l6 6M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z';
 const STATUS_META: Record<string, { tone: BadgeTone; text: string; icon: string }> = {
   fired: { tone: 'success', text: 'text-success', icon: 'M5 13l4 4L19 7' },
+  failed: { tone: 'danger', text: 'text-danger', icon: FAIL_ICON },
   queued: { tone: 'info', text: 'text-info', icon: 'M12 6v6l4 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z' },
   missed: { tone: 'warning', text: 'text-warning', icon: WARN_ICON },
-  dropped: { tone: 'danger', text: 'text-danger', icon: 'M15 9l-6 6M9 9l6 6M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z' },
+  dropped: { tone: 'danger', text: 'text-danger', icon: FAIL_ICON },
   capped: { tone: 'warning', text: 'text-warning', icon: WARN_ICON },
   expired: { tone: 'neutral', text: 'text-muted', icon: 'M5 12h14' },
 };

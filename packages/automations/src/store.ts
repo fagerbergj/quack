@@ -95,9 +95,12 @@ export function openAutomationsStore(dbPath: string) {
       (q('SELECT occurrence FROM runs WHERE schedule = ? AND status = ? ORDER BY at, occurrence').all(id, status) as Array<{ occurrence: string }>).map((r) => r.occurrence),
     lastFiredAt: (id: string) =>
       (q(`SELECT at FROM runs WHERE schedule = ? AND status = 'fired' ORDER BY at DESC, occurrence DESC LIMIT 1`).get(id) as { at: string } | undefined)?.at ?? null,
-    lastFiredOccurrence: (id: string) =>
-      (q(`SELECT occurrence FROM runs WHERE schedule = ? AND status = 'fired' ORDER BY at DESC, occurrence DESC LIMIT 1`).get(id) as { occurrence: string } | undefined)?.occurrence ?? null,
-    lastOccurrence: (id: string) => (q('SELECT MAX(occurrence) AS o FROM runs WHERE schedule = ?').get(id) as { o: string | null }).o,
+    lastFiredOccurrence: (id: string) => {
+      const row = q(`SELECT occurrence, at FROM runs WHERE schedule = ? AND status = 'fired' ORDER BY at DESC, occurrence DESC LIMIT 1`).get(id) as { occurrence: string; at: string } | undefined;
+      return !row ? null : row.occurrence.startsWith('manual:') ? row.at : row.occurrence;
+    },
+    lastOccurrence: (id: string) =>
+      (q(`SELECT MAX(occurrence) AS o FROM runs WHERE schedule = ? AND occurrence NOT LIKE 'manual:%'`).get(id) as { o: string | null }).o,
     hasRun: (id: string, occurrence: string) => Boolean(q('SELECT 1 FROM runs WHERE schedule = ? AND occurrence = ?').get(id, occurrence)),
     recordRun: (id: string, occurrence: string, status: string, at: string, meta?: RunMeta) =>
       q('INSERT OR IGNORE INTO runs (schedule, occurrence, status, at, session_key, title, detail, duration_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(...runParams(id, occurrence, status, at, meta)),

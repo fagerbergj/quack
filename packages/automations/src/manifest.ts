@@ -45,6 +45,7 @@ export const manifest: ExtensionManifest = {
     { method: 'GET', path: /^\/(?!mcp$|events$)[^/]+$/ },
     { method: 'PUT', path: /^\/(?!mcp$|events$)[^/]+$/ },
     { method: 'PATCH', path: /^\/(?!mcp$|events$)[^/]+$/ },
+    { method: 'POST', path: /^\/(?!mcp\/|events\/)[^/]+\/run$/ },
     { method: 'DELETE', path: /^\/.+$/ },
   ],
   session: (config) => automationsSessionExtensions({ deferred: deferredFromConfig(config) }),

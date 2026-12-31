@@ -15,9 +15,11 @@ type ParsedFanout = {
   branchPrefix?: string;
   titlePrefix: string;
   prompt?: string;
+  includeRepos?: Set<string>;
   excludeRepos: Set<string>;
   maxActiveDays?: number;
   agent: string;
+  dryRun: boolean;
 };
 
 const fail = (status: number, detail: string): TriggerActionResult => ({ ok: false, status, detail });
@@ -34,6 +36,17 @@ function parseMaxActiveDays(raw: unknown): number | undefined | null {
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 
+function parseBoolean(raw: unknown): boolean | null {
+  if (raw === undefined || raw === '') return false;
+  if (typeof raw === 'boolean') return raw;
+  if (typeof raw !== 'string') return null;
+  const v = raw.trim().toLowerCase();
+  return v === 'true' ? true : v === 'false' ? false : null;
+}
+
+const parseRepoSet = (raw: string | undefined) =>
+  new Set((raw ?? '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean));
+
 function parseFanoutParams(params: Record<string, unknown>): ParsedFanout | TriggerActionResult {
   const skill = optionalString(params, 'skill');
   const sessionPrefix = optionalString(params, 'sessionPrefix');
@@ -41,24 +54,36 @@ function parseFanoutParams(params: Record<string, unknown>): ParsedFanout | Trig
   const branchPrefix = optionalString(params, 'branchPrefix');
   const titlePrefix = optionalString(params, 'titlePrefix');
   const prompt = optionalString(params, 'prompt');
+  const repoRaw = optionalString(params, 'repo');
   const excludeRaw = optionalString(params, 'excludeRepos');
   const agent = optionalString(params, 'agent');
-  if ([branchPrefix, titlePrefix, prompt, excludeRaw, agent].includes(null)) {
+  if ([branchPrefix, titlePrefix, prompt, repoRaw, excludeRaw, agent].includes(null)) {
     return fail(400, 'optional string params must be strings');
   }
   const maxActiveDays = parseMaxActiveDays(params.maxActiveDays);
   if (maxActiveDays === null) return fail(400, 'maxActiveDays must be a positive number');
-  const excludeRepos = new Set((excludeRaw ?? '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean));
+  const dryRun = parseBoolean(params.dryRun);
+  if (dryRun === null) return fail(400, 'dryRun must be a boolean');
+  const includeRepos = parseRepoSet(repoRaw ?? undefined);
   return {
     skill,
     sessionPrefix,
     ...(branchPrefix && { branchPrefix }),
     titlePrefix: titlePrefix || 'Maintenance',
     ...(prompt && { prompt }),
-    excludeRepos,
+    ...(includeRepos.size > 0 && { includeRepos }),
+    excludeRepos: parseRepoSet(excludeRaw ?? undefined),
     ...(maxActiveDays !== undefined && { maxActiveDays }),
     agent: agent || 'quack',
+    dryRun,
   };
+}
+
+function shouldSkipRepo(repo: InstalledRepo, parsed: ParsedFanout, nowMs: number): boolean {
+  const lower = repo.fullName.toLowerCase();
+  if (parsed.includeRepos && !parsed.includeRepos.has(lower)) return true;
+  if (parsed.excludeRepos.has(lower)) return true;
+  return !parsed.includeRepos && isStale(repo, nowMs, parsed.maxActiveDays);
 }
 
 function isStale(repo: InstalledRepo, nowMs: number, maxActiveDays: number | undefined): boolean {
@@ -85,6 +110,7 @@ async function dispatchOne(
     if (parsed.branchPrefix && (await hasOpenBranchPr(app, repo, parsed.branchPrefix))) {
       return { status: 'skipped' };
     }
+    if (parsed.dryRun) return { status: 'dispatched' };
     const base = `Load the ${parsed.skill} skill for ${repo.fullName}.`;
     const input = parsed.prompt ? `${base}\n\n${parsed.prompt}` : base;
     const trust = minTrust(repo.private ? 'private' : 'public', callerTrust) ?? 'public';
@@ -108,6 +134,23 @@ async function dispatchOne(
   }
 }
 
+function formatFanoutResult(parsed: ParsedFanout, dispatched: string[], skipped: string[], failed: string[]): TriggerActionResult {
+  const dryData = parsed.dryRun ? { dryRun: true } : {};
+  if (dispatched.length === 0 && failed.length > 0) {
+    return {
+      ok: false,
+      status: 502,
+      detail: `dispatched 0 repo(s), skipped ${skipped.length}, failed ${failed.length}: ${failed.join('; ')}`,
+      data: { ...dryData, dispatched, skipped, failed },
+    };
+  }
+  const suffix = failed.length ? `, failed ${failed.length}` : '';
+  const detail = parsed.dryRun
+    ? `dry run: would dispatch ${dispatched.length} repo(s), skip ${skipped.length}${dispatched.length ? ` (${dispatched.join(', ')})` : ''}${suffix}`
+    : `dispatched ${dispatched.length} repo(s), skipped ${skipped.length}${suffix}`;
+  return { ok: true, status: 200, detail, data: { ...dryData, dispatched, skipped, ...(failed.length && { failed }) } };
+}
+
 /** Deterministically fans out one scheduled session per active installed repository, skipping excluded, stale, or open-PR repos. */
 export async function fanoutRepos(app: GithubApp, deps: FanoutDeps, params: Record<string, unknown>, callerTrust?: TrustLevel): Promise<TriggerActionResult> {
   const parsed = parseFanoutParams(params);
@@ -124,7 +167,7 @@ export async function fanoutRepos(app: GithubApp, deps: FanoutDeps, params: Reco
   const skipped: string[] = [];
   const failed: string[] = [];
   for (const repo of repos) {
-    if (parsed.excludeRepos.has(repo.fullName.toLowerCase()) || isStale(repo, nowMs, parsed.maxActiveDays)) {
+    if (shouldSkipRepo(repo, parsed, nowMs)) {
       skipped.push(repo.fullName);
       continue;
     }
@@ -133,9 +176,5 @@ export async function fanoutRepos(app: GithubApp, deps: FanoutDeps, params: Reco
     else if (out.status === 'skipped') skipped.push(repo.fullName);
     else failed.push(out.reason ?? repo.fullName);
   }
-  if (dispatched.length === 0 && failed.length > 0) {
-    return { ok: false, status: 502, detail: `dispatched 0 repo(s), skipped ${skipped.length}, failed ${failed.length}: ${failed.join('; ')}`, data: { dispatched, skipped, failed } };
-  }
-  const suffix = failed.length ? `, failed ${failed.length}` : '';
-  return { ok: true, status: 200, detail: `dispatched ${dispatched.length} repo(s), skipped ${skipped.length}${suffix}`, data: { dispatched, skipped, ...(failed.length && { failed }) } };
+  return formatFanoutResult(parsed, dispatched, skipped, failed);
 }

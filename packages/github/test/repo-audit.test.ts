@@ -261,7 +261,7 @@ test('github.fanout_repos dispatches deterministic daily sessions, respects excl
 
   // Declared in manifest with all expected params.
   const decl = manifest.triggerActions?.find((a) => a.name === 'fanout_repos');
-  assert.deepEqual(decl?.params, ['skill', 'sessionPrefix', 'branchPrefix', 'titlePrefix', 'prompt', 'excludeRepos', 'maxActiveDays', 'agent']);
+  assert.deepEqual(decl?.params, ['skill', 'sessionPrefix', 'branchPrefix', 'titlePrefix', 'prompt', 'repo', 'excludeRepos', 'maxActiveDays', 'agent', 'dryRun']);
 
   // Parameter validation rejects missing required fields and non-positive maxActiveDays.
   assert.equal((await svc.invokeAction!('fanout_repos', { skill: '' }, { trust: 'public' })).status, 400);
@@ -325,6 +325,82 @@ test('github.fanout_repos dispatches deterministic daily sessions, respects excl
   const listFail = await listFailSvc.invokeAction!('fanout_repos', { skill: 'test-audit', sessionPrefix: 'test-audit' }, { trust: 'public' });
   assert.equal(listFail.ok, false);
   assert.equal(listFail.status, 502);
+});
+
+test('github.fanout_repos supports repo allow-list (single and comma-separated, bypassing maxActiveDays) and dryRun without dispatching', async () => {
+  const fixedNow = Date.parse('2026-05-03T08:00:00Z');
+  const repos: InstalledRepo[] = [
+    { fullName: 'acme/active', owner: 'acme', repo: 'active', defaultBranch: 'main', language: 'TS', archived: false, fork: false, private: false, pushedAt: '2026-05-01T00:00:00Z' },
+    { fullName: 'acme/stale', owner: 'acme', repo: 'stale', defaultBranch: 'main', language: 'Rust', archived: false, fork: false, private: false, pushedAt: '2025-10-01T00:00:00Z' },
+    { fullName: 'acme/excluded', owner: 'acme', repo: 'excluded', defaultBranch: 'main', language: 'Go', archived: false, fork: false, private: false, pushedAt: '2026-05-02T00:00:00Z' },
+    { fullName: 'acme/has-pr', owner: 'acme', repo: 'has-pr', defaultBranch: 'main', language: 'TS', archived: false, fork: false, private: false, pushedAt: '2026-05-02T00:00:00Z' },
+  ];
+  const submitted: string[] = [];
+  const fetchStub = (async (url: string) => { submitted.push(url); return new Response('{}', { status: 202 }); }) as unknown as typeof fetch;
+  const app = fakeApp({
+    repos,
+    openPulls: {
+      'acme/has-pr': [{ number: 7, title: 'Weekly audit', head: { ref: 'quack/test-audit-2026-04-26' }, html_url: 'https://github.com/acme/has-pr/pull/7' }],
+    },
+  });
+  const svc = createGithubService(app, { webhookSecret: 'sec', distributorUrl: 'http://dist', fetch: fetchStub, now: () => fixedNow });
+  cleanups.push(() => svc.stop());
+
+  assert.equal((await svc.invokeAction!('fanout_repos', { skill: 'test-audit', sessionPrefix: 'ta', dryRun: 'maybe' }, { trust: 'public' })).status, 400);
+  assert.equal((await svc.invokeAction!('fanout_repos', { skill: 'test-audit', sessionPrefix: 'ta', repo: 42 }, { trust: 'public' })).status, 400);
+
+  // Single explicit repo (case-insensitive) bypasses maxActiveDays staleness and dispatches only that repo.
+  const single = await svc.invokeAction!('fanout_repos', {
+    skill: 'test-audit',
+    sessionPrefix: 'ta',
+    repo: 'Acme/Stale',
+    maxActiveDays: 30,
+  }, { trust: 'public' });
+  assert.equal(single.ok, true);
+  assert.deepEqual(single.data, { dispatched: ['acme/stale'], skipped: ['acme/active', 'acme/excluded', 'acme/has-pr'] });
+  assert.equal(submitted.length, 1);
+  assert.match(submitted[0]!, /acme%2Fstale/);
+
+  // Comma-separated repo allow-list still respects excludeRepos and branchPrefix open-PR checks.
+  submitted.length = 0;
+  const multi = await svc.invokeAction!('fanout_repos', {
+    skill: 'test-audit',
+    sessionPrefix: 'ta',
+    branchPrefix: 'quack/test-audit',
+    repo: 'acme/active, acme/excluded, acme/has-pr',
+    excludeRepos: 'acme/excluded',
+  }, { trust: 'public' });
+  assert.equal(multi.ok, true);
+  assert.deepEqual(multi.data, { dispatched: ['acme/active'], skipped: ['acme/stale', 'acme/excluded', 'acme/has-pr'] });
+  assert.equal(submitted.length, 1);
+
+  // dryRun: true evaluates all filters (including open PRs) and makes zero submitToSession calls.
+  submitted.length = 0;
+  const dryBool = await svc.invokeAction!('fanout_repos', {
+    skill: 'test-audit',
+    sessionPrefix: 'ta',
+    branchPrefix: 'quack/test-audit',
+    excludeRepos: 'acme/excluded',
+    maxActiveDays: 30,
+    dryRun: true,
+  }, { trust: 'public' });
+  assert.equal(dryBool.ok, true);
+  assert.equal(dryBool.status, 200);
+  assert.match(dryBool.detail ?? '', /^dry run: would dispatch 1 repo\(s\), skip 3 \(acme\/active\)$/);
+  assert.deepEqual(dryBool.data, { dryRun: true, dispatched: ['acme/active'], skipped: ['acme/stale', 'acme/excluded', 'acme/has-pr'] });
+  assert.equal(submitted.length, 0);
+
+  // dryRun: 'true' string combined with explicit repo filter also makes zero submitToSession calls.
+  const dryStr = await svc.invokeAction!('fanout_repos', {
+    skill: 'test-audit',
+    sessionPrefix: 'ta',
+    repo: 'acme/active, acme/stale',
+    maxActiveDays: 30,
+    dryRun: 'true',
+  }, { trust: 'public' });
+  assert.equal(dryStr.ok, true);
+  assert.deepEqual(dryStr.data, { dryRun: true, dispatched: ['acme/active', 'acme/stale'], skipped: ['acme/excluded', 'acme/has-pr'] });
+  assert.equal(submitted.length, 0);
 });
 
 test('open PR pagination follows Link rel="next" with a 5-page cap in GET /repos/:owner/:repo and fanout_repos', async () => {
