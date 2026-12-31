@@ -254,6 +254,8 @@ test('a past week leads with how it ended, then its own results, each a closed t
   expect(result).toHaveTextContent('140.28 to 99.68');
   expect(result).toHaveTextContent('Left 24.8 on the bench (best lineup 165.08)');
   expect(screen.getAllByRole('article').map((a) => a.getAttribute('aria-label'))).toEqual(['Week 7 recap', 'Week 7 retro']);
+  expect((await card('Week 7 recap')).getByText('League recap')).toBeInTheDocument();
+  expect((await card('Week 7 retro')).getByText('Your lineup calls, looked back on')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Week 7 retro' }));
   expect(await screen.findByText('Lessons')).toBeInTheDocument();
 });
@@ -322,24 +324,16 @@ test('a league with no sessions invites the first run', async () => {
   expect(await screen.findByText('No results yet. Run a job from the menu.')).toBeInTheDocument();
 });
 
-test('the week strip lists the runs coming this week, grouped by time, and when the lineup locks', async () => {
-  live = 8;
-  page(ACTIVE_W8);
-  const strip = await screen.findByRole('region', { name: 'This week' });
-  expect(await within(strip).findByText('Recap and retro')).toBeInTheDocument();
-  expect(within(strip).getByText('Waivers')).toBeInTheDocument();
-  expect(within(strip).getByText('Trade finder')).toBeInTheDocument();
-  expect(within(strip).queryByText(/Trends/)).toBeNull();
-  expect(await within(strip).findByText(/Lineup lock/)).toBeInTheDocument();
-  expect(within(strip).getByRole('img', { name: 'Today' }).tagName.toLowerCase()).toBe('svg');
-});
-
 test('the week is a timeline: the duck faces right, runs sit at their time, the list is time-sorted with stable colors', async () => {
   live = 8;
   page(ACTIVE_W8);
   const strip = await screen.findByRole('region', { name: 'This week' });
+  expect(await within(strip).findByText('Recap and retro')).toBeInTheDocument();
+  expect(within(strip).queryByText(/Trends/)).toBeNull();
   await within(strip).findByText(/Lineup lock/);
-  expect(within(strip).getByRole('img', { name: 'Today' })).toHaveStyle({ transform: 'scaleX(-1)' });
+  const today = within(strip).getByRole('img', { name: 'Today' });
+  expect(today.tagName.toLowerCase()).toBe('svg');
+  expect(today).toHaveStyle({ transform: 'scaleX(-1)' });
   expect(strip.querySelector('[data-marker="lock"]')).not.toBeNull();
   const lefts = [...strip.querySelectorAll<HTMLElement>('[data-marker="run"]')].map((d) => parseFloat(d.style.left));
   expect(lefts).toHaveLength(3);
@@ -351,14 +345,6 @@ test('the week is a timeline: the duck faces right, runs sit at their time, the 
   const tone = (name: string) => within(strip).getByText(name).previousElementSibling!.className.match(/bg-\w+/)![0];
   expect(tone('Waivers')).toBe('bg-warning');
   expect(tone('Trade finder')).toBe('bg-success');
-});
-
-test('a past week rows say what each result is, not just the week again', async () => {
-  page();
-  fireEvent.click(await screen.findByRole('button', { name: 'Earlier week' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Earlier week' }));
-  expect((await card('Week 7 recap')).getByText('League recap')).toBeInTheDocument();
-  expect((await card('Week 7 retro')).getByText('Your lineup calls, looked back on')).toBeInTheDocument();
 });
 
 test('results read from the Sessions API carry no verdict: no tick, no failed-checks line, no minor notes', async () => {

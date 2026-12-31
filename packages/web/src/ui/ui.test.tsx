@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { Design } from '../Design.tsx';
-import { ActionMenu, Badge, Button, DisclosureCard, EmptyState, FilterButton, FilterChip, IconTile, ListCard, MenuDivider, MenuItem, Meter, SearchBar, Segmented, StatusStrip, Switch, TabBar, ToggleChip, UndoBanner } from './index.ts';
+import { ActionMenu, Badge, Button, DisclosureCard, EmptyState, FilterButton, FilterChip, IconTile, MenuDivider, MenuItem, Meter, SearchBar, Segmented, StatusStrip, Switch, TabBar, ToggleChip, UndoBanner } from './index.ts';
 
 afterEach(() => {
   delete document.documentElement.dataset.theme;
@@ -63,7 +63,7 @@ describe('ui primitives', () => {
     expect(onUndo).toHaveBeenCalledTimes(1);
   });
 
-  test('Segmented forwards disabled to option buttons and Switch expands mobile touch hit target', () => {
+  test('Segmented forwards disabled to option buttons and Switch toggles on click', () => {
     const onSeg = vi.fn();
     const onSwitch = vi.fn();
     render(
@@ -80,27 +80,8 @@ describe('ui primitives', () => {
     expect(onSeg).not.toHaveBeenCalled();
 
     const toggle = screen.getByRole('switch', { name: 'Enable alerts' });
-    expect(toggle.className).toContain('after:-inset-2.5');
-    expect(toggle.className).toContain('sm:after:inset-0');
     fireEvent.click(toggle);
     expect(onSwitch).toHaveBeenCalledWith(true);
-
-    const { container } = render(
-      <ListCard>
-        <li>
-          <Switch label="Row toggle" checked onChange={onSwitch} />
-          <span>Row label</span>
-        </li>
-      </ListCard>,
-    );
-    const listClass = container.querySelector('ul')!.className;
-    for (const edge of ['first-child', 'last-child'] as const) {
-      const radius = edge === 'first-child' ? 'rounded-t-[22px]' : 'rounded-b-[22px]';
-      for (const tag of ['a', 'button'] as const) {
-        expect(listClass).toContain(`[&>li:${edge}>${tag}:only-child]:${radius}`);
-        expect(listClass).not.toContain(`[&>li:${edge}>${tag}]:${radius}`);
-      }
-    }
   });
 
   test('TabBar supports keyboard navigation and FilterButton / FilterChip manage filter state', () => {

@@ -9,6 +9,9 @@ import { sess } from './test-harness.ts';
 // Local times, so the day each row lands on holds in any time zone.
 const NOW = new Date(2026, 10, 22, 15, 0).getTime();
 const at = (day: number, h: number, m = 0) => new Date(2026, 10, day, h, m).toISOString();
+const fmtClock = (iso: string) => new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(Date.parse(iso));
+const fmtDay = (t: number) => new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric' }).format(t);
+const FRI_NOV_20 = fmtDay(new Date(2026, 10, 20, 12).getTime());
 const art = (session: string, kind: string, version: number, sealedAt: string, summary?: string): Artifact => ({ session, kind, version, hash: `${session}:${kind}:${version}`, sealedAt, summary });
 const review = (n: number, sealedAt: string, summary: string, repo = 'quack') => art(`github:fagerbergj/${repo}#${n}`, 'github.review', 1, sealedAt, summary);
 const row = (key: string, over: object = {}) => rowOf(sess(key, over) as Session, false);
@@ -33,24 +36,27 @@ const listed = () => screen.findByRole('region', { name: 'Today' });
 test('rows group under Today, Yesterday, then the weekday and date, in local time, each showing its clock time', async () => {
   expect(dayLabel(new Date(2026, 10, 22, 0, 1).getTime(), NOW)).toBe('Today');
   expect(dayLabel(new Date(2026, 10, 21, 23, 59).getTime(), NOW)).toBe('Yesterday');
-  expect(dayLabel(new Date(2026, 10, 20, 12).getTime(), NOW)).toBe('Fri, Nov 20');
+  expect(dayLabel(new Date(2026, 10, 20, 12).getTime(), NOW)).toBe(FRI_NOV_20);
+  const tToday = at(22, 14, 51);
+  const tYesterday = at(21, 0, 5);
   serve([
-    art('research:a', 'research.report', 1, at(22, 14, 51), 'Cold caches dominate'),
-    art('research:b', 'research.report', 1, at(21, 0, 5), 'Seventy signals'),
+    art('research:a', 'research.report', 1, tToday, 'Cold caches dominate'),
+    art('research:b', 'research.report', 1, tYesterday, 'Seventy signals'),
     art('research:c', 'research.report', 1, at(20, 9), 'Older'),
   ]);
   render(<ArtifactList rows={[row('research:a', { title: 'Why slow?' }), row('research:b', { title: 'Sloppy code' }), row('research:c', { title: 'Old' })]} now={NOW} />);
-  expect((await screen.findAllByRole('region')).map((r) => r.getAttribute('aria-label'))).toEqual(['Today', 'Yesterday', 'Fri, Nov 20']);
+  expect((await screen.findAllByRole('region')).map((r) => r.getAttribute('aria-label'))).toEqual(['Today', 'Yesterday', FRI_NOV_20]);
   const today = day('Today').getByRole('link');
-  expect(today).toHaveTextContent('Why slow? Cold caches dominate 2:51 PM');
-  expect(within(today).getByText('2:51 PM')).toHaveAttribute('datetime', at(22, 14, 51));
-  expect(day('Yesterday').getByRole('link')).toHaveTextContent('12:05 AM');
+  expect(today).toHaveTextContent(`Why slow? Cold caches dominate ${fmtClock(tToday)}`);
+  expect(within(today).getByText(fmtClock(tToday))).toHaveAttribute('datetime', tToday);
+  expect(day('Yesterday').getByRole('link')).toHaveTextContent(fmtClock(tYesterday));
 });
 
 test('a contract with a spec and an approval is one row that opens the spec, with one version and a mark', async () => {
   const key = 'contracts:x';
+  const approvedAt = at(22, 11, 47);
   serve(
-    [art(key, 'contract.approved', 2, at(22, 11, 47), 'Approved version 10'), art(key, 'contract.spec', 20, at(22, 11, 8), 'Session API, version 10'), art(key, 'contract.spec', 19, at(22, 10), 'Session API, version 10')],
+    [art(key, 'contract.approved', 2, approvedAt, 'Approved version 10'), art(key, 'contract.spec', 20, at(22, 11, 8), 'Session API, version 10'), art(key, 'contract.spec', 19, at(22, 10), 'Session API, version 10')],
     [{ key, title: 'Session API', kind: 'rest', draft: 10, proposed: 10, approved: 10, pendingApproval: false }],
   );
   render(<ArtifactList rows={[row(key, { agent: 'contracts', title: 'Session API' })]} now={NOW} />);
@@ -58,7 +64,7 @@ test('a contract with a spec and an approval is one row that opens the spec, wit
   const link = await day('Today').findByRole('link', { name: /REST/ });
   expect(day('Today').getAllByRole('link')).toHaveLength(1);
   expect(link).toHaveAttribute('href', '#/s/contracts%3Ax/a/contract.spec');
-  expect(link).toHaveTextContent('Session API REST v10 ✓ 11:47 AM');
+  expect(link).toHaveTextContent(`Session API REST v10 ✓ ${fmtClock(approvedAt)}`);
   expect(within(link).getByRole('img', { name: 'Approved' })).toHaveTextContent('✓');
 });
 
@@ -93,7 +99,7 @@ test('marks name the status for a screen reader: an approval, a change request, 
   expect(await day('Today').findByRole('img', { name: 'Draft, not yet proposed for approval' })).toBeInTheDocument();
   expect(day('Today').getByRole('img', { name: 'Approved' })).toBeInTheDocument();
   expect(day('Yesterday').getByRole('img', { name: 'Changes requested' })).toHaveTextContent('✗');
-  expect(day('Fri, Nov 20').queryByRole('img')).toBeNull();
+  expect(day(FRI_NOV_20).queryByRole('img')).toBeNull();
 });
 
 test('row text never shows a status word or says its version twice', async () => {

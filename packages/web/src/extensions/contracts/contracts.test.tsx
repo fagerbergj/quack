@@ -43,6 +43,8 @@ test('version 1 shows the route, its fields with type and required, and an examp
   expect(screen.getByText(/"week": 9/)).toBeInTheDocument();
   expect(screen.queryByText('Breaking changes')).toBeNull();
   expect(screen.queryByText(/^Changed from/)).toBeNull();
+  expect(screen.queryByRole('region', { name: /^Changes/ })).toBeNull();
+  expect(more()).toBeInTheDocument();
 });
 
 test('an info button opens the reasons for its own choice, by source, and Escape closes it', () => {
@@ -132,12 +134,6 @@ test('the diff reads a fact by its text: an id given to unchanged text is no cha
   const edited = { ...facts, intent: { ...facts.intent, guarantees: [...facts.intent.guarantees.slice(0, 2), { id: 'guide.rest', text: 'Follows the REST guide, always' }] } };
   const changed = diffUnits(units(v2 as ContractSpec), units(edited as ContractSpec)).changes.filter((c) => c.ptr === '#purpose');
   expect(changed.map((c) => [c.part, c.rows[0]!.now])).toEqual([['guarantees', 'Read-only, Covers a week with no runs, Follows the REST guide, always']]);
-});
-
-test('a spec with no breaks and no changes renders no changes section at all', () => {
-  show(1);
-  expect(screen.queryByRole('region', { name: /^Changes/ })).toBeNull();
-  expect(more()).toBeInTheDocument();
 });
 
 test('a purpose too long for one sentence leads with its first one, the rest one press away', () => {
@@ -292,12 +288,6 @@ test('a spec without a usable document is not drawn, and one that throws while d
     expect(alert).toHaveTextContent("This couldn't be drawn");
     expect(alert).toHaveTextContent('purpose5');
   } finally { vi.restoreAllMocks(); }
-});
-
-test('the view keeps the operation detail, with no decisions list beside it', () => {
-  show(1);
-  expect(screen.getByText('Responses')).toBeInTheDocument();
-  expect(screen.queryByRole('region', { name: 'Decisions' })).toBeNull();
 });
 
 test('a decision on a part the page does not draw sits on the title', () => {

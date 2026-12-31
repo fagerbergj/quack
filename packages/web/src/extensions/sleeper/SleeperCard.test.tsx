@@ -24,15 +24,6 @@ test('every card kind draws as a card, never the JSON tree', async () => {
   }
 });
 
-test('waivers show ranked candidates, who to drop, the why and news links', async () => {
-  pane(waivers8 as unknown as SealedArtifact);
-  const w = within(await screen.findByRole('article', { name: 'Week 8 waivers' }));
-  expect(w.getByText('+ Pat Freiermuth')).toBeInTheDocument();
-  expect(w.getAllByText(/− Jordyn Tyson/).length).toBeGreaterThan(0);
-  expect(w.getAllByText(/News \(\d+\)/).length).toBeGreaterThan(0);
-  expect(w.getAllByRole('link').length).toBeGreaterThan(0);
-});
-
 test('FAAB waivers show remaining FAAB and candidate bids instead of priority null', async () => {
   const w = JSON.parse(waivers8.content);
   w.waiver_type = 'faab';

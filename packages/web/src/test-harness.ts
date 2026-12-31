@@ -205,6 +205,16 @@ export function useHarness(base: () => Routes) {
 export const stubViewport = (desktop: boolean, wide = false) =>
   vi.stubGlobal('matchMedia', (q: string) => ({ matches: q.includes('1440') ? wide : q.includes('coarse') ? !desktop : desktop, addEventListener() {}, removeEventListener() {} }));
 
+/** Overrides an object or prototype property and returns a restore callback. */
+export function stubProp(obj: object, key: PropertyKey, value: unknown): () => void {
+  const prev = Object.getOwnPropertyDescriptor(obj, key);
+  Object.defineProperty(obj, key, { value, configurable: true, writable: true });
+  return () => {
+    if (prev) Object.defineProperty(obj, key, prev);
+    else Reflect.deleteProperty(obj, key);
+  };
+}
+
 export const usage = {};
 export const entry = (id: string, model: object[]) => ({ id, conversationId: 'c', kind: 'x', model });
 export const item = (e: object) => ({ kind: 'entry', entry: e });

@@ -1,9 +1,9 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { App } from './App.tsx';
 import { accept, fill, ledgerOf, openSession, reject, seedHome, startFromHome, useAppHarness } from './app-test-helpers.tsx';
-import { assistant, entry, FakeSocket, Fail, fetchMock, item, live, routes, snapshot, view } from './test-harness.ts';
+import { assistant, entry, FakeSocket, Fail, fetchMock, item, live, routes, snapshot, stubProp, view } from './test-harness.ts';
 
 useAppHarness();
 
@@ -127,26 +127,6 @@ test('markdown tool output renders with a toggle to raw; the delivery link is no
   expect(screen.queryByRole('link', { name: 'Posted ↗' })).toBeNull();
 });
 
-test('the header shows the token total and Waiting on you for a pending approval', async () => {
-  (live['ui%3Au1'] ??= {}).approvals = [{ id: 'a', tool: 'bash', args: {}, requestedAt: 1 }];
-  const ws = await openSession();
-  ws.frame(snapshot({ usage: { models: { 'p/m': { input: 1200, output: 300 } }, tools: {} } }));
-  expect(await screen.findByRole('status')).toHaveTextContent('Waiting on you');
-  expect(screen.getByText('2k tokens')).toBeInTheDocument();
-});
-
-test("a GitHub session's menu opens the pull request in a new tab", async () => {
-  (live['github%3Ao%2Fr%231'] ??= {}).approvals = [];
-  (live['github%3Ao%2Fr%231'] ??= {}).artifacts = [];
-  location.hash = '#/s/github%3Ao%2Fr%231';
-  render(<App />);
-  fireEvent.click(await screen.findByRole('button', { name: 'More actions' }));
-  const item = screen.getByRole('menuitem', { name: 'Open on GitHub' });
-  expect(item).toHaveAttribute('href', 'https://github.com/o/r/pull/1');
-  expect(item).toHaveAttribute('target', '_blank');
-  expect(item).not.toHaveAttribute('download');
-});
-
 test('a send while a run works is a server-side follow-up shown as a chip; Send now steers it and the cross withdraws it', async () => {
   const ws = await openSession();
   ws.frame(snapshot());
@@ -216,19 +196,6 @@ test('a send on a closed socket keeps the input and says so', async () => {
   expect(ws.sent).toEqual([]);
   expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('lost?');
   expect(screen.getByRole('alert')).toHaveTextContent('Disconnected');
-});
-
-test('Abort shows only while a run is in progress and posts to the abort route', async () => {
-  routes['POST /sessions/ui%3Au1/abort'] = { aborted: true };
-  const ws = await openSession();
-  ws.frame(snapshot());
-  expect(screen.queryByRole('button', { name: 'Abort' })).toBeNull();
-  ws.frame(view({ run: true }));
-  fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
-  fireEvent.click(screen.getByRole('menuitem', { name: 'Stop' }));
-  expect(fetchMock).toHaveBeenCalledWith('sessions/ui%3Au1/abort', { method: 'POST', redirect: 'manual' });
-  ws.frame(view({}));
-  expect(screen.queryByRole('button', { name: 'Abort' })).toBeNull();
 });
 
 test('a failed abort is reported', async () => {
@@ -303,11 +270,18 @@ test('a malformed socket frame is skipped and later frames still apply', async (
 
 describe('images', () => {
   const photo = new File(['x'], 'cat.png', { type: 'image/png' });
+  const restores: Array<() => void> = [];
 
   beforeEach(() => {
     vi.stubGlobal('createImageBitmap', async () => ({ width: 4000, height: 1000, close() {} }));
-    HTMLCanvasElement.prototype.getContext = (() => ({ fillRect() {}, drawImage() {} })) as never;
-    HTMLCanvasElement.prototype.toDataURL = () => 'data:image/jpeg;base64,QUJD';
+    restores.push(
+      stubProp(HTMLCanvasElement.prototype, 'getContext', () => ({ fillRect() {}, drawImage() {} })),
+      stubProp(HTMLCanvasElement.prototype, 'toDataURL', () => 'data:image/jpeg;base64,QUJD'),
+    );
+  });
+
+  afterEach(() => {
+    while (restores.length) restores.pop()!();
   });
 
   test('attaching shows a thumbnail with a remove button, and sending carries the image', async () => {

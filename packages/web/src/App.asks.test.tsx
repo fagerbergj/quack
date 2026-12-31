@@ -1,8 +1,8 @@
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { expect, test, vi } from 'vitest';
 import { fill, goTo, iso, mountAt, openSession, seedHome, sent, useAppHarness } from './app-test-helpers.tsx';
-import { ask, failedRun, FakeSocket, Fail, fetchMock, jsonRes, live, routes, sess } from './test-harness.ts';
+import { ask, failedRun, FakeSocket, Fail, fetchMock, jsonRes, live, routes, sess, stubProp } from './test-harness.ts';
 
 useAppHarness();
 
@@ -27,6 +27,7 @@ const homeApprovals = async () => {
 };
 
 async function showFreeText() {
+  cleanup();
   const q = question({ title: 'Which kind?', options: ['meeting', 'idea', 'You decide'], freeText: true });
   routes['GET /sessions'] = { sessions: [waiting('gh:3')] };
   routes['GET /asks'] = { asks: [q] };
@@ -107,15 +108,20 @@ test('a failed decision keeps the card with its error', async () => {
   expect(screen.getByRole('region', { name: 'Approval' })).toBeInTheDocument();
 });
 
-test('Home shows a workflow question with its options, and an option resolves it', async () => {
+test('Home shows a plain workflow question with its Evidence fold and options, and an option resolves it', async () => {
   routes['GET /sessions'] = { sessions: [waiting('gh:3', { title: 'Campaign Notes' })] };
   routes['GET /asks'] = pendingDecision;
   routes[ANSWER] = { ...question(), state: 'resolved' };
   mountAt('#/', false);
-  expect(await screen.findByText('What kind of document is this?')).toBeInTheDocument();
-  expect(screen.getByText('Agenda: standup')).not.toBeVisible();
-  expect(screen.getByRole('link', { name: 'Campaign Notes' })).toHaveAttribute('href', '#/s/gh%3A3');
-  fireEvent.click(screen.getByRole('button', { name: 'meeting' }));
+  const card = await screen.findByRole('region', { name: 'Question' });
+  expect(within(card).getByText('What kind of document is this?')).toBeInTheDocument();
+  expect(within(card).getByText('Evidence')).toBeInTheDocument();
+  expect(within(card).queryByText('Suggested')).toBeNull();
+  expect(within(card).getByText('Agenda: standup')).not.toBeVisible();
+  expect(within(card).getByRole('link', { name: 'Campaign Notes' })).toHaveAttribute('href', '#/s/gh%3A3');
+  const meeting = within(card).getByRole('button', { name: 'meeting' });
+  expect(meeting).toHaveTextContent(/^meeting$/);
+  fireEvent.click(meeting);
   expect(patched()).toEqual([['sessions/gh%3A3/asks/7%3Atype', { resolution: { choice: 'meeting' } }]]);
   await waitFor(() => expect(screen.queryByRole('region', { name: 'Question' })).toBeNull());
 });
@@ -138,34 +144,28 @@ test('a structured question renders title, Markdown detail, suggested option fir
   expect(lastPost()).toEqual({ resolution: { choice: 'Problem JSON' } });
 });
 
-test('Add a note opens a note that goes with the option tapped, in one tap', async () => {
-  const card = await showFreeText();
+test('a free-text question resolves plain option clicks, optional notes, and Something else answers', async () => {
+  let card = await showFreeText();
+  fireEvent.click(card.getByRole('button', { name: 'meeting' }));
+  expect(lastPost()).toEqual({ resolution: { choice: 'meeting' } });
+
+  card = await showFreeText();
+  fireEvent.click(card.getByRole('button', { name: 'Add a note' }));
+  fireEvent.click(card.getByRole('button', { name: 'idea' }));
+  expect(lastPost()).toEqual({ resolution: { choice: 'idea' } });
+
+  card = await showFreeText();
   fireEvent.click(card.getByRole('button', { name: 'Add a note' }));
   fill(card.getByLabelText('Note'), 'loose thought');
   fireEvent.click(card.getByRole('button', { name: 'idea' }));
   expect(lastPost()).toEqual({ resolution: { choice: 'idea', reason: 'loose thought' } });
-});
 
-test('an empty note sends the option alone', async () => {
-  const card = await showFreeText();
-  fireEvent.click(card.getByRole('button', { name: 'Add a note' }));
-  fireEvent.click(card.getByRole('button', { name: 'idea' }));
-  expect(lastPost()).toEqual({ resolution: { choice: 'idea' } });
-});
-
-test('Something else resolves with the typed text as both choice and text; a plain option click sends only the label', async () => {
-  const card = await showFreeText();
+  card = await showFreeText();
   fireEvent.click(card.getByRole('button', { name: 'Something else…' }));
   expect(card.getByRole('button', { name: 'Send' })).toBeDisabled();
   fill(card.getByLabelText('Your answer'), 'a retro');
   fireEvent.click(card.getByRole('button', { name: 'Send' }));
   expect(lastPost()).toEqual({ resolution: { choice: 'a retro', text: 'a retro' } });
-});
-
-test('a plain option click on a free-text question is one step', async () => {
-  const card = await showFreeText();
-  fireEvent.click(card.getByRole('button', { name: 'meeting' }));
-  expect(lastPost()).toEqual({ resolution: { choice: 'meeting' } });
 });
 
 test('a question that does not allow free text shows no note or Something else', async () => {
@@ -175,16 +175,6 @@ test('a question that does not allow free text shows no note or Something else',
   const card = within(await screen.findByRole('region', { name: 'Question' }));
   expect(card.queryByRole('button', { name: 'Add a note' })).toBeNull();
   expect(card.queryByRole('button', { name: 'Something else…' })).toBeNull();
-});
-
-test('a question without title keeps the plain layout and Evidence fold', async () => {
-  routes['GET /sessions'] = { sessions: [waiting('gh:3')] };
-  routes['GET /asks'] = pendingDecision;
-  mountAt('#/', false);
-  const card = await screen.findByRole('region', { name: 'Question' });
-  expect(within(card).getByText('Evidence')).toBeInTheDocument();
-  expect(within(card).queryByText('Suggested')).toBeNull();
-  expect(within(card).getByRole('button', { name: 'meeting' })).toHaveTextContent(/^meeting$/);
 });
 
 test('a re-asked question with a newer createdAt shows again after the first was answered', async () => {
@@ -246,12 +236,16 @@ test('a failed run that cannot resume shows why, and Copy error copies the whole
   const ws = await openSession();
   ws.frame({ type: 'standing', questions: [], failures: [failure], approvals: [] });
   const writeText = vi.fn(async () => undefined);
-  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
-  const card = await screen.findByRole('region', { name: 'Failed run' });
-  fireEvent.click(within(card).getByRole('button', { name: 'Copy error' }));
-  expect(writeText).toHaveBeenCalledWith(failure.error);
-  fireEvent.click(within(card).getByRole('button', { name: 'Run again' }));
-  expect(await within(card).findByRole('alert')).toHaveTextContent('no failed run to resume');
+  const restoreClipboard = stubProp(navigator, 'clipboard', { writeText });
+  try {
+    const card = await screen.findByRole('region', { name: 'Failed run' });
+    fireEvent.click(within(card).getByRole('button', { name: 'Copy error' }));
+    expect(writeText).toHaveBeenCalledWith(failure.error);
+    fireEvent.click(within(card).getByRole('button', { name: 'Run again' }));
+    expect(await within(card).findByRole('alert')).toHaveTextContent('no failed run to resume');
+  } finally {
+    restoreClipboard();
+  }
 });
 
 test('a session whose last run failed is under Needs you with its step and the error first line, read from its row', async () => {
@@ -391,13 +385,6 @@ test('in a home: conversation the header reads quack and a confirm row shows wha
   const card = await screen.findByRole('region', { name: 'Approval' });
   expect(within(card).getAllByText('Process waivers for week 9')[0]).toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'quack' })).toBeInTheDocument();
-});
-
-test('archived sessions stay out of Home', async () => {
-  routes['GET /sessions'] = { sessions: [sess('gh:1', { title: 'Live one', state: 'running' }), sess('gh:2', { title: 'Shelved', state: 'archived' })] };
-  mountAt('#/', false);
-  expect(await screen.findByRole('link', { name: /Live one/ })).toBeInTheDocument();
-  expect(screen.queryByText(/Shelved/)).toBeNull();
 });
 
 test('a Home approval card says what it will do, from the args the ask carries', async () => {

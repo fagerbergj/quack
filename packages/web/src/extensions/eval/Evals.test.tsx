@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { Fail, fetchMock, jsonRes, routes, streamsOf, stubViewport, useHarness } from '../../test-harness.ts';
+import { Fail, fetchMock, jsonRes, routes, streamsOf, useHarness } from '../../test-harness.ts';
 import { Evals } from './Evals.tsx';
 import { fmtCost, fmtDuration, fmtPct, passRateOf, runDayLabel, subjectModel } from './format.ts';
 import { MatrixLauncher } from './SuitesTab.tsx';
@@ -173,15 +173,18 @@ describe('Evals', () => {
 
     const diffBtn = screen.getByRole('button', { name: 'A/B diff' });
     const randSpy = vi.spyOn(Math, 'random').mockReturnValue(0.1);
-    fireEvent.click(diffBtn);
-    expect(await screen.findByRole('region', { name: 'Side-by-side A/B diff' })).toBeInTheDocument();
-    expect(screen.getByText('Case 1 of 1')).toBeInTheDocument();
-    expect(screen.getByText('Response A')).toBeInTheDocument();
-    expect(screen.queryByText(/out$/)).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Prefer A' }));
-    await waitFor(() => expect(sentBody('POST', 'apps/eval/preferences')).toMatchObject({ datasetId: 'ds1', caseId: 'c1', leftRunId: 'r2', rightRunId: 'r1', winner: 'left', blind: true }));
-    expect(screen.getByRole('button', { name: 'Prefer A' })).toBeDisabled();
-    randSpy.mockRestore();
+    try {
+      fireEvent.click(diffBtn);
+      expect(await screen.findByRole('region', { name: 'Side-by-side A/B diff' })).toBeInTheDocument();
+      expect(screen.getByText('Case 1 of 1')).toBeInTheDocument();
+      expect(screen.getByText('Response A')).toBeInTheDocument();
+      expect(screen.queryByText(/out$/)).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Prefer A' }));
+      await waitFor(() => expect(sentBody('POST', 'apps/eval/preferences')).toMatchObject({ datasetId: 'ds1', caseId: 'c1', leftRunId: 'r2', rightRunId: 'r1', winner: 'left', blind: true }));
+      expect(screen.getByRole('button', { name: 'Prefer A' })).toBeDisabled();
+    } finally {
+      randSpy.mockRestore();
+    }
 
     routes['POST /apps/eval/comparisons'] = { ...REPORT, id: 'cmp2', baselineRunId: 'r0', baseline: { id: 'r0', name: 'base-v0', gitSha: '00001111', summary: RUNS[2]!.summary } };
     fireEvent.change(screen.getByLabelText('Compare against'), { target: { value: 'r0' } });
@@ -480,37 +483,7 @@ describe('Evals', () => {
     expect(screen.queryByText('Case Regressed')).toBeNull();
   });
 
-  test('RatesTab shows live sample cost preview on desktop table and reflows to stacked cards on mobile', async () => {
-    render(<Evals rows={undefined} />);
-    await screen.findByRole('tab', { name: 'Leaderboard' });
-    openMenuItem('Eval actions', 'Model rates');
-    expect(await screen.findByText('local/qwen')).toBeInTheDocument();
-    const table = screen.getByRole('table');
-    expect(table.className).not.toContain('hidden');
-    expect(table.className).not.toContain('sm:table');
-    expect(screen.getByText('$0.15')).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText('In $/1M'), { target: { value: '100' } });
-    expect(screen.getByText('$10.05')).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText('Cache $/1M'), { target: { value: '10' } });
-    expect(screen.getByText('$11.04')).toBeInTheDocument();
-  });
-
-  test('RatesTab renders stacked labeled mobile cards with zero horizontal table on narrow viewports', async () => {
-    stubViewport(false);
-    render(<Evals rows={undefined} />);
-    await screen.findByRole('tab', { name: 'Leaderboard' });
-    openMenuItem('Eval actions', 'Model rates');
-    expect(await screen.findByText('local/qwen')).toBeInTheDocument();
-    expect(screen.queryByRole('table')).toBeNull();
-    expect(screen.getByText('$0.15')).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText('Out $/1M'), { target: { value: '20' } });
-    expect(screen.getByText('$0.51')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(sentBody('PUT', 'apps/eval/rates/local/qwen')).toMatchObject({ outputPerMillion: 20 }));
-    expect(await screen.findByRole('status')).toHaveTextContent('Saved');
-  });
-
-  test('RatesTab preserves unsaved edits when resizing across the 640px breakpoint', async () => {
+  test('RatesTab shows live sample cost preview, reflows across the 640px breakpoint preserving unsaved edits, and saves', async () => {
     let isWide = true;
     const listeners = new Set<() => void>();
     vi.stubGlobal('matchMedia', (q: string) => ({
@@ -524,9 +497,17 @@ describe('Evals', () => {
     await screen.findByRole('tab', { name: 'Leaderboard' });
     openMenuItem('Eval actions', 'Model rates');
     expect(await screen.findByRole('table')).toBeInTheDocument();
+    expect(screen.getByText('local/qwen')).toBeInTheDocument();
+    expect(screen.getByText('$0.15')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('In $/1M'), { target: { value: '100' } });
+    expect(screen.getByText('$10.05')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Cache $/1M'), { target: { value: '10' } });
+    expect(screen.getByText('$11.04')).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText('In $/1M'), { target: { value: '4.5' } });
     fireEvent.change(screen.getByLabelText('Out $/1M'), { target: { value: '12' } });
+    fireEvent.change(screen.getByLabelText('Cache $/1M'), { target: { value: '0.1' } });
     expect(screen.getByText('$0.70')).toBeInTheDocument();
 
     resizeTo(false);
@@ -541,6 +522,7 @@ describe('Evals', () => {
     expect(screen.getByLabelText('Out $/1M')).toHaveValue(12);
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(sentBody('PUT', 'apps/eval/rates/local/qwen')).toMatchObject({ inputPerMillion: 4.5, outputPerMillion: 12 }));
+    expect(await screen.findByRole('status')).toHaveTextContent('Saved');
   });
 
   test('ComparisonView Start blind review uses Arena next/vote endpoints, reveals model identities, and steps through pairs', async () => {
