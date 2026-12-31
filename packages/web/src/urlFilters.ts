@@ -99,11 +99,7 @@ export function routeHref(route: string, keys: readonly string[]): string {
   return mergeRouteHash(`#/${route}`, route, keys, values, text);
 }
 
-/**
- * URL-synced, durable filter + search state for list pages.
- * Reads explicit URL query params first, falls back to localStorage when returning from a detail view,
- * and keeps the active route hash updated via `history.replaceState` without clobbering unrelated params (e.g. `tab`).
- */
+/** URL-synced, durable filter and search state that preserves unrelated route params (such as `tab`). */
 export function useUrlFilters(route: string, keys: readonly string[]) {
   const [state, setState] = useState<{ values: FilterValues; text: string }>(() => {
     const keySet = new Set(keys);
