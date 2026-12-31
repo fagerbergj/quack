@@ -168,14 +168,14 @@ test('a version judged before the session had a decision model keeps its verdict
   assert.equal(clefCalls.length, 0);
 });
 
-const busy = fauxAssistantMessage('', { stopReason: 'error', errorMessage: '429 concurrency_limit' });
+const modelError = fauxAssistantMessage('', { stopReason: 'error', errorMessage: '400 bad_request' });
 
 test('a judge model that errors leaves checks undecided: no verdict is attached', async () => {
   clefCalls.length = 0;
   const baseUrl = await fakeClef(() => 0.95);
   const content = '## Takeaway\nLooks good.\n## Verdict\napprove\n## Findings\n- nit: src/y.ts:3 rename\n';
   // Clef is over its cap, so every model check goes to the agent model: one answers, the other errors.
-  const { versions } = await run(baseUrl, 10, [tool('write', { path: 'artifacts/review.md', content }), tool('submit_review', {}), yes, busy, fauxAssistantMessage('Done.')]);
+  const { versions } = await run(baseUrl, 10, [tool('write', { path: 'artifacts/review.md', content }), tool('submit_review', {}), yes, modelError, fauxAssistantMessage('Done.')]);
   assert.equal(versions[0]?.passed, undefined, 'an outage is not a verdict');
 });
 

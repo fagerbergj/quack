@@ -36,7 +36,11 @@ async function fakeLangfuse(status = 200, reply = '{}') {
     res.writeHead(status).end(reply);
   });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-  return { first, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, close: () => new Promise((r) => server.close(r)) };
+  return {
+    first,
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    close: () => { server.closeAllConnections?.(); return new Promise<void>((r) => server.close(() => r())); },
+  };
 }
 
 async function generate(extensions: ReturnType<typeof tracesSessionExtensions>, text: string, onResponse?: () => void) {
@@ -98,7 +102,7 @@ test('an outage or a rejection is reported once and never fails the generation',
     await second;
     await lf.close();
     sender.push([{ a: 2 }]); // connection refused now; still only the first report
-    await new Promise((r) => setImmediate(r));
+    await sender.flush();
     assert.equal(reports.length, 1);
     assert.match(reports[0], /Langfuse did not accept spans/);
   }

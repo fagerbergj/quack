@@ -243,11 +243,13 @@ test('runBlindAbJudge runs cases concurrently up to concurrency limit while keep
   models.setProvider(faux.provider);
   let inFlight = 0;
   let maxInFlight = 0;
+  let releaseAll!: () => void;
+  const allFour = new Promise<void>((r) => { releaseAll = r; });
   models.completeSimple = (async () => {
     inFlight++;
     maxInFlight = Math.max(maxInFlight, inFlight);
-    await Promise.resolve();
-    await Promise.resolve();
+    if (inFlight === 4) releaseAll();
+    await allFour;
     inFlight--;
     return verdictMsg('TIE', 'even');
   }) as typeof models.completeSimple;
@@ -530,11 +532,13 @@ test('createVisualRenderer caches PNGs on disk, deduplicates in-flight renders, 
   const cacheDir = mkdtempSync(join(tmpdir(), 'quack-vis-cache-'));
   try {
     let calls = 0;
+    let releaseFirstBatch!: () => void;
+    let holdFirstBatch: Promise<void> | undefined = new Promise<void>((r) => { releaseFirstBatch = r; });
     const fakeFetch: typeof fetch = async (_input, init) => {
       calls++;
       const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as { browser_config: { params: { viewport_width: number; viewport_height: number } } };
       const { viewport_width: w, viewport_height: ht } = body.browser_config.params;
-      await new Promise((r) => setTimeout(r, 10));
+      if (holdFirstBatch) await holdFirstBatch;
       const payload = Buffer.concat([PNG_HDR, Buffer.from(`${w}x${ht}#${calls}`)]);
       return new Response(JSON.stringify({ results: [{ success: true, screenshot: payload.toString('base64') }] }), { status: 200, headers: { 'content-type': 'application/json' } });
     };
@@ -542,7 +546,12 @@ test('createVisualRenderer caches PNGs on disk, deduplicates in-flight renders, 
     const req = { html: '<!doctype html><html><body><h1>Cache me</h1></body></html>', viewports: ['desktop', 'mobile'] as Array<'desktop' | 'mobile'>, colorSchemes: ['light', 'dark'] as Array<'light' | 'dark'> };
     const r1 = createVisualRenderer({ remoteUrl: 'http://crawl4ai:11235', fetch: fakeFetch, cacheDir });
     // Concurrent identical requests deduplicate in-flight Crawl4AI calls (4 renders, not 8) and preserve order.
-    const [a, b] = await Promise.all([r1(req), r1(req)]);
+    const p1 = r1(req);
+    const p2 = r1(req);
+    assert.equal(calls, 2);
+    holdFirstBatch = undefined;
+    releaseFirstBatch();
+    const [a, b] = await Promise.all([p1, p2]);
     assert.equal(calls, 4);
     assert.deepEqual(a.map((c) => `${c.colorScheme}/${c.viewport}`), ['light/desktop', 'light/mobile', 'dark/desktop', 'dark/mobile']);
     assert.deepEqual(b.map((c) => c.base64), a.map((c) => c.base64));

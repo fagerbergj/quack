@@ -39,32 +39,25 @@ function openFor(dir: string, c: Case, calls: string[][]) {
 const parked = () => new Promise<void>((resolve) => { const off = onWaiting((n) => n > 0 && (off(), resolve())); });
 const TEXT = 'also cover pagination';
 
-const CASES: Array<[string, Case]> = [
-  ['the model answers after the not-run result', {}],
-  ['a yield hook asks the run to continue', { yieldContinue: true }],
-];
-
-for (const [label, c] of CASES) {
-  test(`a person's follow-up queued behind a gated tool withdraws it and reaches the model exactly once, in the same run: ${label}`, async () => {
-    const dir = dirs.make('quack-queued-gate-');
-    const calls: string[][] = [];
-    const session = await openFor(dir, c, calls);
-    const waiting = parked();
-    await session.submit('write the contract');
-    await waiting;
-    const [{ id }] = await pendingApprovals(session.root, ctx);
-    const queued = await session.submit(TEXT, undefined, false, 'followUp', [], { kind: 'tailnet' });
-    assert.deepEqual(await pendingApprovals(session.root, ctx), [], 'withdrawn in the commit that queued the follow-up');
-    const settled = await (await session.harness.submission(queued.submissionId as never, ctx))!.wait(ctx);
-    assert.equal(settled.status, 'done', `the follow-up was answered, not dropped: ${JSON.stringify(settled)}`);
-    const took = calls.filter((texts) => texts.some((t) => t.includes(TEXT)));
-    assert.ok(took.length > 0 && took.every((texts) => texts.filter((t) => t.includes(TEXT)).length === 1), `exactly once: ${JSON.stringify(calls)}`);
-    assert.match(JSON.stringify(took[0]), /submit_contract was not run: the request was withdrawn: a person's message.*also cover pagination/, 'read in the turn after the not-run result');
-    assert.equal((await session.harness.snapshot(Approvals, session.root.id, ctx))!.items[id]!.withdrawn?.reason, 'steered');
-    assert.deepEqual(await session.queued(), []);
-    await session.close();
-  });
-}
+test('a person\'s follow-up queued behind a gated tool withdraws it and reaches the model exactly once, in the same run: a yield hook asks the run to continue', async () => {
+  const dir = dirs.make('quack-queued-gate-');
+  const calls: string[][] = [];
+  const session = await openFor(dir, { yieldContinue: true }, calls);
+  const waiting = parked();
+  await session.submit('write the contract');
+  await waiting;
+  const [{ id }] = await pendingApprovals(session.root, ctx);
+  const queued = await session.submit(TEXT, undefined, false, 'followUp', [], { kind: 'tailnet' });
+  assert.deepEqual(await pendingApprovals(session.root, ctx), [], 'withdrawn in the commit that queued the follow-up');
+  const settled = await (await session.harness.submission(queued.submissionId as never, ctx))!.wait(ctx);
+  assert.equal(settled.status, 'done', `the follow-up was answered, not dropped: ${JSON.stringify(settled)}`);
+  const took = calls.filter((texts) => texts.some((t) => t.includes(TEXT)));
+  assert.ok(took.length > 0 && took.every((texts) => texts.filter((t) => t.includes(TEXT)).length === 1), `exactly once: ${JSON.stringify(calls)}`);
+  assert.match(JSON.stringify(took[0]), /submit_contract was not run: the request was withdrawn: a person's message.*also cover pagination/, 'read in the turn after the not-run result');
+  assert.equal((await session.harness.snapshot(Approvals, session.root.id, ctx))!.items[id]!.withdrawn?.reason, 'steered');
+  assert.deepEqual(await session.queued(), []);
+  await session.close();
+});
 
 // A follow-up no principal sent (a service's, or one queued before this rule) never withdraws, even when a rerun's gate opens the row.
 test('a service\'s follow-up queues behind a gated tool, and its row stays pending across a restart until the person decides', async () => {

@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -90,8 +89,11 @@ async function distributor(upstream: Server = createServer((_req, res) => res.en
   cleanups.push(() => catalog.close());
   for (const key of ['idle', 'other']) await catalog.publish(key, [{ seq: 1, id: `session:${key}`, at: 0, type: 'session.created', data: { agent: 'quack', createdAt: 0 } }]);
   const real = processDriver({ command: [], dataDir, onExit: (key) => void catalog.stopped(key) });
-  upstream.listen(0);
-  cleanups.push(() => void upstream.close());
+  await new Promise<void>((r) => upstream.listen(0, '127.0.0.1', r));
+  cleanups.push(() => {
+    upstream.closeAllConnections?.();
+    return new Promise<void>((r) => upstream.close(() => r()));
+  });
   const driver: HostDriver = { ...real, running: () => [], ensure: async () => `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`, setWake: async () => {} };
   const tokens = new Map([['tok-idle', 'idle']]);
   const sessions = { sessionOf: (t: string) => tokens.get(t), crossSession: async () => false, events: eventsRoute(catalog) };
@@ -208,18 +210,4 @@ test('the root catalog section names the catalog store; the loader checks it and
   assert.throws(() => parseDeployment({ ...base, catalog: { store: 'nope' } }), /catalog\.store nope is not in stores/);
   assert.throws(() => parseDeployment({ ...base, catalog: { store: 'cat', path: 'x' } }), /catalog\.path is not a catalog key/);
   assert.throws(() => parseDeployment({ ...base, extensions: { index: {} } }), /extensions\.index is refused: the catalog is core, so name its store at catalog\.store/);
-});
-
-test('no /index route answers on either listener: the index is retired', async () => {
-  // The package that served them is gone, so nothing can mount them again.
-  assert.equal(existsSync(new URL('../../index/package.json', import.meta.url)), false);
-  const { base, sessionBase } = await distributor();
-  const routes = ['GET /index/sessions', 'GET /index/approvals?state=pending', 'GET /index/questions?state=pending', 'GET /index/failures', 'GET /index/artifacts', 'POST /index/facts'];
-  for (const route of routes) {
-    const [method, path] = route.split(' ') as [string, string];
-    const init = { method, headers: { 'content-type': 'application/json', authorization: 'Bearer tok-idle' }, ...(method === 'POST' && { body: '{"session":"idle","facts":[]}' }) };
-    const [pub, own] = [await fetch(base + path, init), await fetch(sessionBase + path, init)];
-    assert.equal(pub.status, 404, `public ${route}`);
-    assert.ok(own.status === 403 || own.status === 404, `session listener ${route} answered ${own.status}`);
-  }
 });

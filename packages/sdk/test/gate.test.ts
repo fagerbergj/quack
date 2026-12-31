@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
+import { BACKGROUND_CONTEXT as ctx, withAbortSignal } from '@earendil-works/chord/context';
 import { gate, gated, resolveApproval, type Approval } from '../src/index.ts';
 
-function setup(existing: Approval) {
+function setup(existing: Approval, onWatch?: () => void) {
   const doc = { items: { '1': existing } as Record<string, Approval> };
   let watched = 0;
   let stopped = 0;
@@ -25,10 +25,11 @@ function setup(existing: Approval) {
     commit: async <T>(fn: (tx: { conversation: () => Promise<undefined>; doc: () => Promise<typeof doc> }) => Promise<T>) => fn({ conversation: async () => undefined, doc: async () => doc }),
     watchDoc: async () => {
       watched++;
+      onWatch?.();
       return { value: doc, start: () => {}, stop: async () => { stopped++; } };
     },
   };
-  return { tool, api, counts: () => ({ watched, stopped, ran }) };
+  return { tool, api, doc, counts: () => ({ watched, stopped, ran }) };
 }
 
 test('gated does not open or leak a watchDoc subscription when an approval already has a verdict', async () => {
@@ -114,11 +115,20 @@ const failing = [
 for (const [how, run, said] of failing) {
   test(`a gate that ${how} at approval.approving reopens the approval as undecided, held approve cleared and the call waiting again`, async (t) => {
     t.after(gate('approval.approving', run));
-    const { tool, api, counts } = setup(asked({ approving: { decision: 'approve', reason: null, by: jf, at: 5 } }));
-    void tool.execute({ body: 'hi' } as never, api as never, ctx);
-    await new Promise((r) => setImmediate(r));
-    const row = (await api.watchDoc()).value.items['1']!;
-    assert.deepEqual([row.verdict, row.approving, row.checks?.decided, row.checks?.feedback], [null, null, false, [said]]);
-    assert.deepEqual([counts().ran, counts().watched], [0, 2], 'not run, and watching for the next answer (beside this read)');
+    let onWatch = () => {};
+    const watching = new Promise<void>((r) => (onWatch = r));
+    const { tool, api, doc, counts } = setup(asked({ approving: { decision: 'approve', reason: null, by: jf, at: 5 } }), () => onWatch());
+    const ac = new AbortController();
+    const pending = tool.execute({ body: 'hi' } as never, api as never, withAbortSignal(ac.signal, ctx));
+    try {
+      await watching;
+      const row = doc.items['1']!;
+      assert.deepEqual([row.verdict, row.approving, row.checks?.decided, row.checks?.feedback], [null, null, false, [said]]);
+      assert.deepEqual([counts().ran, counts().watched], [0, 1], 'not run, and watching for the next answer');
+    } finally {
+      ac.abort(new Error('test done'));
+      await pending.catch(() => {});
+    }
+    assert.equal(counts().stopped, 1, 'watch cleaned up on abort');
   });
 }

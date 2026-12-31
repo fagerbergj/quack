@@ -13,24 +13,32 @@ const cleanups: Array<() => void> = [];
 after(() => cleanups.forEach((fn) => fn()));
 
 // A real driver over a temp data dir; `busy` names a session whose process answers /ping mid-run.
-async function start(opts: { busy?: string; waiting?: string[]; ping?: object; distributor?: Parameters<typeof createDistributor>[1] } = {}) {
+async function start(opts: { busy?: string; sleeping?: string[]; waiting?: string[]; ping?: object; distributor?: Parameters<typeof createDistributor>[1] } = {}) {
   const dataDir = await mkdtemp(join(tmpdir(), 'quack-house-'));
   cleanups.push(() => void rm(dataDir, { recursive: true, force: true }));
-  for (const key of ['idle', 'busy', 'asking']) {
+  const keys = ['idle', 'busy', 'asking', ...(opts.sleeping ?? [])];
+  for (const key of keys) {
     await mkdir(join(dataDir, sessionDirName(key)), { recursive: true });
     await writeFile(join(dataDir, sessionDirName(key), 'session-key'), key);
     await writeFile(join(dataDir, sessionDirName(key), 'agent'), '');
   }
   // A test flips these: `hung` makes /ping fail, `running` is what the driver lists.
   const state = { hung: false, running: opts.busy ? [opts.busy] : [] };
-  const upstream = createServer((req, res) => (state.hung && req.url === '/ping' ? res.destroy() : res.end(JSON.stringify(req.url === '/export' ? { transcript: [], artifacts: [] } : opts.ping ?? { status: 'HealthyBusy' })))).listen(0);
+  const upstream = createServer((req, res) => (state.hung && req.url === '/ping' ? res.destroy() : res.end(JSON.stringify(req.url === '/export' ? { transcript: [], artifacts: [] } : opts.ping ?? { status: 'HealthyBusy' })))).listen(0, '127.0.0.1');
+  await new Promise((r) => upstream.once('listening', r));
   cleanups.push(() => upstream.close());
   const real = processDriver({ command: [], dataDir });
-  const driver: HostDriver = { ...real, running: () => state.running, ensure: async () => `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`, setWake: async () => {} };
+  const driver: HostDriver = {
+    ...real,
+    running: () => state.running,
+    wakes: async () => (opts.sleeping ?? []).map((key) => ({ key, at: 1 })),
+    ensure: async () => `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`,
+    setWake: async () => {},
+  };
   // The catalog the session channels would have filled: each key known, `busy` running, `waiting` with a pending ask.
   const catalog = openCatalog({ dataDir: await mkdtemp(join(tmpdir(), 'quack-house-catalog-')) });
   cleanups.push(() => void catalog.close());
-  for (const key of ['idle', 'busy', 'asking']) {
+  for (const key of keys) {
     await catalog.publish(key, [
       { seq: 1, id: `session:${key}`, at: 0, type: 'session.created', data: { agent: 'quack', createdAt: 0 } },
       ...(key === opts.busy ? [{ seq: 2, id: 'run:1', at: 1, type: 'run.started' as const, data: { run: 1 } }] : []),
@@ -115,12 +123,17 @@ test('archive is refused for a running session, and the title stays as it was', 
   assert.equal((await listed()).find((s) => s.key === 'busy')?.title, undefined);
 });
 
-test('delete removes the directory and the catalog rows, and is refused while running or waiting on a person', async () => {
-  const { call, catalog, dataDir } = await start({ busy: 'busy', waiting: ['asking'] });
+test('delete removes the directory and the catalog rows, and is refused while running, sleeping or waiting on a person', async () => {
+  const { call, catalog, dataDir } = await start({ busy: 'busy', sleeping: ['asleep'], waiting: ['asking'] });
   assert.equal((await call('DELETE', '/sessions/busy')).status, 409);
-  assert.match(String((await call('DELETE', '/sessions/asking')).body.detail), /waiting on a person/);
+  assert.equal((await call('DELETE', '/sessions/asleep')).status, 409);
+  const askingRes = await call('DELETE', '/sessions/asking');
+  assert.equal(askingRes.status, 409);
+  assert.match(String(askingRes.body.detail), /waiting on a person/);
+  assert.ok(await catalog.getSession('asking'), 'a refused delete keeps the catalog rows');
   assert.equal((await call('DELETE', '/sessions/idle')).status, 200);
   assert.deepEqual([await catalog.getSession('idle'), await readdir(dataDir).then((d) => d.includes(sessionDirName('idle')))], [undefined, false]);
+  assert.equal((await call('DELETE', '/sessions/idle')).status, 404);
   assert.equal((await call('GET', '/sessions/idle')).status, 404);
 });
 

@@ -116,8 +116,14 @@ for (const sender of [false, true]) test(`a crash mid-step resumes that run at t
   await b.close();
 });
 
-test('a model reply that fails the schema fails the step and stops the workflow', async () => {
+const reply = (text: string, seen: Message[][]): FauxResponseFactory => (context) => {
+  seen.push([...context.messages]);
+  return fauxAssistantMessage(text);
+};
+
+test('a model reply that fails the schema fails the step after two repairs and stops the workflow', async () => {
   let ranAfter = false;
+  const seen: Message[][] = [];
   const workflow = defineWorkflow({
     name: 'strict',
     steps: [
@@ -126,10 +132,11 @@ test('a model reply that fails the schema fails the step and stops the workflow'
     ],
   });
   const bad = '{"top": "three"}';
-  const s = await open(tmp(), workflow, bad, bad, bad);
+  const s = await open(tmp(), workflow, reply(bad, seen), reply(bad, seen), reply(bad, seen));
   const outcome = await runWorkflow(s.harness, s.root, workflow, null);
 
   assert.equal(outcome.status, 'failed');
+  assert.equal(seen.length, 3);
   const [rank, afterStep] = (await doc(s)).steps;
   assert.equal(rank.status, 'failed');
   assert.match(rank.error!, /step rank:.*top/s);
@@ -190,11 +197,6 @@ test('a failed run with no kept results resumes at the first step that has none 
   await s.close();
 });
 
-const reply = (text: string, seen: Message[][]): FauxResponseFactory => (context) => {
-  seen.push([...context.messages]);
-  return fauxAssistantMessage(text);
-};
-
 test('a model reply that breaks the schema is repaired with the error and the first reply', async () => {
   const seen: Message[][] = [];
   const s = await open(tmp(), capped, reply('{"summary": "far too long"}', seen), reply('{"summary": "ok"}', seen));
@@ -203,15 +205,6 @@ test('a model reply that breaks the schema is repaired with the error and the fi
   assert.deepEqual(seen[1].map((m) => m.role), ['user', 'assistant', 'user']);
   assert.match(JSON.stringify(seen[1][1]), /far too long/);
   assert.match(JSON.stringify(seen[1][2]), /summary.*expected at most 5 characters/s);
-  await s.close();
-});
-
-test('a model step that keeps breaking its schema fails with the last error after two repairs', async () => {
-  const seen: Message[][] = [];
-  const s = await open(tmp(), capped, reply('{"summary": "too long 1"}', seen), reply('{"summary": "too long 2"}', seen), reply('{"summary": "too long 3"}', seen));
-  assert.equal((await runWorkflow(s.harness, s.root, capped, null)).status, 'failed');
-  assert.equal(seen.length, 3);
-  assert.match((await doc(s)).steps[0].error!, /step decide:.*summary/s);
   await s.close();
 });
 
@@ -341,8 +334,8 @@ test('a judged step whose judge model gives no answer fails the step and attache
     name: 'judged-outage',
     steps: [{ name: 'card', kind: 'judged', artifact: card, schema: obj({ text: str() }, { open: true }), prompt: () => 'write the text', card: (_c, d) => d as object, judge: () => ({ rubric: askedRubric, declaration, inputs: async () => ({ text: 'x' }) }) }],
   });
-  const busy = fauxAssistantMessage('', { stopReason: 'error', errorMessage: '429 concurrency_limit' });
-  const s = await openWith(tmp(), flow, { maxRevisions: 1 }, reply('{"text": "ok"}', []), () => busy);
+  const modelError = fauxAssistantMessage('', { stopReason: 'error', errorMessage: '400 bad_request' });
+  const s = await openWith(tmp(), flow, { maxRevisions: 1 }, reply('{"text": "ok"}', []), () => modelError);
   const outcome = await runWorkflow(s.harness, s.root, flow, null);
   const versions = (await s.harness.snapshot(Artifacts, s.root.id, ctx))!.kinds['test.card'].versions;
   await s.close();

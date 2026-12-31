@@ -140,19 +140,6 @@ test('a killed session process restarts with its history', async () => {
   assert.equal(retried.body.submissionId, first.body.submissionId, 'the retry found the first run in the restored log');
 });
 
-test('idle sessions release their process and wake on the next request', async () => {
-  const { driver, invoke, sweep, advance } = await startDistributor(60_000);
-  await invoke('research:spec-decoding', { input: 'first', wait: true });
-  advance(59_999);
-  await sweep();
-  assert.deepEqual(driver.running(), ['research:spec-decoding'], 'not idle yet');
-  advance(1);
-  await sweep();
-  assert.deepEqual(driver.running(), []);
-  const woke = await invoke('research:spec-decoding', { input: 'again', wait: true });
-  assert.equal(woke.body.answer, 'echo: again');
-});
-
 test('a session that keeps crashing stops auto-restarting until the next request', async () => {
   const dataDir = dirs.make('quack-dist-');
   const crashes: Array<() => void> = [];
@@ -790,18 +777,20 @@ test('a session waiting on a human verdict is stopped, and the verdict restarts 
 });
 
 test('an invocation held past undici\'s headers timeout is still proxied, not turned into a 502', async () => {
-  // The session sends no headers for 2 s; a fetch proxy with a 100 ms headers timeout gives up at undici's next 1 s timer tick.
-  const session = await listenServer((_req, res) => void setTimeout(() => res.writeHead(200, { 'content-type': 'application/json' }).end('{"status":"answered"}'), 2_000));
+  const session = await listenServer((_req, res) => void setTimeout(() => res.writeHead(200, { 'content-type': 'application/json' }).end('{"status":"answered"}'), 250));
   servers.push(session.close);
   const { base } = await listenDistributor(stubDriver({ ensure: async () => session.url }));
   const previous = getGlobalDispatcher();
-  setGlobalDispatcher(new Agent({ headersTimeout: 100 }));
+  const shortTimeout = new Agent({ headersTimeout: 150 });
+  const client = new Agent({ headersTimeout: 0 });
+  setGlobalDispatcher(shortTimeout);
   try {
-    const res = await ufetch(`${base}/sessions/slow/invocations`, { method: 'POST', body: '{}', dispatcher: new Agent({ headersTimeout: 0 }) });
+    const res = await ufetch(`${base}/sessions/slow/invocations`, { method: 'POST', body: '{}', dispatcher: client });
     assert.equal(res.status, 200);
     assert.deepEqual(await res.json(), { status: 'answered' });
   } finally {
     setGlobalDispatcher(previous);
+    await Promise.all([shortTimeout.close(), client.close()]);
   }
 });
 

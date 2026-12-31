@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { after, test } from 'node:test';
+import { after, test, type TestContext } from 'node:test';
 import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
 import { obj } from '@earendil-works/pi-schema';
 import { defineDoc, defineExtension, defineTool } from '@earendil-works/pi-durable';
@@ -160,7 +160,7 @@ test('a judged version reads a clone\'s files as its commit held them at the sea
   assert.equal(await judged.readFile!('../repo/src/a.ts'), undefined, 'nothing outside the workspace');
 });
 
-async function fakeLangfuse(answer: (method: string, path: string) => [number, unknown] | undefined = () => undefined) {
+async function fakeLangfuse(t: TestContext, answer: (method: string, path: string) => [number, unknown] | undefined = () => undefined) {
   const calls: Array<{ method: string; path: string; auth: string | undefined; body: unknown }> = [];
   const server = createServer((req, res) => {
     void (async () => {
@@ -172,12 +172,15 @@ async function fakeLangfuse(answer: (method: string, path: string) => [number, u
     })();
   }).listen(0, '127.0.0.1');
   await new Promise((r) => server.once('listening', r));
-  after(() => server.close());
+  t.after(() => {
+    server.closeAllConnections?.();
+    return new Promise<void>((r) => server.close(() => r()));
+  });
   return { calls, client: langfuse({ baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/`, publicKey: 'pk', secretKey: 'sk' }) };
 }
 
-test('datasets are created once, items upsert, and every page of items is read', async () => {
-  const { calls, client } = await fakeLangfuse((method, path) => {
+test('datasets are created once, items upsert, and every page of items is read', async (t) => {
+  const { calls, client } = await fakeLangfuse(t, (method, path) => {
     if (method === 'GET' && path.startsWith('/api/public/v2/datasets/')) return [404, {}];
     if (path.includes('page=1')) return [200, { data: [{ id: 'a', input: 1 }], meta: { totalPages: 2 } }];
     if (path.includes('page=2')) return [200, { data: [{ id: 'b', input: 2 }], meta: { totalPages: 2 } }];
@@ -190,7 +193,7 @@ test('datasets are created once, items upsert, and every page of items is read',
   assert.deepEqual(calls[2].body, { datasetName: 'reviewer bench', id: 'a', input: 1 });
 });
 
-test('an ingestion that partly fails is an error, not a silent gap in the experiment', async () => {
-  const { client } = await fakeLangfuse((_m, path) => (path === '/api/public/ingestion' ? [207, { successes: [], errors: [{ id: 'x-passed', status: 400, message: 'bad body' }] }] : undefined));
+test('an ingestion that partly fails is an error, not a silent gap in the experiment', async (t) => {
+  const { client } = await fakeLangfuse(t, (_m, path) => (path === '/api/public/ingestion' ? [207, { successes: [], errors: [{ id: 'x-passed', status: 400, message: 'bad body' }] }] : undefined));
   await assert.rejects(client.ingest([{ id: 'x-passed', type: 'score-create', body: { id: 'x-passed', traceId: 't', name: 'passed', value: 1 } }]), /langfuse ingest: 1 of 1 events failed; first x-passed: 400 bad body/);
 });
