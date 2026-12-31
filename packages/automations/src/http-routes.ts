@@ -4,11 +4,10 @@ import {
   sendError, sendProblem, serviceHttp, unprocessable, type DomainEvent, type ExtensionManifest, type LoopEvent,
 } from '@quack/sdk';
 import { AUTOMATION_FIELDS, nextAfter, validate, type Automation, type EventTrigger } from './automation.ts';
-import type { AutomationRow, AutomationsStore, PauseState, PendingTrigger, RunsCursor } from './store.ts';
+import { PENDING_TTL_MS, type AutomationRow, type AutomationsStore, type PauseState, type PendingTrigger, type RunsCursor } from './store.ts';
 import { automationsMcpTools } from './tools.ts';
 
 const DAY_MS = 86_400_000;
-const PENDING_TTL_MS = 6 * 3_600_000;
 const RUNS_DEFAULT_LIMIT = 50;
 const RUNS_MAX_LIMIT = 200;
 
@@ -23,9 +22,10 @@ type StoredPendingPayload = {
 function pendingSummary(item: PendingTrigger, payload: StoredPendingPayload, rowDef?: Automation): { kind: 'action' | 'session'; title: string; detail: string } {
   if (payload.kind === 'action') {
     const action = payload.action ?? '';
+    const title = rowDef?.title && !rowDef.title.includes('{{') ? rowDef.title : (payload.action ?? item.triggerId);
     return {
       kind: 'action',
-      title: rowDef?.title ?? payload.action ?? item.triggerId,
+      title,
       detail: payload.event?.type ? `${action} (${payload.event.type})` : action,
     };
   }
@@ -306,8 +306,7 @@ export function createAutomationsRouter(deps: {
     const id = safeDecode(m[1]!);
     if (!id) throw badRequest('invalid pending trigger id');
     const item = store.getPending(id);
-    if (!item) return sendProblem(res, 404, 'no such pending trigger'), true;
-    store.deletePending(id);
+    if (!item || !store.deletePending(id)) return sendProblem(res, 404, 'no such pending trigger'), true;
     const payload = item.payload as StoredPendingPayload;
     if (typeof payload.dedupeKey === 'string' && payload.dedupeKey) {
       const meta = payload.kind === 'action' ? {} : { sessionKey: payload.submission?.key, title: payload.submission?.title };

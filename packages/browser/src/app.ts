@@ -38,10 +38,10 @@ export type BrowserAppDeps = {
   now?: () => number;
 };
 
-const { jsonObject, send } = serviceHttp({ maxBody: 2 * 1024 * 1024 });
+const { jsonObject, send } = serviceHttp({ maxBody: 8 * 1024 * 1024 });
 const VALID_VIEWPORTS = new Set<VisualViewport>(['desktop', 'mobile']);
 const VALID_SCHEMES = new Set<VisualColorScheme>(['light', 'dark']);
-const MAX_HTML_BYTES = 1536 * 1024;
+const MAX_HTML_BYTES = 6 * 1024 * 1024;
 const DEFAULT_MAX_CHARS = 30_000;
 const MAX_EXTRACT_CHARS = MAX_STORED_SOURCE_CHARS;
 

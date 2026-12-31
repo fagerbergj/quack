@@ -302,7 +302,7 @@ test('GET /status?probe=1 probes Crawl4AI /health with Bearer token, measures la
   assert.match(bad.json.error, /HTTP 503/);
 });
 
-test('POST /screenshot accepts self-contained HTML up to 1.5 MB and rejects payloads over 1.5 MB while keeping strict sandbox CSP', async () => {
+test('POST /screenshot accepts self-contained HTML up to 6 MiB and rejects oversized HTML (400) or bodies (413) while keeping strict sandbox CSP', async () => {
   const capturedTargets: string[] = [];
   const client = appClient(browserApp(
     makeAppContext({ settings: { url: 'http://crawl4ai:11235' }, env: { CRAWL4AI_API_TOKEN: 'tok' } }),
@@ -316,15 +316,20 @@ test('POST /screenshot accepts self-contained HTML up to 1.5 MB and rejects payl
     },
   ));
 
-  // 450 KB HTML (larger than the old 256 KB limit, representative of hydrated React UI previews).
-  const mediumHtml = `<!doctype html><html><head><style>/* ${'x'.repeat(450 * 1024)} */</style></head><body><h1>Large Preview</h1></body></html>`;
-  const ok = await client.post<{ captures: unknown[] }>('/screenshot', { html: mediumHtml, viewports: ['desktop'], colorSchemes: ['light'] });
+  // 2.5 MiB HTML (larger than the old 2 MiB body / 1.5 MiB HTML limits, representative of heavy hydrated React previews).
+  const largeHtml = `<!doctype html><html><head><style>/* ${'x'.repeat(2560 * 1024)} */</style></head><body><h1>Large Preview</h1></body></html>`;
+  const ok = await client.post<{ captures: unknown[] }>('/screenshot', { html: largeHtml, viewports: ['desktop'], colorSchemes: ['light'] });
   assert.equal(ok.status, 200);
   assert.equal(ok.json.captures.length, 1);
   assert.match(capturedTargets[0] ?? '', /default-src 'none'/);
 
-  // Over 1536 KB HTML is still rejected with 400.
-  const tooBigHtml = `<!doctype html><html><body>${'a'.repeat(1536 * 1024 + 64)}</body></html>`;
+  // Over 6 MiB HTML is rejected with 400.
+  const tooBigHtml = `<!doctype html><html><body>${'a'.repeat(6 * 1024 * 1024 + 64)}</body></html>`;
   const bad = await client.post('/screenshot', { html: tooBigHtml, viewports: ['desktop'], colorSchemes: ['light'] });
   assert.equal(bad.status, 400);
+
+  // Over 8 MiB request body is rejected with 413.
+  const overBodyHtml = `<!doctype html><html><body>${'b'.repeat(8 * 1024 * 1024 + 64)}</body></html>`;
+  const tooLargeRes = await client.post('/screenshot', { html: overBodyHtml, viewports: ['desktop'], colorSchemes: ['light'] });
+  assert.equal(tooLargeRes.status, 413);
 });

@@ -1,6 +1,8 @@
 import { ensureColumns, openSqlite, prepareCache } from '@quack/sdk';
 import { validate, type Automation } from './automation.ts';
 
+export const PENDING_TTL_MS = 6 * 3_600_000;
+
 export type AutomationRow = { id: string; source: string; def: string; created: string };
 export type SessionLink = { linkKey: string; sessionKey: string; meta?: Record<string, unknown>; updated: string };
 export type RoundRow = { triggerId: string; roundKey: string; count: number; updated: string };

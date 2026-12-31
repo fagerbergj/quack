@@ -749,3 +749,89 @@ test('runBlindAbJudge injects zero-leakage modality-matched few-shot exemplars o
   assert.ok((fewShotSection.match(/^Example \d+/gm) ?? []).length <= 4);
   assert.ok((fewShotSection.match(/^Example \d+/gm) ?? []).length >= 2);
 });
+
+test('runBlindAbJudge backfills legacy human vote modality via LLM votes, prioritizes suite dataset, and skips oversized exemplars to fill remaining budget', async () => {
+  const store = h.store();
+  const suiteCases = ['code-target', 'code-legacy-null', 'code-legacy-prose', 'prose-only', 'suite-same-ds', 'big-1', 'big-2', 'big-3', 'big-4', 'short-tail'];
+  const { datasetId: suiteDsId, runs: [s1, s2] } = seedStoreRuns(store, {
+    datasetName: 'suite-code-ds', caseIds: suiteCases, agent: 'coder',
+    inputsByCase: Object.fromEntries(suiteCases.map((id) => [id, [`Prompt for ${id}`]])),
+    runs: [{ name: 's-left', modelId: 'm1' }, { name: 's-right', modelId: 'm2' }],
+  });
+  const { datasetId: otherDsId, runs: [o1, o2] } = seedStoreRuns(store, {
+    datasetName: 'other-code-ds', caseIds: ['other-ds-vote'], agent: 'coder',
+    inputsByCase: { 'other-ds-vote': ['Prompt for other-ds-vote'] },
+    runs: [{ name: 'o-left', modelId: 'm1' }, { name: 'o-right', modelId: 'm2' }],
+  });
+  const suite = store.putSuite({ name: 'code-suite', track: 'agent', datasetId: suiteDsId, datasetVersion: 1, criteria: { track: 'agent' }, defaultRepeat: 1, baselineRunId: null });
+  store.saveTasteProfileVersion({
+    scope: { type: 'suite', suiteId: suite.id }, version: 1, basedOnVoteCount: 2, lastSynthesizedAt: null,
+    guidance: 'Prefer clean modular code.', traits: [],
+  });
+  store.saveTasteProfileVersion({
+    scope: { type: 'global', suiteId: null }, version: 1, basedOnVoteCount: 5, lastSynthesizedAt: null,
+    guidance: 'Be crisp.', traits: [],
+  });
+
+  // (a) Legacy NULL and prose-defaulted human votes backfilled to code via LLM modality observations (including swapped run order).
+  store.savePreference({ datasetId: suiteDsId, caseId: 'code-legacy-null', leftRunId: s1!.id, rightRunId: s2!.id, winner: 'right', score: 0.9, why: 'LEGACY_NULL_BACKFILL', blind: true, source: 'human' });
+  store.savePreference({ datasetId: suiteDsId, caseId: 'code-legacy-prose', leftRunId: s1!.id, rightRunId: s2!.id, winner: 'left', score: -0.8, why: 'LEGACY_PROSE_BACKFILL', modality: 'prose', blind: true, source: 'human' });
+  store.savePreference({ datasetId: suiteDsId, caseId: 'code-legacy-null', leftRunId: s2!.id, rightRunId: s1!.id, winner: 'left', score: -0.9, modality: 'code', blind: true, source: 'llm', judgeModel: 'local/j' });
+  store.savePreference({ datasetId: suiteDsId, caseId: 'code-legacy-prose', leftRunId: s1!.id, rightRunId: s2!.id, winner: 'left', score: -0.8, modality: 'code', blind: true, source: 'llm', judgeModel: 'local/j' });
+  store.savePreference({ datasetId: suiteDsId, caseId: 'prose-only', leftRunId: s1!.id, rightRunId: s2!.id, winner: 'right', score: 1, why: 'PROSE_MUST_STAY_EXCLUDED', modality: 'prose', blind: true, source: 'human' });
+
+  // (b) Suite-scoped taste prioritizes same-dataset vote (even without why/tags) ahead of stronger other-dataset vote.
+  store.savePreference({ datasetId: otherDsId, caseId: 'other-ds-vote', leftRunId: o1!.id, rightRunId: o2!.id, winner: 'right', score: 1, why: 'OTHER_DS_RICH', tags: ['More accurate'], modality: 'code', blind: true, source: 'human' });
+  store.savePreference({ datasetId: suiteDsId, caseId: 'suite-same-ds', leftRunId: s1!.id, rightRunId: s2!.id, winner: 'right', score: 0.5, modality: 'code', blind: true, source: 'human' });
+
+  const systemPrompts: string[] = [];
+  const faux = fauxProvider({ models: [{ id: 'judge-rank' }] });
+  faux.setResponses([() => verdictMsg('B', 'B'), () => verdictMsg('B', 'B')]);
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const origComplete = models.completeSimple.bind(models);
+  models.completeSimple = (async (model, context, opts) => {
+    systemPrompts.push(context.systemPrompt ?? '');
+    return origComplete(model, context, opts);
+  }) as typeof models.completeSimple;
+  const jm = faux.getModel();
+
+  const readOutput = async (key: string) => {
+    if (key.includes('big-')) return `Big ${key.includes(s1!.id) ? 'L' : 'R'} ${'token '.repeat(90)}`;
+    if (key.includes('short-tail')) return key.includes(s1!.id) ? 'SHORT_L' : 'SHORT_TAIL_WIN';
+    return `\`\`\`ts\nexport const v = ${JSON.stringify(key)};\n\`\`\``;
+  };
+
+  await runBlindAbJudge(
+    { leftRunId: s1!.id, rightRunId: s2!.id, judgeModel: { provider: jm.provider, modelId: jm.id }, caseIds: ['code-target'], positionSwap: false, tasteProfile: { scope: 'suite', suiteId: suite.id } },
+    { store, models, readOutput },
+  );
+  const suiteSys = systemPrompts[0]!;
+  assert.match(suiteSys, /LEGACY_NULL_BACKFILL/);
+  assert.match(suiteSys, /LEGACY_PROSE_BACKFILL/);
+  assert.doesNotMatch(suiteSys, /PROSE_MUST_STAY_EXCLUDED/);
+  assert.ok(suiteSys.indexOf('suite-same-ds') > 0 && suiteSys.indexOf('OTHER_DS_RICH') > suiteSys.indexOf('suite-same-ds'), `expected same-dataset vote before other dataset in:\n${suiteSys}`);
+
+  // (c) Budget continue: 3 verbose exemplars fill ~3,100 chars; rank #4 (big-4) exceeds remaining budget and is skipped so rank #5 (short-tail) still fits.
+  for (const id of ['big-1', 'big-2', 'big-3', 'big-4']) {
+    store.savePreference({
+      datasetId: suiteDsId, caseId: id, leftRunId: s1!.id, rightRunId: s2!.id, winner: 'right', score: 1,
+      why: `Long rationale for ${id} ${'detail '.repeat(30)}`, tags: ['Tighter / less fluff'],
+      modality: 'prose', blind: true, source: 'human',
+    });
+  }
+  store.savePreference({
+    datasetId: suiteDsId, caseId: 'short-tail', leftRunId: s1!.id, rightRunId: s2!.id, winner: 'right', score: 0.6,
+    modality: 'prose', blind: true, source: 'human',
+  });
+
+  await runBlindAbJudge(
+    { leftRunId: s1!.id, rightRunId: s2!.id, judgeModel: { provider: jm.provider, modelId: jm.id }, caseIds: ['prose-only'], positionSwap: false, tasteProfile: { scope: 'global' } },
+    { store, models, readOutput: async (key) => (key.includes('prose-only') ? `Plain prose ${key}` : readOutput(key)) },
+  );
+  const contSys = systemPrompts[1]!;
+  const fewShot = contSys.slice(contSys.indexOf("Recent examples of this user's past choices"));
+  assert.ok(fewShot.length <= 3_500, `expected <= 3500 chars, got ${fewShot.length}`);
+  assert.match(fewShot, /SHORT_TAIL_WIN/, `expected short-tail exemplar after skipping oversized big-4 in:\n${fewShot}`);
+  assert.equal((fewShot.match(/^Example \d+/gm) ?? []).length, 4);
+});

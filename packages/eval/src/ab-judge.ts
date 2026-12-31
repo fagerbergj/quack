@@ -488,7 +488,7 @@ function createFewShotLoader(
       if (!loaded) continue;
       const entry = formatFewShotEntry(blocks.length + 1, loaded.task, pref, loaded.winText, loaded.loseText);
       const sep = blocks.length > 0 ? 2 : 0;
-      if (total + sep + entry.length > budget) break;
+      if (total + sep + entry.length > budget) continue;
       blocks.push(entry);
       total += sep + entry.length;
       seenCases.add(pref.caseId);

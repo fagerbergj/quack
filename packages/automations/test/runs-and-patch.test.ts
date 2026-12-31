@@ -312,6 +312,12 @@ test('GET /pending lists queued triggers with pendingCount on GET / and DELETE /
     title: 'Auto-merge PR',
     params: { pr: '{{data.pr}}' },
   });
+  await api('PUT', `/${encodeURIComponent('sdlc/templated-action')}`, {
+    action: 'github.add_label',
+    on: { event: 'github.pr.approved' },
+    title: 'Label PR #{{data.pr}}',
+    params: { pr: '{{data.pr}}' },
+  });
 
   const before = await api<{ pendingCount: number }>('GET', '/');
   assert.deepEqual([before.status, before.json.pendingCount], [200, 0]);
@@ -323,7 +329,7 @@ test('GET /pending lists queued triggers with pendingCount on GET / and DELETE /
   await svc.dispatchEvent('src', ev('github.pr.approved', { pr: 42 }, { seq: 2, id: 'ev-act', at: +clock }));
 
   const listed = await api<{ pendingCount: number }>('GET', '/');
-  assert.deepEqual([listed.status, listed.json.pendingCount], [200, 2]);
+  assert.deepEqual([listed.status, listed.json.pendingCount], [200, 3]);
 
   const pending = await api<{ pending: PendingView[] }>('GET', '/pending');
   assert.equal(pending.status, 200);
@@ -348,6 +354,16 @@ test('GET /pending lists queued triggers with pendingCount on GET / and DELETE /
       at: '2026-01-01T09:05:00.000Z',
       expiresAt: '2026-01-01T15:05:00.000Z',
     },
+    {
+      id: 'sdlc/templated-action:ev-act',
+      triggerId: 'sdlc/templated-action',
+      sessionKey: '',
+      kind: 'action',
+      title: 'github.add_label',
+      detail: 'github.add_label (github.pr.approved)',
+      at: '2026-01-01T09:05:00.000Z',
+      expiresAt: '2026-01-01T15:05:00.000Z',
+    },
   ]);
 
   const badMethodList = await api('POST', '/pending', {});
@@ -362,15 +378,26 @@ test('GET /pending lists queued triggers with pendingCount on GET / and DELETE /
   assert.equal(del.status, 204);
 
   const afterList = await api<{ pendingCount: number }>('GET', '/');
-  assert.equal(afterList.json.pendingCount, 1);
+  assert.equal(afterList.json.pendingCount, 2);
   const afterPending = await api<{ pending: PendingView[] }>('GET', '/pending');
-  assert.deepEqual(afterPending.json.pending.map((p) => p.id), ['sdlc/auto-merge:ev-act']);
+  assert.deepEqual(afterPending.json.pending.map((p) => p.id), ['sdlc/auto-merge:ev-act', 'sdlc/templated-action:ev-act']);
 
   const droppedRuns = await api<{ runs: RunItem[] }>('GET', '/runs?status=dropped');
   assert.equal(droppedRuns.json.runs.length, 1);
   assert.deepEqual(
     [droppedRuns.json.runs[0]?.automationId, droppedRuns.json.runs[0]?.occurrence, droppedRuns.json.runs[0]?.detail, droppedRuns.json.runs[0]?.sessionKey, droppedRuns.json.runs[0]?.title],
     ['sdlc/pr-review', 'ev-sess', 'dropped by user', 'github:acme/app#42', 'Review acme/app#42'],
+  );
+
+  // Dropping a queued action trigger returns 204 and records its run row as dropped by user.
+  clock = new Date('2026-01-01T09:11:00Z');
+  const delAction = await api('DELETE', `/pending/${encodeURIComponent('sdlc/auto-merge:ev-act')}`);
+  assert.equal(delAction.status, 204);
+  const droppedAfterAction = await api<{ runs: RunItem[] }>('GET', '/runs?status=dropped');
+  const droppedAction = droppedAfterAction.json.runs.find((r) => r.automationId === 'sdlc/auto-merge');
+  assert.deepEqual(
+    [droppedAction?.automationId, droppedAction?.occurrence, droppedAction?.status, droppedAction?.detail],
+    ['sdlc/auto-merge', 'ev-act', 'dropped', 'dropped by user'],
   );
 
   // Deleting the same id again returns 404.
