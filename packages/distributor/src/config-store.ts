@@ -2,11 +2,14 @@ import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  HttpError, isDeniedEnvVar, isPlainObject, openSqlite, parseModelRef, prepareCache, PROVIDER_APIS,
+  buildDeploymentProviderEntry, HttpError, isDeniedEnvVar, isPlainObject, isReservedConfigKey,
+  mergedExtensionValues, openSqlite, parseModelRef, parseStoredProviderApis, prepareCache,
+  PROVIDER_APIS, providerApiKeyEnvName, sanitizeConfigMap, settingsOnlyExtensionValues,
   validateConfigValue, validateSecretWrite, withTransaction,
-  type ConfigFieldDef, type ConfigSnapshot, type DeploymentFile, type ExtensionConfigView,
-  type ExtensionManifest, type MasterKeyStatus, type ProviderApi, type ProviderConfigView,
-  type ProviderModelDef, type ProviderTestResult, type SecretRef, type SecretRegistryEntry, type SecretWrite,
+  type ConfigFieldDef, type ConfigSnapshot, type DeploymentFile, type DeploymentProviderEntry,
+  type ExtensionConfigView, type ExtensionManifest, type MasterKeyStatus, type ProviderApi,
+  type ProviderConfigView, type ProviderModelDef, type ProviderTestResult, type SecretRef,
+  type SecretRegistryEntry, type SecretWrite,
 } from '@quack/sdk';
 import { isDecisionModel, isEmbeddingModel } from '@quack/session';
 import { readBoundedText } from './http-utils.ts';
@@ -33,7 +36,6 @@ const MAX_LISTED_MODELS = 2_000;
 const MAX_PROVIDER_MODELS = 500;
 const MAX_MODEL_ID_LEN = 120;
 const ALLOWED_PROVIDER_APIS = new Set<string>(PROVIDER_APIS);
-const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype', 'toString', 'valueOf', 'hasOwnProperty']);
 const SAFE_EXTENSION_HOST_ENV = [
   'PATH', 'HOME', 'TMPDIR', 'TZ', 'NODE_ENV', 'QUACK_DATA_DIR', 'QUACK_AGENTS_DIR',
   'QUACK_WEB_DIR', 'QUACK_SESSION_DRIVER', 'QUACK_COMMIT', 'QUACK_BUILT_AT', 'PORT', 'QUACK_SESSION_PORT',
@@ -54,7 +56,7 @@ export type ExtensionConfigPatch = { values?: Record<string, unknown>; secrets?:
 export type SafeConfigExport = { version: 1; exportedAt: string; general: ConfigSnapshot['general']; providers: ProviderConfigView[]; extensions: Record<string, { values: Record<string, unknown>; secrets: Record<string, SecretRef> }> };
 export type SynthesizedDeployment = DeploymentFile & {
   defaultModel?: string;
-  providers: Record<string, { baseUrl: string; apiKeyEnv?: string; api?: ProviderApi; apis?: ProviderApi[]; capacity?: number; models?: Record<string, ProviderModelDef>; hide?: string[] }>;
+  providers: Record<string, DeploymentProviderEntry>;
 };
 
 type GeneralRow = { default_model: string | null; fallback_model: string | null; default_permissions: string };
@@ -62,20 +64,10 @@ type ProviderRow = { id: string; name: string; base_url: string; api: string | n
 type SecretRow = { scope: string; key: string; source: 'stored' | 'env' | 'file'; ciphertext: Uint8Array | null; nonce: Uint8Array | null; tag: Uint8Array | null; ref_key: string | null; hint: string | null; updated_at: string };
 type SavedCipherRow = { scope: string; key: string; ciphertext: Buffer; nonce: Buffer; tag: Buffer };
 
-/** Synthetic process env var name injected for a provider's resolved API key. */
-export const providerApiKeyEnvName = (id: string): string =>
-  `QUACK_PROVIDER_${id.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_API_KEY`;
+export { providerApiKeyEnvName };
 
-const isReservedKey = (key: string) => RESERVED_KEYS.has(key);
+const isReservedKey = isReservedConfigKey;
 const positiveFinite = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined);
-
-function sanitizeObjectMap<T>(raw: unknown): Record<string, T> {
-  const out: Record<string, T> = Object.create(null);
-  if (isPlainObject(raw)) {
-    for (const [k, v] of Object.entries(raw)) if (!isReservedKey(k)) out[k] = v as T;
-  }
-  return { ...out };
-}
 
 function tightenDbPermissions(dbPath: string): void {
   if (process.platform === 'win32') return;
@@ -205,11 +197,6 @@ function validateProviderModels(models: unknown): Record<string, ProviderModelDe
   return { ...clean };
 }
 
-function parseStoredApis(raw: string | null): ProviderApi[] {
-  const list = (raw ?? '').split(',').map((s) => s.trim()).filter((s): s is ProviderApi => ALLOWED_PROVIDER_APIS.has(s));
-  return list.length ? [...new Set(list)] : ['openai-completions'];
-}
-
 function parseApiList(items: unknown): ProviderApi[] {
   if (!Array.isArray(items) || !items.length) throw new ConfigError(400, `apis must be a non-empty list of ${PROVIDER_APIS.join(', ')}`);
   const clean: ProviderApi[] = [];
@@ -330,13 +317,6 @@ function unwrapDekWithRecovery(parsed: WrappedDek, masterKey: ReturnType<typeof 
       throw err;
     }
   }
-}
-
-function settingsOnlyValues(schema: readonly ConfigFieldDef[], values: Record<string, unknown>): Record<string, unknown> {
-  const excluded = new Set(schema.filter((f) => f.kind === 'secret' || f.envOnly).map((f) => f.key));
-  const out: Record<string, unknown> = Object.create(null);
-  for (const [k, v] of Object.entries(values)) if (!isReservedKey(k) && !excluded.has(k)) out[k] = v;
-  return { ...out };
 }
 
 function parseRotationKey(source: MasterKeyStatus['source'], newKeyRaw?: string): Buffer {
@@ -501,12 +481,12 @@ export function openConfigStore(opts: ConfigStoreOptions) {
 
   function toProviderView(row: ProviderRow): ProviderConfigView {
     const secretRow = q('SELECT * FROM secrets WHERE scope = ? AND key = ?').get(`provider:${row.id}`, 'apiKey') as SecretRow | undefined;
-    const apis = parseStoredApis(row.api);
+    const apis = parseStoredProviderApis(row.api);
     return {
       id: row.id, name: row.name, baseUrl: row.base_url,
       ...(row.api ? { api: apis[0] } : {}), apis,
       ...(row.capacity !== null ? { capacity: row.capacity } : {}),
-      models: sanitizeObjectMap<ProviderModelDef>(JSON.parse(row.models_json)),
+      models: sanitizeConfigMap<ProviderModelDef>(JSON.parse(row.models_json)),
       hide: JSON.parse(row.hide_json) as string[],
       ...(secretRow ? { apiKey: toSecretRef(secretRow) } : {}),
       updatedAt: row.updated_at,
@@ -580,14 +560,7 @@ export function openConfigStore(opts: ConfigStoreOptions) {
 
   function readStoredExtValues(extName: string): Record<string, unknown> {
     const row = q('SELECT values_json FROM extension_settings WHERE ext_name = ?').get(extName) as { values_json: string } | undefined;
-    return row ? sanitizeObjectMap<unknown>(JSON.parse(row.values_json)) : {};
-  }
-
-  function mergedExtValues(schema: readonly ConfigFieldDef[], stored: Record<string, unknown>): Record<string, unknown> {
-    const out: Record<string, unknown> = Object.create(null);
-    for (const def of schema) if (def.kind !== 'secret' && def.default !== undefined && !isReservedKey(def.key)) out[def.key] = def.default;
-    for (const [k, v] of Object.entries(stored)) if (!isReservedKey(k)) out[k] = v;
-    return { ...out };
+    return row ? sanitizeConfigMap<unknown>(JSON.parse(row.values_json)) : {};
   }
 
   function isRequiredFieldMissing(extName: string, field: ConfigFieldDef, values: Record<string, unknown>): boolean {
@@ -600,7 +573,7 @@ export function openConfigStore(opts: ConfigStoreOptions) {
 
   function buildExtensionView(manifest: ExtensionManifest, loadedExtensions: ReadonlySet<string>): ExtensionConfigView {
     const schema = manifest.configSchema ?? [];
-    const values = mergedExtValues(schema, readStoredExtValues(manifest.name));
+    const values = mergedExtensionValues(schema, readStoredExtValues(manifest.name));
     const secretsMap: Record<string, SecretRef> = Object.create(null);
     for (const row of q('SELECT * FROM secrets WHERE scope = ? ORDER BY key').all(`ext:${manifest.name}`) as SecretRow[]) {
       if (!isReservedKey(row.key)) secretsMap[row.key] = toSecretRef(row);
@@ -651,7 +624,7 @@ export function openConfigStore(opts: ConfigStoreOptions) {
       else next[k] = v;
     }
     const nextStored = { ...next };
-    const problems = manifest.settings?.(settingsOnlyValues(schema, mergedExtValues(schema, nextStored))) ?? [];
+    const problems = manifest.settings?.(settingsOnlyExtensionValues(schema, mergedExtensionValues(schema, nextStored))) ?? [];
     if (problems.length) throw new ConfigError(400, problems.join('; '));
     const updatedAt = now().toISOString();
     tx(() => {
@@ -763,17 +736,7 @@ export function openConfigStore(opts: ConfigStoreOptions) {
     const providersMap: SynthesizedDeployment['providers'] = Object.create(null);
     for (const row of q('SELECT * FROM providers ORDER BY id').all() as ProviderRow[]) {
       if (isReservedKey(row.id)) continue;
-      const models = sanitizeObjectMap<ProviderModelDef>(JSON.parse(row.models_json));
-      const hide = JSON.parse(row.hide_json) as string[];
-      const apis = parseStoredApis(row.api);
-      providersMap[row.id] = {
-        baseUrl: row.base_url,
-        ...(apis.length > 1 ? { apis } : row.api ? { api: apis[0] } : {}),
-        ...(row.capacity !== null ? { capacity: row.capacity } : {}),
-        ...(Object.keys(models).length ? { models } : {}),
-        ...(hide.length ? { hide } : {}),
-        ...(resolveSecret(`provider:${row.id}`, 'apiKey') !== undefined ? { apiKeyEnv: providerApiKeyEnvName(row.id) } : {}),
-      };
+      providersMap[row.id] = buildDeploymentProviderEntry(row, resolveSecret(`provider:${row.id}`, 'apiKey') !== undefined);
     }
     return { ...providersMap };
   }
@@ -783,14 +746,14 @@ export function openConfigStore(opts: ConfigStoreOptions) {
     const extensionsMap: NonNullable<DeploymentFile['extensions']> = Object.create(null);
     const manifestsByName = new Map(getManifests().map((m) => [m.name, m]));
     const persisted = new Map((q('SELECT ext_name, values_json FROM extension_settings ORDER BY ext_name').all() as Array<{ ext_name: string; values_json: string }>)
-      .map((r) => [r.ext_name, sanitizeObjectMap<unknown>(JSON.parse(r.values_json))]));
+      .map((r) => [r.ext_name, sanitizeConfigMap<unknown>(JSON.parse(r.values_json))]));
     const names = loadedExtensions ? [...loadedExtensions] : [...new Set([...manifestsByName.values()].filter((m) => Boolean(m.app)).map((m) => m.name))];
     for (const name of names) {
       if (isReservedKey(name)) continue;
       const m = manifestsByName.get(name);
       if (!loadedExtensions && !m?.app) continue;
       const schema = m?.configSchema ?? [];
-      const merged = settingsOnlyValues(schema, mergedExtValues(schema, persisted.get(name) ?? {}));
+      const merged = settingsOnlyExtensionValues(schema, mergedExtensionValues(schema, persisted.get(name) ?? {}));
       extensionsMap[name] = Object.keys(merged).length ? { settings: merged } : {};
     }
     return { ...(general.defaultModel ? { defaultModel: general.defaultModel } : {}), providers: buildDeploymentProviders(), extensions: { ...extensionsMap } };
@@ -806,7 +769,7 @@ export function openConfigStore(opts: ConfigStoreOptions) {
 
   function appendExtensionFields(out: NodeJS.ProcessEnv, manifest: ExtensionManifest, baseEnv?: NodeJS.ProcessEnv): void {
     const schema = manifest.configSchema ?? [];
-    const values = mergedExtValues(schema, readStoredExtValues(manifest.name));
+    const values = mergedExtensionValues(schema, readStoredExtValues(manifest.name));
     for (const field of schema) {
       if (!field.envVar || isDeniedEnvVar(field.envVar)) continue;
       const val = field.kind === 'secret'
@@ -831,7 +794,7 @@ export function openConfigStore(opts: ConfigStoreOptions) {
     if (!manifest) return out;
     appendExtensionFields(out, manifest, baseEnv);
     if (extName === 'memory') {
-      const vals = mergedExtValues(manifest.configSchema ?? [], readStoredExtValues('memory'));
+      const vals = mergedExtensionValues(manifest.configSchema ?? [], readStoredExtValues('memory'));
       if (typeof vals.embedProvider === 'string') appendProviderKeys(out, vals.embedProvider);
     } else if (extName === 'doctor') {
       appendProviderKeys(out);

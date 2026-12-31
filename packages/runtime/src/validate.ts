@@ -1,12 +1,113 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
 import { agentSpec, bundleProblems, declaredEnv, deploymentEnv, loadAgent, parseDefinition, parseDeployment, resolveDeployment, type DeploymentConfig } from '@quack/session';
-import { duplicateTargetProblems, loadAgentBundles, primeSessionEndpoint, resolvePluginGraph, resolveTargetBundle, workflowBundles, type AgentBundleRecord, type ExtensionManifest, type WorkflowBundle } from '@quack/sdk';
+import {
+  buildDeploymentProviderEntry, duplicateTargetProblems, isPlainObject, isReservedConfigKey, loadAgentBundles,
+  mergedExtensionValues, openSqlite, primeSessionEndpoint, resolvePluginGraph, resolveTargetBundle,
+  sanitizeConfigMap, settingsOnlyExtensionValues, workflowBundles,
+  type AgentBundleRecord, type ConfigFieldDef, type DeploymentFile, type DeploymentProviderEntry,
+  type ExtensionManifest, type StoredProviderRow, type WorkflowBundle,
+} from '@quack/sdk';
 import { catalog, deploymentExtensions, manifests } from './catalog.ts';
 
 export interface Validation { loaded: number; failures: string[] }
 
 const subdirs = (root: string) => (existsSync(root) ? readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => join(root, d.name)) : []);
+
+function hasMissingRequiredSetting(schema: readonly ConfigFieldDef[], values: Record<string, unknown>): boolean {
+  return schema.some((f) => {
+    if (!f.required || f.kind === 'secret' || f.envOnly) return false;
+    const v = values[f.key];
+    return v === undefined || v === null || v === '';
+  });
+}
+
+function copyDbToTemp(dbPath: string): { dir: string; path: string } {
+  const dir = mkdtempSync(join(tmpdir(), 'quack-validate-'));
+  if (process.platform !== 'win32') chmodSync(dir, 0o700);
+  const copyPath = join(dir, 'config.sqlite');
+  try {
+    copyFileSync(dbPath, copyPath);
+    if (process.platform !== 'win32') chmodSync(copyPath, 0o600);
+    for (const suffix of ['-wal', '-shm']) {
+      const src = `${dbPath}${suffix}`;
+      if (!existsSync(src)) continue;
+      try {
+        copyFileSync(src, `${copyPath}${suffix}`);
+        if (process.platform !== 'win32') chmodSync(`${copyPath}${suffix}`, 0o600);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      }
+    }
+    return { dir, path: copyPath };
+  } catch (err) {
+    rmSync(dir, { recursive: true, force: true });
+    throw err;
+  }
+}
+
+function readDbProviders(db: DatabaseSync): Record<string, DeploymentProviderEntry> {
+  const keyScopes = new Set(
+    (db.prepare("SELECT scope FROM secrets WHERE key = 'apiKey' AND scope LIKE 'provider:%'").all() as Array<{ scope: string }>).map((r) => r.scope),
+  );
+  const providers: Record<string, DeploymentProviderEntry> = Object.create(null);
+  for (const row of db.prepare('SELECT id, base_url, api, capacity, models_json, hide_json FROM providers ORDER BY id').all() as StoredProviderRow[]) {
+    if (isReservedConfigKey(row.id)) continue;
+    providers[row.id] = buildDeploymentProviderEntry(row, keyScopes.has(`provider:${row.id}`));
+  }
+  return { ...providers };
+}
+
+function readDbExtensions(db: DatabaseSync, list: readonly ExtensionManifest[]): NonNullable<DeploymentFile['extensions']> {
+  const persisted = new Map(
+    (db.prepare('SELECT ext_name, values_json FROM extension_settings ORDER BY ext_name').all() as Array<{ ext_name: string; values_json: string }>)
+      .map((r) => [r.ext_name, sanitizeConfigMap<unknown>(JSON.parse(r.values_json))]),
+  );
+  const extensions: NonNullable<DeploymentFile['extensions']> = Object.create(null);
+  for (const m of list) {
+    if (!m.app || isReservedConfigKey(m.name)) continue;
+    const schema = m.configSchema ?? [];
+    const stored = persisted.get(m.name);
+    const merged = settingsOnlyExtensionValues(schema, mergedExtensionValues(schema, stored ?? {}));
+    if (!stored && hasMissingRequiredSetting(schema, merged)) continue;
+    extensions[m.name] = Object.keys(merged).length ? { settings: merged } : {};
+  }
+  return { ...extensions };
+}
+
+// Copies config.sqlite and WAL sidecars into a temp dir so validation works against a read-only dataDir while the distributor writes.
+function readConfigDbDeployment(dataDir: string, list: readonly ExtensionManifest[]): Record<string, unknown> {
+  const dbPath = join(dataDir, 'config.sqlite');
+  if (!existsSync(dbPath)) throw new Error(`no deployment config: set QUACK_CONFIG or initialize ${dbPath}`);
+  const copy = copyDbToTemp(dbPath);
+  let db: DatabaseSync | undefined;
+  try {
+    db = openSqlite(copy.path);
+    const general = db.prepare('SELECT default_model FROM general_settings WHERE id = 1').get() as { default_model: string | null } | undefined;
+    return {
+      ...(general?.default_model ? { defaultModel: general.default_model } : {}),
+      providers: readDbProviders(db),
+      extensions: readDbExtensions(db, list),
+    };
+  } finally {
+    db?.close();
+    rmSync(copy.dir, { recursive: true, force: true });
+  }
+}
+
+function parseInputDeployment(opts: { config?: string; dataDir: string }): DeploymentConfig {
+  if (opts.config) return parseDeployment(JSON.parse(readFileSync(opts.config, 'utf8')));
+  const raw = readConfigDbDeployment(opts.dataDir, manifests);
+  const providers = isPlainObject(raw.providers) ? raw.providers : {};
+  if (Object.keys(providers).length) return parseDeployment(raw);
+  return {
+    providers: {},
+    ...(typeof raw.defaultModel === 'string' && { defaultModel: raw.defaultModel }),
+    ...(isPlainObject(raw.extensions) && { extensions: raw.extensions }),
+  } as DeploymentConfig;
+}
 
 /** Each extension's settings, app availability, and hard plugin dependency graph (`requires` + `peers`). */
 export function extensionProblems(extensions: DeploymentConfig['extensions'], list: ExtensionManifest[] = manifests): string[] {
@@ -56,9 +157,9 @@ async function checkBundlePath(path: string, isRepo: boolean, bundles: readonly 
 }
 
 /** Loads every bundle under agentsDir, every contributed workflow spec, and every session's pinned agent-def/agent.json under dataDir the way main.ts does. */
-export async function validate(opts: { config: string; agentsDir: string; dataDir: string; fetch?: typeof fetch; workflows?: readonly WorkflowBundle[] }): Promise<Validation> {
+export async function validate(opts: { config?: string; agentsDir: string; dataDir: string; fetch?: typeof fetch; workflows?: readonly WorkflowBundle[] }): Promise<Validation> {
   // Models are listed from the providers; a provider that cannot be reached falls back to its hand-written entries.
-  const deployment = await resolveDeployment(parseDeployment(JSON.parse(readFileSync(opts.config, 'utf8'))), opts.fetch);
+  const deployment = await resolveDeployment(parseInputDeployment(opts), opts.fetch);
   const settingsProblems = extensionProblems(deployment.extensions);
   if (settingsProblems.length) throw new Error(`invalid deployment config:\n- ${settingsProblems.join('\n- ')}`);
   const repo = subdirs(opts.agentsDir).map((d) => join(d, 'agent.json'));
@@ -84,7 +185,7 @@ export async function validate(opts: { config: string; agentsDir: string; dataDi
 
 if (import.meta.main) {
   const env = (name: string) => process.env[name] ?? (console.error(`${name} is required`), process.exit(2));
-  const { loaded, failures } = await validate({ config: env('QUACK_CONFIG'), agentsDir: env('QUACK_AGENTS_DIR'), dataDir: env('QUACK_DATA_DIR') });
+  const { loaded, failures } = await validate({ config: process.env.QUACK_CONFIG || undefined, agentsDir: env('QUACK_AGENTS_DIR'), dataDir: env('QUACK_DATA_DIR') });
   for (const f of failures) console.log(`FAIL ${f.replaceAll('\n', ' ')}`);
   console.log(`${loaded} loaded, ${failures.length} failed`);
   process.exit(failures.length ? 1 : 0);

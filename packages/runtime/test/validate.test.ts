@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { appEndpoint, primeSessionEndpoint, type ExtensionManifest } from '@quack/sdk';
@@ -159,4 +160,113 @@ test('extensionProblems ignores absent optional dependencies and unlisted extens
   const list = [mk('healthy', { optional: ['missing-opt'] }), mk('unlisted', { peers: ['missing-peer'], requires: ['missing-req'] })];
   assert.deepEqual(extensionProblems({ healthy: {} }, list), []);
   assert.ok(extensionProblems({ unlisted: {} }, list).some((p) => p.includes('unlisted requires missing-req')));
+});
+
+const CONFIG_DB_SCHEMA = `
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS general_settings (id INTEGER PRIMARY KEY CHECK (id = 1), default_model TEXT, fallback_model TEXT, default_permissions TEXT NOT NULL DEFAULT 'auto', updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS providers (id TEXT PRIMARY KEY, name TEXT NOT NULL, base_url TEXT NOT NULL, api TEXT, capacity INTEGER, models_json TEXT NOT NULL DEFAULT '{}', hide_json TEXT NOT NULL DEFAULT '[]', updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS extension_settings (ext_name TEXT PRIMARY KEY, values_json TEXT NOT NULL DEFAULT '{}', updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS secrets (scope TEXT NOT NULL, key TEXT NOT NULL, source TEXT NOT NULL CHECK (source IN ('stored', 'env', 'file')), ciphertext BLOB, nonce BLOB, tag BLOB, ref_key TEXT, hint TEXT, updated_at TEXT NOT NULL, PRIMARY KEY (scope, key));
+`;
+
+function createConfigDb(dataDir: string): DatabaseSync {
+  mkdirSync(dataDir, { recursive: true });
+  const db = new DatabaseSync(join(dataDir, 'config.sqlite'));
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;');
+  db.exec(CONFIG_DB_SCHEMA);
+  return db;
+}
+
+test('validate without config reads providers, defaultModel, and extension settings from an active WAL config.sqlite in a read-only dataDir', async () => {
+  const root = dirs.make('quack-validate-db-');
+  const agentsDir = join(root, 'agents');
+  const dataDir = join(root, 'data');
+  mkdirSync(join(agentsDir, 'a'), { recursive: true });
+  writeFileSync(join(agentsDir, 'a', 'agent.json'), JSON.stringify({ name: 'a', version: 1, extensions: {} }));
+
+  const db = createConfigDb(dataDir);
+  const now = '2026-01-01T00:00:00.000Z';
+  let locked = false;
+  try {
+    // Checkpoint schema first, then leave provider, defaultModel, secret, and extension writes strictly in -wal.
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    db.prepare('INSERT INTO general_settings (id, default_model, fallback_model, default_permissions, updated_at) VALUES (1, ?, NULL, ?, ?)')
+      .run('local/m', 'auto', now);
+    db.prepare('INSERT INTO providers (id, name, base_url, api, capacity, models_json, hide_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run('local', 'Local', 'http://127.0.0.1:1/v1', 'openai-completions,openai-decisions', 2, JSON.stringify({ m: { contextWindow: 8192, maxTokens: 1024 } }), '[]', now);
+    db.prepare('INSERT INTO providers (id, name, base_url, api, capacity, models_json, hide_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run('clef', 'Clef', 'http://127.0.0.1:1/v1', 'systemone', null, JSON.stringify({ clef: { contextWindow: 8192, maxTokens: 1024 } }), '[]', now);
+    db.prepare('INSERT INTO secrets (scope, key, source, ciphertext, nonce, tag, ref_key, hint, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run('provider:local', 'apiKey', 'stored', Buffer.from('opaque'), Buffer.from('n'), Buffer.from('t'), null, '••••', now);
+    db.prepare('INSERT INTO extension_settings (ext_name, values_json, updated_at) VALUES (?, ?, ?)')
+      .run('automations', JSON.stringify({ retentionSweep: true }), now);
+    db.prepare('INSERT INTO extension_settings (ext_name, values_json, updated_at) VALUES (?, ?, ?)')
+      .run('remarkable', JSON.stringify({ url: 'https://cloud.example', email: 'a@b.com', pollIntervalMs: 60000 }), now);
+
+    const walPath = join(dataDir, 'config.sqlite-wal');
+    assert.ok(existsSync(walPath) && statSync(walPath).size > 0, 'uncheckpointed writes should live in config.sqlite-wal');
+
+    const prevKey = process.env.QUACK_PROVIDER_LOCAL_API_KEY;
+    process.env.QUACK_PROVIDER_LOCAL_API_KEY = 'synthesized-key';
+    let seenAuth: string | undefined;
+    const captureFetch = (async (_url: unknown, init?: RequestInit) => {
+      seenAuth = (init?.headers as Record<string, string> | undefined)?.authorization;
+      return { ok: false };
+    }) as unknown as typeof fetch;
+
+    if (process.platform !== 'win32') {
+      chmodSync(dataDir, 0o555);
+      locked = true;
+    }
+
+    try {
+      const r = await validate({ agentsDir, dataDir, fetch: captureFetch, workflows: [] });
+      assert.deepEqual(r, { loaded: 1, failures: [] });
+      assert.equal(seenAuth, 'Bearer synthesized-key', 'provider apiKey secret row should synthesize apiKeyEnv without decrypting');
+    } finally {
+      if (prevKey === undefined) delete process.env.QUACK_PROVIDER_LOCAL_API_KEY;
+      else process.env.QUACK_PROVIDER_LOCAL_API_KEY = prevKey;
+    }
+  } finally {
+    if (locked) chmodSync(dataDir, 0o755);
+    db.close();
+  }
+});
+
+test('validate without config rejects invalid extension settings persisted in config.sqlite', async () => {
+  const root = dirs.make('quack-validate-db-bad-');
+  const agentsDir = join(root, 'agents');
+  const dataDir = join(root, 'data');
+  const db = createConfigDb(dataDir);
+  const now = '2026-01-01T00:00:00.000Z';
+  try {
+    db.prepare('INSERT INTO providers (id, name, base_url, api, capacity, models_json, hide_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run('local', 'Local', 'http://127.0.0.1:1/v1', null, null, JSON.stringify({ m: { contextWindow: 8192 } }), '[]', now);
+    db.prepare('INSERT INTO extension_settings (ext_name, values_json, updated_at) VALUES (?, ?, ?)')
+      .run('automations', JSON.stringify({ retentionSwep: true }), now);
+  } finally {
+    db.close();
+  }
+  await assert.rejects(
+    validate({ agentsDir, dataDir, fetch: noList, workflows: [] }),
+    /invalid deployment config:[\s\S]*extensions\.automations\.settings: retentionSwep is not an automations setting/,
+  );
+});
+
+test('validate without config handles an empty unconfigured config.sqlite cleanly and fails clearly when missing', async () => {
+  const missingRoot = dirs.make('quack-validate-missing-');
+  await assert.rejects(
+    validate({ agentsDir: join(missingRoot, 'agents'), dataDir: join(missingRoot, 'data'), fetch: noList, workflows: [] }),
+    /QUACK_CONFIG.*config\.sqlite|config\.sqlite.*QUACK_CONFIG/,
+  );
+
+  const emptyRoot = dirs.make('quack-validate-empty-');
+  const emptyDataDir = join(emptyRoot, 'data');
+  const db = createConfigDb(emptyDataDir);
+  db.close();
+  assert.deepEqual(
+    await validate({ agentsDir: join(emptyRoot, 'agents'), dataDir: emptyDataDir, fetch: noList, workflows: [] }),
+    { loaded: 0, failures: [] },
+  );
 });
