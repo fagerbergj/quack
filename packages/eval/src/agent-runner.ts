@@ -199,11 +199,11 @@ function nonDeliveredOk(assertions: AgentTrialAssertions, criteria: AgentCriteri
   const mustUseTools = criteria.requireToolCalls ?? Boolean(body?.fixture?.workspace);
   const toolCalls = assertions.toolCalls ?? ctx?.toolCalls ?? 0;
   const labels = ctx?.evalCase?.labels as AgentLabels | undefined;
-  const allMustFindMatched = Boolean(labels?.mustFind?.length) && !(assertions.missingMustFind?.length);
+  const allMustFindMatched = Boolean(criteria.requireMustFind && labels?.mustFind?.length) && !(assertions.missingMustFind?.length);
   return !(mustUseTools && toolCalls === 0 && !allMustFindMatched);
 }
 
-/** Decides whether a recorded Agent Track trial passes all delivery, rubric, mustFind, tool-use, and budget gates. */
+/** Decides whether a recorded Agent Track trial passes all delivery, rubric, opt-in mustFind, tool-use, and budget gates. */
 export function evaluateAgentPass(
   verdict: Verdict | null,
   assertions: AgentTrialAssertions,
@@ -216,7 +216,7 @@ export function evaluateAgentPass(
   const mustZeroCodeGates = criteria.requireZeroCodeGatesFailed ?? Boolean(criteria.artifactKind);
   if (mustZeroCodeGates && hasFailedCodeScores(assertions.codeScores)) return false;
   if ((verdict && !verdict.passed) || assertions.caught === false || assertions.falseBlock === true) return false;
-  if (assertions.missingMustFind?.length) return false;
+  if (criteria.requireMustFind && assertions.missingMustFind?.length) return false;
   if (!assertions.delivered && !nonDeliveredOk(assertions, criteria, ctx)) return false;
   return budgetsOk(criteria.budgets, metrics);
 }
@@ -316,7 +316,7 @@ export async function scoreRecordedTrial(
     requestsByModel: subject.model ? { [subject.model.modelId]: record.turns } : {},
     tokens, estimatedCostUsd: estimateCost(tokens, subject.model ? deps.rateOf(subject.model.provider, subject.model.modelId) : undefined),
   };
-  const missingMustFind = findMissingMustFind(record, effectiveDelivered, labels);
+  const missingMustFind = criteria.requireMustFind ? findMissingMustFind(record, effectiveDelivered, labels) : [];
   const assertions = buildTrialAssertions(record, effectiveDelivered, labels, kind, codeScores, graded, deps.adapters, missingMustFind);
   const outcomeAnswer = record.outcome.status === 'done' ? record.outcome.answer : '';
   const passed = evaluateAgentPass(graded.verdict, assertions, criteria, metrics, runError, {
