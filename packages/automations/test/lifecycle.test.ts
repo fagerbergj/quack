@@ -125,7 +125,7 @@ test('github.issue.* event trigger best-effort attaches ticket ref/url on fired 
     { key: 'impl:acme/app#20', state: 'idle', pinned: false, pendingAsks: 0, lastActivity: '2026-12-10T00:00:00Z', ticket: { ref: 'ticket:PROJ-9' } },
     { key: 'impl:acme/app#30', state: 'running', pinned: false, pendingAsks: 0, lastActivity: '2026-12-10T00:00:00Z' },
   ]);
-  const { svc } = h.start({
+  const { svc, api } = h.start({
     fetch: mock.doFetch,
     jobs: {
       'sdlc/issue-plan': {
@@ -147,6 +147,21 @@ test('github.issue.* event trigger best-effort attaches ticket ref/url on fired 
   const queued = await svc.dispatchEvent('', ev('github.issue.labeled', { fullRepo: 'acme/app', number: 30, label: 'quack:implement', url: 'https://github.com/acme/app/issues/30' }, { id: 'iss-lbl-30' }));
   assert.equal(queued.queued, 1);
   assert.deepEqual(mock.map.get('impl:acme/app#30')?.ticket, { ref: 'github.issue:acme/app#30', url: 'https://github.com/acme/app/issues/30' });
+
+  // While paused, an existing session gets ticket linkage immediately, and a brand-new session gets it when resume drains the queue.
+  mock.map.set('impl:acme/app#40', { key: 'impl:acme/app#40', state: 'idle', pinned: false, pendingAsks: 0, lastActivity: '2026-12-10T00:00:00Z' });
+  await api('POST', '/pause', {});
+  const pausedExisting = await svc.dispatchEvent('', ev('github.issue.labeled', { fullRepo: 'acme/app', number: 40, label: 'quack:implement', url: 'https://github.com/acme/app/issues/40' }, { id: 'iss-lbl-40' }));
+  assert.equal(pausedExisting.queued, 1);
+  assert.deepEqual(mock.map.get('impl:acme/app#40')?.ticket, { ref: 'github.issue:acme/app#40', url: 'https://github.com/acme/app/issues/40' });
+
+  const pausedNew = await svc.dispatchEvent('', ev('github.issue.labeled', { fullRepo: 'acme/app', number: 41, label: 'quack:implement', url: 'https://github.com/acme/app/issues/41' }, { id: 'iss-lbl-41' }));
+  assert.equal(pausedNew.queued, 1);
+  assert.equal(mock.map.has('impl:acme/app#41'), false);
+
+  await api('POST', '/resume');
+  await svc.whenIdle();
+  assert.deepEqual(mock.map.get('impl:acme/app#41')?.ticket, { ref: 'github.issue:acme/app#41', url: 'https://github.com/acme/app/issues/41' });
 });
 
 test('sweepAutoArchive archives completed deliverables past grace and idle ephemeral sessions while sparing standing, pinned, grouped, ticketed, and active threads', async () => {

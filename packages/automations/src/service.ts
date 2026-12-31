@@ -26,7 +26,7 @@ const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
 const PR_URL_RE = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/i;
 
-type PendingSessionPayload = { kind?: 'session'; submission: SessionSubmission; dedupeKey: string; roundKey?: string };
+type PendingSessionPayload = { kind?: 'session'; submission: SessionSubmission; dedupeKey: string; roundKey?: string; event?: LoopEvent };
 type PendingActionPayload = { kind: 'action'; action: string; params: Record<string, unknown>; trust: TrustLevel; event: LoopEvent; dedupeKey: string; roundKey?: string };
 type PendingPayload = PendingSessionPayload | PendingActionPayload;
 type TimeOutcome = { outcome: 'fired' | 'queued' | 'dropped' | 'retry'; detail?: string; durationMs: number };
@@ -166,6 +166,7 @@ export function createAutomationsService(config: ServiceConfig): App & {
       if (!store.deletePending(item.id)) return;
       store.updateRunStatus(item.triggerId, dedupeKey, 'fired', atIso, { sessionKey: submission.key, title: submission.title, durationMs });
       if (roundKey) store.incrementRound(item.triggerId, roundKey, atIso);
+      if (payload.event) await attachIssueTicket(sessionClient, submission.key, payload.event);
     } else if (res.status < 500 && !(await isRetryableConflict(res))) {
       if (!store.deletePending(item.id)) return;
       store.updateRunStatus(item.triggerId, dedupeKey, 'dropped', atIso, { sessionKey: submission.key, title: submission.title, detail: `HTTP ${res.status}`, durationMs });
@@ -319,7 +320,14 @@ export function createAutomationsService(config: ServiceConfig): App & {
     const roundKey = resolveRoundGate(s, scopedVars, '{{sessionKey}}', dedupeKey, out, targetKey);
     if (roundKey === false) return;
     const submission = buildTriggerSubmission(s, targetKey, dedupeKey, scopedVars, event.trust);
-    if (paused) return enqueuePausedTrigger(s, submission.key, dedupeKey, { submission, dedupeKey, ...(roundKey && { roundKey }) }, out, { sessionKey: submission.key, title: submission.title });
+    if (paused) {
+      await attachIssueTicket(sessionClient, submission.key, event);
+      return enqueuePausedTrigger(
+        s, submission.key, dedupeKey,
+        { submission, dedupeKey, ...(roundKey && { roundKey }), ...(event.type.startsWith('github.issue.') && { event }) },
+        out, { sessionKey: submission.key, title: submission.title },
+      );
+    }
     const outcome = await submitOrQueueTrigger(s, submission, dedupeKey, roundKey, out);
     if (outcome === 'fired' || outcome === 'queued') await attachIssueTicket(sessionClient, submission.key, event);
   }
