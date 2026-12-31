@@ -56,7 +56,7 @@ test('buildSessionTree separates priority buckets and orders custom, repo, stand
     ['repo', 'quack', 3],
     ['repo', 'lintdec', 2],
     ['repo', 'games', 1],
-    ['standing', 'Standing', 3],
+    ['standing', 'Routines', 3],
     ['chats', 'Chats', 1],
   ]);
 });

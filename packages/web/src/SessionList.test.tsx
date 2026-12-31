@@ -96,7 +96,7 @@ test('Tree mode groups priority buckets and collapsible branches with localStora
   const webUi = screen.getByRole('region', { name: 'Web UI' });
   expect(within(webUi).getByText('1 of 2 delivered')).toBeInTheDocument();
   expect(screen.getByRole('region', { name: 'quack' })).toBeInTheDocument();
-  expect(screen.getByRole('region', { name: 'Standing' })).toBeInTheDocument();
+  expect(screen.getByRole('region', { name: 'Routines' })).toBeInTheDocument();
   expect(screen.getByRole('region', { name: 'Chats' })).toBeInTheDocument();
 
   // Hard product constraints: zero snooze UI, zero middots, zero Custom/Repo text labels.

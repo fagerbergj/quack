@@ -153,7 +153,7 @@ function bucketBranchRows(rows: Row[]): TreeBranch[] {
   return [
     ...customBranches,
     ...repoBranches,
-    ...(standing.length ? [{ id: 'standing', name: 'Standing', kind: 'standing' as const, rows: standing }] : []),
+    ...(standing.length ? [{ id: 'standing', name: 'Routines', kind: 'standing' as const, rows: standing }] : []),
     ...(chats.length ? [{ id: 'chats', name: 'Chats', kind: 'chats' as const, rows: chats }] : []),
   ];
 }

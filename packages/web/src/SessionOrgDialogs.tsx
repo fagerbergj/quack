@@ -207,7 +207,7 @@ export function OrganizeDialog({ rows, now, onApply, onClose }: {
   return (
     <Modal title="Organize threads" onClose={onClose} onSubmit={go} action={keys.length ? `Archive ${keys.length}` : 'Done'} busy={busy} error={error}>
       <div className="flex items-center justify-between gap-2 text-xs text-muted">
-        <span>Stale ungrouped threads (standing and pinned threads are protected).</span>
+        <span>Stale ungrouped threads (pinned and routine threads are protected).</span>
         <button
           type="button"
           onClick={() => setSelected(keys.length === rows.length ? new Set() : new Set(rows.map((r) => r.key)))}
