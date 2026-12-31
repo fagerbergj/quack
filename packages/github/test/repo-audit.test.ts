@@ -224,7 +224,7 @@ test('github.fanout_repos dispatches deterministic daily sessions, respects excl
   assert.equal(res.ok, true);
   assert.equal(res.status, 200);
   assert.equal(submitted.length, 2);
-  assert.equal(submitted[0]!.url, 'http://dist/sessions/test-audit%3Aacme%2Factive/invocations?agent=quack');
+  assert.equal(submitted[0]!.url, 'http://dist/sessions/test-audit%3Aacme%2Factive/invocations?agent=quack&trust=public');
   assert.deepEqual(submitted[0]!.body, {
     title: 'Test Audit: acme/active',
     input: 'Load the test-audit skill for acme/active.\n\nKeep PRs small.',
@@ -232,20 +232,23 @@ test('github.fanout_repos dispatches deterministic daily sessions, respects excl
     whenBusy: 'followUp',
   });
 
-  // A second weekly skill sharing sessionPrefix 'maint' on the same day gets a distinct per-skill requestId.
+  // A second weekly skill sharing sessionPrefix 'maint' on the same day gets a distinct per-skill requestId, and trust matches repo visibility clamped by caller trust.
   submitted.length = 0;
-  const maintApp = fakeApp({ repos: [repos[0]!] });
+  const privateRepo: InstalledRepo = { ...repos[0]!, fullName: 'acme/secret', repo: 'secret', private: true };
+  const maintApp = fakeApp({ repos: [repos[0]!, privateRepo] });
   const maintSvc = createGithubService(maintApp, { webhookSecret: 'sec', distributorUrl: 'http://dist', fetch: fetchStub, now: () => fixedNow });
   cleanups.push(() => maintSvc.stop());
-  await maintSvc.invokeAction!('fanout_repos', { skill: 'test-audit', sessionPrefix: 'maint' }, { trust: 'public' });
+  await maintSvc.invokeAction!('fanout_repos', { skill: 'test-audit', sessionPrefix: 'maint' }, { trust: 'private' });
   await maintSvc.invokeAction!('fanout_repos', { skill: 'doc-audit', sessionPrefix: 'maint' }, { trust: 'public' });
-  assert.equal(submitted.length, 2);
-  assert.equal(submitted[0]!.url, 'http://dist/sessions/maint%3Aacme%2Factive/invocations?agent=quack');
-  assert.equal(submitted[1]!.url, 'http://dist/sessions/maint%3Aacme%2Factive/invocations?agent=quack');
+  assert.equal(submitted.length, 4);
+  assert.equal(submitted[0]!.url, 'http://dist/sessions/maint%3Aacme%2Factive/invocations?agent=quack&trust=public');
+  assert.equal(submitted[1]!.url, 'http://dist/sessions/maint%3Aacme%2Fsecret/invocations?agent=quack&trust=private');
+  assert.equal(submitted[2]!.url, 'http://dist/sessions/maint%3Aacme%2Factive/invocations?agent=quack&trust=public');
+  assert.equal(submitted[3]!.url, 'http://dist/sessions/maint%3Aacme%2Fsecret/invocations?agent=quack&trust=public');
   assert.equal(submitted[0]!.body.requestId, 'fanout:test-audit:acme/active:2026-05-03');
-  assert.equal(submitted[1]!.body.requestId, 'fanout:doc-audit:acme/active:2026-05-03');
+  assert.equal(submitted[2]!.body.requestId, 'fanout:doc-audit:acme/active:2026-05-03');
   assert.equal(submitted[0]!.body.whenBusy, 'followUp');
-  assert.equal(submitted[1]!.body.whenBusy, 'followUp');
+  assert.equal(submitted[2]!.body.whenBusy, 'followUp');
 
   // When zero eligible repos succeed, returns ok: false, status: 502.
   const allFailSvc = createGithubService(

@@ -1,4 +1,4 @@
-import { submitToSession, type TriggerActionResult } from '@quack/sdk';
+import { minTrust, submitToSession, type TriggerActionResult, type TrustLevel } from '@quack/sdk';
 import type { GithubApp, InstalledRepo } from './app.ts';
 
 const DAY_MS = 86_400_000;
@@ -80,6 +80,7 @@ async function dispatchOne(
   parsed: ParsedFanout,
   repo: InstalledRepo,
   todayIso: string,
+  callerTrust?: TrustLevel,
 ): Promise<{ status: 'dispatched' | 'skipped' | 'failed'; reason?: string }> {
   try {
     if (parsed.branchPrefix && (await hasOpenBranchPr(app, repo, parsed.branchPrefix))) {
@@ -87,11 +88,13 @@ async function dispatchOne(
     }
     const base = `Load the ${parsed.skill} skill for ${repo.fullName}.`;
     const input = parsed.prompt ? `${base}\n\n${parsed.prompt}` : base;
+    const trust = minTrust(repo.private ? 'private' : 'public', callerTrust) ?? 'public';
     const res = await submitToSession(
       deps.distributorUrl,
       {
         key: `${parsed.sessionPrefix}:${repo.fullName}`,
         agent: parsed.agent,
+        trust,
         title: `${parsed.titlePrefix}: ${repo.fullName}`,
         input,
         requestId: `fanout:${parsed.skill}:${repo.fullName}:${todayIso}`,
@@ -107,7 +110,7 @@ async function dispatchOne(
 }
 
 /** Deterministically fans out one scheduled session per active installed repository, skipping excluded, stale, or open-PR repos. */
-export async function fanoutRepos(app: GithubApp, deps: FanoutDeps, params: Record<string, unknown>): Promise<TriggerActionResult> {
+export async function fanoutRepos(app: GithubApp, deps: FanoutDeps, params: Record<string, unknown>, callerTrust?: TrustLevel): Promise<TriggerActionResult> {
   const parsed = parseFanoutParams(params);
   if ('ok' in parsed) return parsed;
   let repos: InstalledRepo[];
@@ -126,7 +129,7 @@ export async function fanoutRepos(app: GithubApp, deps: FanoutDeps, params: Reco
       skipped.push(repo.fullName);
       continue;
     }
-    const out = await dispatchOne(app, deps, parsed, repo, todayIso);
+    const out = await dispatchOne(app, deps, parsed, repo, todayIso, callerTrust);
     if (out.status === 'dispatched') dispatched.push(repo.fullName);
     else if (out.status === 'skipped') skipped.push(repo.fullName);
     else failed.push(out.reason ?? repo.fullName);

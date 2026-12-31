@@ -357,9 +357,9 @@ export function createGithubService(app: GithubApp, config: ServiceConfig): Omit
   const events = pullEventStream((fn) => states.subscribe(fn));
   return {
     stop: () => { events.stop(); },
-    invokeAction: async (name, params) => {
+    invokeAction: async (name, params, ctx) => {
       if (name === 'merge_pull_request') return mergePullRequest(app, config.autoMerge, params);
-      if (name === 'fanout_repos') return fanoutRepos(app, { distributorUrl: config.distributorUrl, fetch: config.fetch, now: config.now }, params);
+      if (name === 'fanout_repos') return fanoutRepos(app, { distributorUrl: config.distributorUrl, fetch: config.fetch, now: config.now }, params, ctx?.trust);
       return { ok: false, status: 404, detail: `unknown github trigger action: ${name}` };
     },
     handle: async (req, res) => {
