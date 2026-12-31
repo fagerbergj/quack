@@ -71,15 +71,18 @@ export function archivableInBranch(rows: Row[]): Row[] {
   return rows.filter((r) => r.state !== 'running' && r.state !== 'archived' && !r.pinned && r.pendingAsks === 0);
 }
 
+/** Ungrouped, unpinned, non-standing idle threads older than 24 hours that may need organizing. */
+export function staleOrganizableRows(rows: Row[], now: number): Row[] {
+  return rows.filter((r) => {
+    if (r.group?.trim() || r.pinned || isStandingKey(r.key)) return false;
+    if (r.state === 'running' || r.state === 'archived' || r.pendingAsks > 0) return false;
+    return now - activityMs(r) > STALE_IDLE_MS;
+  });
+}
+
 /** Counts ungrouped, unpinned, non-standing idle threads older than 24 hours that may need organizing. */
 export function staleOrganizableCount(rows: Row[], now: number): number {
-  let count = 0;
-  for (const r of rows) {
-    if (r.group?.trim() || r.pinned || isStandingKey(r.key)) continue;
-    if (r.state === 'running' || r.state === 'archived' || r.pendingAsks > 0) continue;
-    if (now - activityMs(r) > STALE_IDLE_MS) count++;
-  }
-  return count;
+  return staleOrganizableRows(rows, now).length;
 }
 
 /** Returns a sanitized http(s) URL string, or undefined for invalid or non-HTTP schemes. */

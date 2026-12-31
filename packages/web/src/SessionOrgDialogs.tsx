@@ -1,7 +1,9 @@
 import { useState, type KeyboardEvent } from 'react';
 import type { SessionDeliverable, SessionTicket } from './api.ts';
 import { Modal, useAction } from './Housekeeping.tsx';
-import { Button, Field } from './ui/index.ts';
+import { titleOf } from './kinds.ts';
+import { age, type Row } from './sessions.ts';
+import { Button, Field, TriStateCheckbox } from './ui/index.ts';
 
 const DELIVERABLES_MAX = 20;
 
@@ -181,6 +183,53 @@ export function TicketDeliverablesDialog({ ticket, expectedDeliverables, save, o
           </Button>
         </div>
       </div>
+    </Modal>
+  );
+}
+
+/** In-place review dialog for archiving stale ungrouped threads without leaving the Sessions list. */
+export function OrganizeDialog({ rows, now, onApply, onClose }: {
+  rows: Row[];
+  now: number;
+  onApply: (keys: string[]) => Promise<void>;
+  onClose: () => void;
+}) {
+  const [selected, setSelected] = useState<Set<string>>(() => new Set(rows.map((r) => r.key)));
+  const toggle = (key: string) => setSelected((prev) => {
+    const next = new Set(prev);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    return next;
+  });
+  const keys = rows.map((r) => r.key).filter((k) => selected.has(k));
+  const { busy, error, go } = useAction(() => (keys.length ? onApply(keys) : Promise.resolve()), onClose);
+
+  return (
+    <Modal title="Organize threads" onClose={onClose} onSubmit={go} action={keys.length ? `Archive ${keys.length}` : 'Done'} busy={busy} error={error}>
+      <div className="flex items-center justify-between gap-2 text-xs text-muted">
+        <span>Stale ungrouped threads (standing and pinned threads are protected).</span>
+        <button
+          type="button"
+          onClick={() => setSelected(keys.length === rows.length ? new Set() : new Set(rows.map((r) => r.key)))}
+          className="focus-ring flex-none cursor-pointer rounded border-0 bg-transparent px-1.5 py-0.5 text-xs font-medium text-link hover:bg-soft"
+        >
+          {keys.length === rows.length ? 'Select none' : 'Select all'}
+        </button>
+      </div>
+      <ul className="m-0 flex max-h-64 list-none flex-col gap-1 overflow-y-auto p-0">
+        {rows.map((r) => {
+          const title = titleOf(r);
+          return (
+            <li key={r.key}>
+              <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-line bg-soft/60 px-2.5 py-2 text-[13px] hover:bg-soft">
+                <TriStateCheckbox checked={selected.has(r.key)} label={title} onChange={() => toggle(r.key)} className="size-4 flex-none" />
+                <span className="min-w-0 flex-1 truncate font-medium text-ink">{title}</span>
+                <time dateTime={r.lastActivity} className="flex-none text-xs tabular-nums text-muted">{age(r.lastActivity, now)}</time>
+              </label>
+            </li>
+          );
+        })}
+      </ul>
     </Modal>
   );
 }

@@ -180,12 +180,15 @@ test('row overflow actions and branch Archive finished support Undo toast and Cm
   });
 });
 
-test('organize banner appears for >= 5 stale ungrouped threads, supports dismiss and starting organize:threads', async () => {
+test('organize banner opens an in-place review modal without leaving #/sessions and archives only selected threads with Undo', async () => {
   const oldIso = new Date(Date.now() - 48 * 3_600_000).toISOString();
   routes['GET /sessions'] = {
-    sessions: Array.from({ length: 6 }, (_, i) => sess(`ui:stale${i}`, { title: `Stale ${i}`, lastActivity: oldIso })),
+    sessions: [
+      sess('home:main', { title: 'Home', pinned: true, lastActivity: oldIso }),
+      ...Array.from({ length: 6 }, (_, i) => sess(`ui:stale${i}`, { title: `Stale ${i}`, lastActivity: oldIso })),
+    ],
   };
-  routes['POST /sessions/organize%3Athreads/invocations?agent=quack'] = { ok: true };
+  for (let i = 0; i < 6; i++) routes[`PATCH /sessions/ui%3Astale${i}`] = { key: `ui:stale${i}`, state: 'archived' };
 
   stubViewport(false);
   location.hash = '#/sessions';
@@ -195,14 +198,29 @@ test('organize banner appears for >= 5 stale ungrouped threads, supports dismiss
   await userEvent.click(screen.getByRole('button', { name: 'Dismiss organize suggestion' }));
   expect(screen.queryByText('6 threads to organize')).toBeNull();
 
-  // Remount to verify Review starts organize:threads and navigates there.
+  // Remount to verify Review opens the in-place Organize dialog without leaving #/sessions.
   view.unmount();
   render(<App />);
   expect(await screen.findByText('6 threads to organize')).toBeInTheDocument();
   await userEvent.click(screen.getByRole('button', { name: 'Review' }));
-  await waitFor(() => expect(location.hash).toBe('#/s/organize%3Athreads'));
-  const postCall = fetchMock.mock.calls.find(([u, init]) => String(u) === 'sessions/organize%3Athreads/invocations?agent=quack' && init?.method === 'POST');
-  expect(postCall).toBeDefined();
+  expect(location.hash).toBe('#/sessions');
+
+  const dlg = screen.getByRole('dialog', { name: 'Organize threads' });
+  expect(within(dlg).queryByText('Home')).toBeNull();
+  // Uncheck Stale 0 so only 5 are archived.
+  await userEvent.click(within(dlg).getByLabelText(/Stale 0/));
+  await userEvent.click(within(dlg).getByRole('button', { name: 'Archive 5' }));
+
+  const status = await screen.findByRole('status');
+  expect(status).toHaveTextContent('Archived 5 threads');
+  expect(patchCalls('sessions/ui%3Astale0')).toHaveLength(0);
+  expect(patchCalls('sessions/ui%3Astale1').map(([, b]) => b)).toEqual([{ state: 'archived' }]);
+  expect(location.hash).toBe('#/sessions');
+
+  await userEvent.click(within(status).getByRole('button', { name: 'Undo' }));
+  await waitFor(() => {
+    expect(patchCalls('sessions/ui%3Astale1').map(([, b]) => b)).toEqual([{ state: 'archived' }, { state: 'stopped' }]);
+  });
 });
 
 test('row Move to group dialog picks existing groups and supports Undo', async () => {

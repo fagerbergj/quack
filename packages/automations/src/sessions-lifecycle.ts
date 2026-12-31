@@ -353,6 +353,18 @@ function parseOrganizeItem(raw: unknown, idx: number): { key: string; patch: Rec
   return { key, patch: buildOrganizePatch(raw) };
 }
 
+async function archiveBlockReason(opts: SessionClientOpts, key: string, patch: Record<string, unknown>): Promise<string | undefined> {
+  if (patch.state !== 'archived') return undefined;
+  if (isStandingSession(key)) return 'protected standing session';
+  const found = await fetchSession(opts, key).catch(() => null);
+  const s = found?.session;
+  if (!s) return undefined;
+  if (s.pinned === true && patch.pinned !== false) return 'pinned session';
+  if (s.state === 'running') return 'running session';
+  if ((s.pendingAsks ?? 0) > 0) return 'has pending asks';
+  return undefined;
+}
+
 /** Implements `sessions_organize` MCP tool: validates all items up front and applies per-session PATCHes. */
 export async function organizeSessionsForMcp(opts: SessionClientOpts, args: Record<string, unknown>): Promise<McpToolResult> {
   if (!Array.isArray(args.updates) || args.updates.length === 0 || args.updates.length > ORGANIZE_MAX_UPDATES) {
@@ -372,6 +384,12 @@ export async function organizeSessionsForMcp(opts: SessionClientOpts, args: Reco
     if (!Object.keys(patch).length) {
       skipped++;
       lines.push(`- ${key}: skipped (no changes)`);
+      continue;
+    }
+    const blocked = await archiveBlockReason(opts, key, patch);
+    if (blocked) {
+      skipped++;
+      lines.push(`- ${key}: skipped (${blocked})`);
       continue;
     }
     const res = await patchSession(opts, key, patch).catch(() => ({ ok: false, status: 502, detail: 'distributor unreachable' }));

@@ -148,6 +148,11 @@ test('sessions_list and sessions_organize MCP tools list compact metadata and va
         if (key === 'running:1') return new Response(JSON.stringify({ detail: 'a running session cannot be archived' }), { status: 409 });
         return new Response(JSON.stringify({ key }), { status: 200 });
       }
+      if (u.pathname.startsWith('/sessions/')) {
+        const key = decodeURIComponent(u.pathname.slice('/sessions/'.length));
+        if (key === 'pinned:1') return new Response(JSON.stringify({ key, state: 'idle', pinned: true, pendingAsks: 0, lastActivity: '2026-12-11T07:00:00.000Z' }), { status: 200 });
+        return new Response(JSON.stringify({ key, state: 'idle', pinned: false, pendingAsks: 0, lastActivity: '2026-12-11T07:00:00.000Z' }), { status: 200 });
+      }
       listQueries.push(u.search);
       return new Response(JSON.stringify({
         sessions: [
@@ -192,19 +197,23 @@ test('sessions_list and sessions_organize MCP tools list compact metadata and va
     }
     assert.equal(patches.length, 0);
 
-    // Mixed batch: applied, skipped, and server-side error.
+    // Mixed batch: applied, skipped (including standing/pinned archive protection), and server-side error.
     const org = await client.callTool('sessions_organize', {
       updates: [
         { key: 'impl:acme/app#7', group: 'Web UI', pinned: true, ticket: { ref: 'github.issue:acme/app#7' }, expectedDeliverables: ['github.pr'] },
         { key: 'done:1', archive: true },
         { key: 'revive:1', unarchive: true },
         { key: 'noop:1' },
+        { key: 'home:main', archive: true },
+        { key: 'pinned:1', archive: true },
         { key: 'running:1', archive: true },
       ],
     });
     assert.equal(org.isError, false);
-    assert.match(org.text, /3 applied, 1 skipped, 1 error/);
+    assert.match(org.text, /3 applied, 3 skipped, 1 error/);
     assert.match(org.text, /noop:1: skipped/);
+    assert.match(org.text, /home:main: skipped \(protected standing session\)/);
+    assert.match(org.text, /pinned:1: skipped \(pinned session\)/);
     assert.match(org.text, /running:1: error \(409:/);
     assert.deepEqual(patches, [
       { key: 'impl:acme/app#7', body: { group: 'Web UI', pinned: true, ticket: { ref: 'github.issue:acme/app#7' }, expectedDeliverables: ['github.pr'] } },

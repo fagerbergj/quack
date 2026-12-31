@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useState } from 'react';
-import { archiveSession, startSession, updateSessionMetadata } from './api.ts';
+import { archiveSession, updateSessionMetadata } from './api.ts';
 import { errMsg } from './format.ts';
 import { look, titleOf, type Look, type Tone } from './kinds.ts';
 import { SearchFilter, type FilterField, type FilterValues } from './SearchFilter.tsx';
-import { GroupDialog, TicketDeliverablesDialog } from './SessionOrgDialogs.tsx';
+import { GroupDialog, OrganizeDialog, TicketDeliverablesDialog } from './SessionOrgDialogs.tsx';
 import { age, group, SESSION_FILTER_KEYS, sessionQuery, startOf, type Row } from './sessions.ts';
 import { useUrlFilters } from './urlFilters.ts';
 import {
   archivableInBranch,
   buildSessionTree,
   customGroupsOf,
-  staleOrganizableCount,
+  staleOrganizableRows,
   type BranchKind,
   type TreeBranch,
 } from './sessionTree.ts';
@@ -24,12 +24,10 @@ import { loadRows } from './Workspace.tsx';
 const TONE: Record<Tone, string> = { muted: 'text-muted', warn: 'text-warning', bad: 'text-danger' };
 type Kind = 'pinned' | 'needs' | 'running' | 'recent' | 'failed';
 type UndoEntry = { id: number; message: string; revert: () => Promise<unknown> };
-type OrgDialog = { kind: 'group' | 'ticket'; row: Row } | null;
+type OrgDialog = { kind: 'group' | 'ticket'; row: Row } | { kind: 'organize' } | null;
 
 const DEFAULT_Q = sessionQuery('', {});
 const COLLAPSED_KEY = 'quack:session-tree-collapsed';
-const ORGANIZE_KEY = 'organize:threads';
-const ORGANIZE_PROMPT = 'Use the thread-organizer skill to inspect my active threads and propose a cleanup and grouping plan.';
 const ORGANIZE_THRESHOLD = 5;
 const UNDO_MS = 5_000;
 
@@ -351,14 +349,20 @@ function TreeSections({ shown, collapsed, onToggle, selected, now, cap, actions,
   );
 }
 
-function OrgDialogs({ dialog, existingGroups, onClose, onGroupSave, onTicketSave }: {
+function OrgDialogs({ dialog, staleRows, now, existingGroups, onClose, onGroupSave, onTicketSave, onOrganizeApply }: {
   dialog: OrgDialog;
+  staleRows: Row[];
+  now: number;
   existingGroups: string[];
   onClose: () => void;
   onGroupSave: (row: Row, nextGroup: string | null) => Promise<void>;
   onTicketSave: (row: Row, patch: Parameters<typeof updateSessionMetadata>[1]) => Promise<void>;
+  onOrganizeApply: (keys: string[]) => Promise<void>;
 }) {
   if (!dialog) return null;
+  if (dialog.kind === 'organize') {
+    return <OrganizeDialog rows={staleRows} now={now} onApply={onOrganizeApply} onClose={onClose} />;
+  }
   if (dialog.kind === 'group') {
     return (
       <GroupDialog
@@ -380,7 +384,6 @@ function OrgDialogs({ dialog, existingGroups, onClose, onGroupSave, onTicketSave
 }
 
 function useSessionListActions(onChanged?: () => void) {
-  const [organizing, setOrganizing] = useState(false);
   const [actionError, setActionError] = useState('');
   const [dialog, setDialog] = useState<OrgDialog>(null);
   const [undo, setUndo] = useState<UndoEntry | null>(null);
@@ -420,18 +423,23 @@ function useSessionListActions(onChanged?: () => void) {
     );
   };
 
-  const handleArchiveBranch = (branch: TreeBranch, targets: Row[]) => {
-    const keys = targets.map((r) => r.key);
-    void Promise.allSettled(keys.map((k) => archiveSession(k, true))).then((results) => {
+  const archiveBatch = (keys: string[], label: (count: number) => string) =>
+    Promise.allSettled(keys.map((k) => archiveSession(k, true))).then((results) => {
       const archived = keys.filter((_, i) => results[i]?.status === 'fulfilled');
       const firstErr = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
       if (archived.length) {
         onChanged?.();
-        pushUndo(`Archived ${archived.length} in ${branch.name}`, () => Promise.allSettled(archived.map((k) => archiveSession(k, false))));
+        pushUndo(label(archived.length), () => Promise.allSettled(archived.map((k) => archiveSession(k, false))));
       }
       setActionError(firstErr ? errMsg(firstErr.reason) : '');
     });
+
+  const handleArchiveBranch = (branch: TreeBranch, targets: Row[]) => {
+    void archiveBatch(targets.map((r) => r.key), (n) => `Archived ${n} in ${branch.name}`);
   };
+
+  const handleOrganizeApply = (keys: string[]) =>
+    archiveBatch(keys, (n) => `Archived ${n} ${n === 1 ? 'thread' : 'threads'}`);
 
   const handleGroupSave = (row: Row, nextGroup: string | null) => {
     const prev = row.group ?? null;
@@ -446,18 +454,7 @@ function useSessionListActions(onChanged?: () => void) {
   const handleTicketSave = (row: Row, patch: Parameters<typeof updateSessionMetadata>[1]) =>
     updateSessionMetadata(row.key, patch).then(() => { setActionError(''); onChanged?.(); });
 
-  const handleOrganize = () => {
-    setOrganizing(true);
-    void startSession(ORGANIZE_KEY, 'quack', ORGANIZE_PROMPT).then(() => {
-      setActionError('');
-      setOrganizing(false);
-      onChanged?.();
-      location.hash = `#/s/${encodeURIComponent(ORGANIZE_KEY)}`;
-    }, (e) => {
-      setOrganizing(false);
-      setActionError(errMsg(e));
-    });
-  };
+  const handleOrganize = () => setDialog({ kind: 'organize' });
 
   const actions: RowActions = {
     onPin: handlePin,
@@ -466,7 +463,7 @@ function useSessionListActions(onChanged?: () => void) {
     onArchive: handleArchive,
   };
 
-  return { organizing, actionError, dialog, setDialog, undo, setUndo, runUndo, actions, handleArchiveBranch, handleGroupSave, handleTicketSave, handleOrganize };
+  return { actionError, dialog, setDialog, undo, setUndo, runUndo, actions, handleArchiveBranch, handleGroupSave, handleTicketSave, handleOrganize, handleOrganizeApply };
 }
 
 function EmptyHint({ rows, shown }: { rows: Row[] | undefined; shown: Row[] | undefined }) {
@@ -510,7 +507,7 @@ export function SessionList({ rows, selected, error, now, onChanged }: {
   const view = useSessionView(rows, text, values);
   const org = useSessionListActions(onChanged);
 
-  const staleCount = !view.archivedView && !organizeDismissed && view.activeRows ? staleOrganizableCount(view.activeRows, now) : 0;
+  const staleRows = !view.archivedView && !organizeDismissed && view.activeRows ? staleOrganizableRows(view.activeRows, now) : [];
   const alertText = error || view.listError || org.actionError;
   const listCap = view.plain ? RECENT_CAP : undefined;
   const shownRows = view.shown ?? [];
@@ -519,8 +516,8 @@ export function SessionList({ rows, selected, error, now, onChanged }: {
     <section aria-label="Sessions" className="flex min-h-0 flex-1 flex-col">
       <div className="px-4 pt-3 pb-2 lg:border-b lg:border-line lg:py-3">
         <SearchFilter label="Search sessions" text={text} onText={setText} fields={fieldsOf(rows ?? [])} values={values} onValues={setValues} />
-        {staleCount >= ORGANIZE_THRESHOLD && (
-          <OrganizeBanner count={staleCount} busy={org.organizing} onReview={org.handleOrganize} onDismiss={() => setOrganizeDismissed(true)} />
+        {staleRows.length >= ORGANIZE_THRESHOLD && (
+          <OrganizeBanner count={staleRows.length} busy={false} onReview={org.handleOrganize} onDismiss={() => setOrganizeDismissed(true)} />
         )}
       </div>
       <div className="flex-1 overflow-y-auto pb-4">
@@ -544,10 +541,13 @@ export function SessionList({ rows, selected, error, now, onChanged }: {
       </div>
       <OrgDialogs
         dialog={org.dialog}
+        staleRows={staleRows}
+        now={now}
         existingGroups={customGroupsOf(rows ?? [])}
         onClose={() => org.setDialog(null)}
         onGroupSave={org.handleGroupSave}
         onTicketSave={org.handleTicketSave}
+        onOrganizeApply={org.handleOrganizeApply}
       />
       {org.undo && (
         <UndoBanner
