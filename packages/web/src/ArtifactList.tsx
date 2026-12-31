@@ -6,6 +6,7 @@ import { EXTENSIONS } from './extensions/index.ts';
 import { artifactName } from './Artifacts.tsx';
 import { sessionTitle } from './kinds.ts';
 import { SearchFilter, searchTerms, type FilterField, type FilterValues } from './SearchFilter.tsx';
+import { useUrlFilters } from './urlFilters.ts';
 import { StatusMark } from './StatusIcon.tsx';
 import type { Row } from './sessions.ts';
 import { useLoad } from './useLoad.ts';
@@ -133,9 +134,10 @@ const fieldsOf = (kinds: string[]): FilterField[] => [
   { id: 'sealed', label: 'Sealed', any: 'Any time', options: Object.entries(SEALED).map(([value, s]) => ({ value, label: s.label })) },
 ];
 
+const ARTIFACT_FILTER_KEYS = ['kind', 'sealed'] as const;
+
 export function ArtifactList({ rows, now }: { rows: Row[] | undefined; now: number }) {
-  const [text, setText] = useState('');
-  const [values, setValues] = useState<FilterValues>({});
+  const { text, setText, values, setValues } = useUrlFilters('artifacts', ARTIFACT_FILTER_KEYS);
   const q = artifactQuery(text, values, now);
   const { data: loadedList, error: listError } = useLoad<{ q: string; items: Artifact[] } | undefined>(async () => ({ q, items: await listAllArtifacts(q) }), [q], undefined);
   const items = loadedList?.items;

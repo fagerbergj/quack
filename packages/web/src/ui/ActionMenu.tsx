@@ -19,9 +19,19 @@ export function ActionMenu({ label, align = 'right', widthClass = 'min-w-44', tr
         {trigger ?? <MoreIcon />}
       </IconButton>
       {menu.open && (
-        <div role="menu" aria-label={label} className={`absolute ${side} z-20 mt-1 ${widthClass} rounded-xl border border-line-strong bg-surface py-1 shadow-float`}>
-          <MenuCloseContext value={menu.close}>{children}</MenuCloseContext>
-        </div>
+        <>
+          <div
+            data-testid="menu-backdrop"
+            aria-hidden="true"
+            className="fixed inset-0 z-10"
+            onPointerDown={(e) => { e.preventDefault(); e.stopPropagation(); }}
+            onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); }}
+            onClick={(e) => { e.preventDefault(); e.stopPropagation(); menu.close(false); }}
+          />
+          <div role="menu" aria-label={label} className={`absolute ${side} z-20 mt-1 ${widthClass} rounded-xl border border-line-strong bg-surface py-1 shadow-float`}>
+            <MenuCloseContext value={menu.close}>{children}</MenuCloseContext>
+          </div>
+        </>
       )}
     </div>
   );

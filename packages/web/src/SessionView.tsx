@@ -17,7 +17,8 @@ import { useDesktop } from './useDesktop.ts';
 import { useStickToBottom } from './useStickToBottom.ts';
 import { stepLabel } from './step.ts';
 import { Waiting } from './Waiting.tsx';
-import { externalLink } from './sessions.ts';
+import { externalLink, SESSION_FILTER_KEYS } from './sessions.ts';
+import { routeHref } from './urlFilters.ts';
 import { studioFor } from './slots.tsx';
 import type { SessionTitle } from './kinds.ts';
 import { Transcript, Working } from './Transcript.tsx';
@@ -154,7 +155,7 @@ function ManageDialogs({ sessionKey, name, queued, manage, dialog, onClose }: {
   return <DeleteDialog name={name} queued={queued} remove={() => deleteSession(sessionKey)} onClose={onClose} onDone={() => { location.hash = '#/'; manage.changed(); }} />;
 }
 
-const backLink = (key: string) => (key.startsWith('home:') ? { href: '#/', label: 'Home' } : { href: '#/sessions', label: 'Sessions' });
+const backLink = (key: string) => (key.startsWith('home:') ? { href: '#/', label: 'Home' } : { href: routeHref('sessions', SESSION_FILTER_KEYS), label: 'Sessions' });
 const chatClass = (live: Live) => [live.paneOpen && 'lg:w-(--chat-w) lg:max-w-[calc(100%-360px)] lg:min-w-[320px] lg:flex-none', live.label && live.tab !== 'chat' && 'max-lg:hidden'].filter(Boolean).join(' ');
 
 export function SessionView({ sessionKey, agent, name, spend, manage, about }: { sessionKey: string; agent?: string; name: SessionTitle; spend?: Spend; manage?: Manage; about?: About }) {

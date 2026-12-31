@@ -174,8 +174,8 @@ export function sqlStore(driver: Driver, opts: { currency: string }): SessionCat
         await sql.run('delete from catalog_tombstones where session = ?', [key]);
         await sql.run(
           `insert into catalog_sessions (key, incarnation, agent, state, created_at, last_activity, currency, cost_micros, tokens_input, tokens_output, tokens_cache_read,
-             tokens_cache_write, pending_asks, watermark, fts_text) values (?, ?, ?, 'idle', ?, ?, ?, 0, 0, 0, 0, 0, 0, ?, ?)`,
-          [key, w.id, agent, createdAt, createdAt, opts.currency, w.seq, ftsText(key)]);
+             tokens_cache_write, pending_asks, watermark, fts_text, pinned) values (?, ?, ?, 'idle', ?, ?, ?, 0, 0, 0, 0, 0, 0, ?, ?, ?)`,
+          [key, w.id, agent, createdAt, createdAt, opts.currency, w.seq, ftsText(key), key.startsWith('home:') ? 1 : 0]);
       });
     },
 

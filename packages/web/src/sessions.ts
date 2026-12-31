@@ -88,3 +88,5 @@ export function age(iso: string, now: number): string {
 
 // A composer's first message waits here for the new session's socket to open.
 export const pendingInput = new Map<string, { text: string; images: Img[] }>();
+
+export const SESSION_FILTER_KEYS = ['layout', 'view', 'group', 'agent', 'start'] as const;

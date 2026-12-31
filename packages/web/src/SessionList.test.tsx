@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, test, vi } from 'vitest';
 import { App } from './App.tsx';
 import { RECENT_CAP } from './SessionList.tsx';
-import { fetchMock, routes, sess, stubViewport, useHarness } from './test-harness.ts';
+import { Fail, fetchMock, routes, sess, stubViewport, useHarness } from './test-harness.ts';
 
 useHarness(() => ({ 'GET /sessions': { sessions: [] }, 'GET /agents': { agents: [] }, 'GET /artifacts': { artifacts: [] } }));
 beforeEach(() => localStorage.clear());
@@ -229,5 +229,48 @@ test('row Move to group dialog picks existing groups and supports Undo', async (
   await userEvent.click(within(status).getByRole('button', { name: 'Undo' }));
   await waitFor(() => {
     expect(patchCalls('sessions/ui%3Ab').map(([, b]) => b)).toEqual([{ group: 'Web UI' }, { group: null }]);
+  });
+});
+
+test('session filters sync to the URL, persist across unmount/remount, and partial Archive finished offers Undo only for archived keys', async () => {
+  routes['GET /sessions'] = {
+    sessions: [
+      sess('ui:a', { title: 'Alpha', group: 'Web UI' }),
+      sess('ui:b', { title: 'Beta', group: 'Web UI' }),
+    ],
+  };
+  routes['PATCH /sessions/ui%3Aa'] = { key: 'ui:a', state: 'archived' };
+  routes['PATCH /sessions/ui%3Ab'] = new Fail(409, { detail: 'conflict' });
+  stubViewport(false);
+  location.hash = '#/sessions';
+  const view = render(<App />);
+  await screen.findByRole('region', { name: 'Web UI' });
+
+  // Set View = Recent in Filters: URL updates immediately and survives unmount/remount.
+  await userEvent.click(screen.getByRole('button', { name: 'Filter' }));
+  await userEvent.selectOptions(screen.getByRole('combobox', { name: 'View' }), 'recent');
+  expect(screen.getByRole('region', { name: 'Recent' })).toBeInTheDocument();
+  expect(location.hash).toBe('#/sessions?layout=recent');
+
+  view.unmount();
+  localStorage.clear();
+  render(<App />);
+  expect(await screen.findByRole('region', { name: 'Recent' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Filter, 1 set' })).toBeInTheDocument();
+
+  // Removing the filter clears the URL back to #/sessions, and Archive finished with a partial failure offers Undo only for ui:a.
+  await userEvent.click(screen.getByRole('button', { name: 'Remove View: Recent' }));
+  expect(location.hash).toBe('#/sessions');
+  await screen.findByRole('region', { name: 'Web UI' });
+  await userEvent.click(screen.getByRole('button', { name: 'Group actions for Web UI' }));
+  await userEvent.click(screen.getByRole('menuitem', { name: 'Archive finished (2)' }));
+
+  expect(await screen.findByText('Archived 1 in Web UI')).toBeInTheDocument();
+  expect(await screen.findByRole('alert')).toHaveTextContent('conflict');
+
+  const status = screen.getByRole('status');
+  await userEvent.click(within(status).getByRole('button', { name: 'Undo' }));
+  await waitFor(() => {
+    expect(patchCalls('sessions/ui%3Aa').map(([, b]) => b)).toEqual([{ state: 'archived' }, { state: 'stopped' }]);
   });
 });

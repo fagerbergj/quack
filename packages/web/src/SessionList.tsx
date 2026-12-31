@@ -4,7 +4,8 @@ import { errMsg } from './format.ts';
 import { look, titleOf, type Look, type Tone } from './kinds.ts';
 import { SearchFilter, type FilterField, type FilterValues } from './SearchFilter.tsx';
 import { GroupDialog, TicketDeliverablesDialog } from './SessionOrgDialogs.tsx';
-import { age, group, sessionQuery, startOf, type Row } from './sessions.ts';
+import { age, group, SESSION_FILTER_KEYS, sessionQuery, startOf, type Row } from './sessions.ts';
+import { useUrlFilters } from './urlFilters.ts';
 import {
   archivableInBranch,
   buildSessionTree,
@@ -144,7 +145,7 @@ function RowLink({ r, kind, current, now, actions }: { r: Row; kind: Kind; curre
         <ActionMenu
           label={`Actions for ${l.title}`}
           buttonSize="xs"
-          buttonClassName={current ? 'opacity-100' : 'opacity-100 lg:opacity-0 lg:group-hover/row:opacity-100 lg:group-focus-within/row:opacity-100'}
+          buttonClassName={`h-9 w-9 lg:h-7 lg:w-7 ${current ? 'opacity-100' : 'opacity-100 lg:opacity-0 lg:group-hover/row:opacity-100 lg:group-focus-within/row:opacity-100'}`}
         >
           <MenuItem onSelect={() => actions.onPin(r)}>{r.pinned ? 'Unpin' : 'Pin'}</MenuItem>
           <MenuItem onSelect={() => actions.onGroup(r)}>Move to group…</MenuItem>
@@ -224,7 +225,7 @@ function BranchSection({ branch, open, onToggle, selected, now, cap, actions, on
           <ActionMenu
             label={`Group actions for ${branch.name}`}
             buttonSize="xs"
-            buttonClassName="opacity-100 lg:opacity-0 lg:group-hover/branch:opacity-100 lg:group-focus-within/branch:opacity-100"
+            buttonClassName="h-9 w-9 lg:h-7 lg:w-7 opacity-100 lg:opacity-0 lg:group-hover/branch:opacity-100 lg:group-focus-within/branch:opacity-100"
           >
             <MenuItem onSelect={() => onArchiveBranch(branch, archivable)}>
               {`Archive finished (${archivable.length})`}
@@ -421,11 +422,15 @@ function useSessionListActions(onChanged?: () => void) {
 
   const handleArchiveBranch = (branch: TreeBranch, targets: Row[]) => {
     const keys = targets.map((r) => r.key);
-    runMutation(
-      Promise.all(keys.map((k) => archiveSession(k, true))),
-      `Archived ${keys.length} in ${branch.name}`,
-      () => Promise.all(keys.map((k) => archiveSession(k, false))),
-    );
+    void Promise.allSettled(keys.map((k) => archiveSession(k, true))).then((results) => {
+      const archived = keys.filter((_, i) => results[i]?.status === 'fulfilled');
+      const firstErr = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+      if (archived.length) {
+        onChanged?.();
+        pushUndo(`Archived ${archived.length} in ${branch.name}`, () => Promise.allSettled(archived.map((k) => archiveSession(k, false))));
+      }
+      setActionError(firstErr ? errMsg(firstErr.reason) : '');
+    });
   };
 
   const handleGroupSave = (row: Row, nextGroup: string | null) => {
@@ -499,8 +504,7 @@ function useSessionView(rows: Row[] | undefined, text: string, values: FilterVal
 export function SessionList({ rows, selected, error, now, onChanged }: {
   rows: Row[] | undefined; selected?: string; error: string; now: number; onChanged?: () => void;
 }) {
-  const [text, setText] = useState('');
-  const [values, setValues] = useState<FilterValues>({});
+  const { text, setText, values, setValues } = useUrlFilters('sessions', SESSION_FILTER_KEYS);
   const [organizeDismissed, setOrganizeDismissed] = useState(false);
   const { collapsed, toggleBranch } = useCollapsedBranches();
   const view = useSessionView(rows, text, values);

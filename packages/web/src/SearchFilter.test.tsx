@@ -5,6 +5,7 @@ import { expect, test } from 'vitest';
 import { artifactQuery } from './ArtifactList.tsx';
 import { SearchFilter, type FilterField, type FilterValues } from './SearchFilter.tsx';
 import { sessionQuery } from './sessions.ts';
+import { mergeRouteHash, parseRouteParams } from './urlFilters.ts';
 
 const FIELDS: FilterField[] = [
   { id: 'agent', label: 'Agent', any: 'All agents', options: [{ value: 'reviewer', label: 'reviewer' }, { value: 'quack', label: 'quack' }] },
@@ -62,10 +63,52 @@ test('/ focuses the page search, but not while typing elsewhere or from a list o
   expect(screen.getByRole('searchbox')).not.toHaveFocus();
 });
 
+test('clicking outside the filter dialog hits the backdrop to dismiss without triggering underlying links, and Clear all resets active filters', async () => {
+  let clickedSession = false;
+  function WithLink() {
+    const [text, setText] = useState('');
+    const [values, setValues] = useState<FilterValues>({ agent: 'quack', view: 'archived' });
+    return (
+      <main>
+        <SearchFilter label="Search things" text={text} onText={setText} fields={FIELDS} values={values} onValues={setValues} />
+        <a href="#/s/test" onClick={(e) => { e.preventDefault(); clickedSession = true; }}>Open session</a>
+        <output>{JSON.stringify(values)}</output>
+      </main>
+    );
+  }
+  render(<WithLink />);
+  await userEvent.click(screen.getByRole('button', { name: 'Filter, 2 set' }));
+  expect(screen.getByRole('dialog', { name: 'Filters' })).toBeInTheDocument();
+
+  // Clicking Clear all resets all filters in one click.
+  await userEvent.click(screen.getByRole('button', { name: 'Clear all' }));
+  expect(screen.getByText('{}')).toBeInTheDocument();
+
+  // Backdrop intercepts pointerdown + click on desktop and mobile so underlying session links are never activated.
+  const backdrop = screen.getByTestId('filter-backdrop');
+  expect(backdrop.className).toContain('fixed inset-0');
+  expect(backdrop.className).not.toContain('lg:hidden');
+  await userEvent.click(backdrop);
+  expect(screen.queryByRole('dialog', { name: 'Filters' })).toBeNull();
+  expect(clickedSession).toBe(false);
+});
+
 test('Sessions build their q from the search and every filter', () => {
   expect(sessionQuery('', {})).toBe('NOT state:archived');
   expect(sessionQuery(' fix  #1927 ', { agent: 'reviewer', start: 'github', view: 'archived' })).toBe('state:archived AND agent:reviewer AND key:github\\:* AND fix* AND \\#1927*');
   expect(sessionQuery('# -', {}), 'a word with no letter or digit adds no term').toBe('NOT state:archived');
+});
+
+test('urlFilters parses owned route params and merges updates without clobbering unrelated params like tab', () => {
+  expect(parseRouteParams('#/eval?tab=runs&track=agent&q=review', 'eval', ['track', 'scope'])).toEqual({
+    onRoute: true,
+    hasAnyOwned: true,
+    values: { track: 'agent' },
+    text: 'review',
+  });
+  expect(mergeRouteHash('#/eval?tab=runs&track=agent', 'eval', ['track', 'scope'], { scope: 'baselines' }, 'bug')).toBe('#/eval?tab=runs&scope=baselines&q=bug');
+  expect(mergeRouteHash('#/eval?tab=runs&track=agent', 'eval', ['track', 'scope'], {}, '')).toBe('#/eval?tab=runs');
+  expect(mergeRouteHash('#/artifacts?kind=review', 'artifacts', ['kind', 'sealed'], {}, '')).toBe('#/artifacts');
 });
 
 test('Artifacts build their q from kind, sealed and a search over the summary or session', () => {
