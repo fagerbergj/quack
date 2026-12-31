@@ -6,7 +6,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { createModels, fauxAssistantMessage, fauxProvider, isRetryableAssistantError } from '@earendil-works/pi-ai';
 import { gate } from '@quack/sdk';
 import { tempDirs } from '@quack/sdk/testing';
-import { agentSpec, availableModels, bundleProblems, buildModels, declaredEnv, loadAgent, openSession, parseDefinition, parseDeployment, providersNeedingDiscovery, readModelChoice, referencedProviders, resolveDeployment, resolveExtensions, resolveModel, withCurrentExtensions, type Catalog } from '../src/index.ts';
+import { agentSpec, availableModels, bundleProblems, buildModels, declaredEnv, findTranscriptionModel, isTranscriptionModel, loadAgent, openSession, parseDefinition, parseDeployment, providersNeedingDiscovery, readModelChoice, referencedProviders, resolveDeployment, resolveExtensions, resolveModel, withCurrentExtensions, type Catalog } from '../src/index.ts';
 import { captureChatServer } from './helpers.ts';
 
 const dirs = tempDirs();
@@ -694,4 +694,41 @@ test('a pinned snapshot that binds a removed workflow (news.publish) loads witho
   };
   const def = parseDefinition(raw, dep, catalog);
   assert.deepEqual(def.extensions, {});
+});
+
+test('isTranscriptionModel and findTranscriptionModel identify ASR models and exclude them from chat models', async () => {
+  const nemotron = {
+    id: 'nemotron-asr',
+    architecture: { input_modalities: ['audio'], modality: 'audio->text', output_modalities: ['text'] },
+    capabilities: { audio_transcriptions: true },
+  };
+  const archOnly = {
+    id: 'whisper-v3',
+    architecture: { input_modalities: ['audio'], output_modalities: ['text'] },
+  };
+  const capOnly = { id: 'asr-cap', capabilities: { audio_transcriptions: true } };
+  const omni = {
+    id: 'omni-chat',
+    architecture: { input_modalities: ['text', 'audio'], output_modalities: ['text'] },
+  };
+  const chat = { id: 'qwen', architecture: { input_modalities: ['text'], output_modalities: ['text'] } };
+  const embed = { id: 'qwen3-embed', capabilities: { embeddings: true } };
+
+  assert.equal(isTranscriptionModel(nemotron), true);
+  assert.equal(isTranscriptionModel(archOnly), true);
+  assert.equal(isTranscriptionModel(capOnly), true);
+  assert.equal(isTranscriptionModel(omni), false, 'multimodal text+audio chat models are not transcription-only');
+  assert.equal(isTranscriptionModel(chat), false);
+  assert.equal(isTranscriptionModel(embed), false);
+
+  assert.equal(findTranscriptionModel({ data: [chat, embed, nemotron, archOnly] }), 'nemotron-asr');
+  assert.equal(findTranscriptionModel({ data: [chat, omni, archOnly] }), 'whisper-v3');
+  assert.equal(findTranscriptionModel({ data: [chat, omni, embed] }), undefined);
+  assert.equal(findTranscriptionModel(null), undefined);
+
+  const resolved = await resolveDeployment(
+    parseDeployment({ providers: { local: { baseUrl: 'http://x/v1', models: { qwen: { contextWindow: 8192 } } } } }),
+    listing([chat, omni, nemotron, archOnly, capOnly]),
+  );
+  assert.deepEqual(availableModels(resolved).map((m) => m.name), ['local/qwen', 'local/omni-chat']);
 });

@@ -10,6 +10,7 @@ import { sessionRefusal, type SessionCaller } from './session-access.ts';
 import { modelRoutes, type SessionModels } from './models.ts';
 import { openOutbox, type Outbox } from './outbox.ts';
 import { pageSockets, sessionOutbox } from './starting-socket.ts';
+import { transcribeRoutes } from './transcribe.ts';
 
 export const { readBody, send, json } = serviceHttp();
 export { PROXY_PROOF };
@@ -397,6 +398,7 @@ export function createDistributor(driver: HostDriver, opts: { idleMs?: number; w
   const setPermissions = (key: string, mode: 'ask' | 'auto' | null) => opts.models!.setSessionPermissions(key, mode);
   const picks = opts.models && { model: modelOf, setModel, permissions: permissionsOf, setPermissions };
   const modelsApi = opts.models && modelRoutes(opts.models, () => driver.running());
+  const transcribeApi = opts.models && transcribeRoutes(opts.models);
   const api = opts.catalog && sessionsApi(opts.catalog, { deleteSession: removeSession, answer, waiting: (key) => waits.get(key), build, setTimer, now, ...picks });
 
   // A submission naming another agent changes the session's role if no run is active; an open run, a pending approval or a sleep is still a run.
@@ -415,7 +417,7 @@ export function createDistributor(driver: HostDriver, opts: { idleMs?: number; w
   // `who` is the public caller's principal; a session caller has none, and the session listener lets it reach no route that would read one.
   // The routes the distributor answers itself, before a request is forwarded to a session's process.
   const ownRoute = async (req: IncomingMessage, res: ServerResponse, who: Principal | undefined) =>
-    (!!who && (await api?.(req, res, callerOf(who)))) || (await listing(req, res)) || (await agentRoutes(req, res, who)) || (!!who && (await modelsApi?.(req, res, who))) || (await opts.routes?.(req, res, who)) || (await serveWeb(opts.webDir, req, res));
+    (!!who && (await api?.(req, res, callerOf(who)))) || (await listing(req, res)) || (await agentRoutes(req, res, who)) || (!!who && (await modelsApi?.(req, res, who))) || (!!who && (await transcribeApi?.(req, res, who))) || (await opts.routes?.(req, res, who)) || (await serveWeb(opts.webDir, req, res));
 
   // `service` forwards no principal: an app's in-process call is a service's to the session.
   async function route(req: IncomingMessage, res: ServerResponse, who: Principal | undefined, service = false) {

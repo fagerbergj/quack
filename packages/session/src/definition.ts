@@ -170,7 +170,17 @@ export const isEmbeddingModel = (m: Record<string, unknown>) => isPlainObject(m.
 export const isDecisionModel = (m: Record<string, unknown>) =>
   (isPlainObject(m.capabilities) && m.capabilities.decisions === true)
   || (isPlainObject(m.architecture) && Array.isArray(m.architecture.output_modalities) && m.architecture.output_modalities.includes('decisions'));
-const chats = (m: Record<string, unknown>) => !isEmbeddingModel(m) && !isDecisionModel(m) && (!isPlainObject(m.architecture) || !Array.isArray(m.architecture.output_modalities) || m.architecture.output_modalities.includes('text'));
+export const isTranscriptionModel = (m: Record<string, unknown>) =>
+  (isPlainObject(m.capabilities) && m.capabilities.audio_transcriptions === true)
+  || (
+    isPlainObject(m.architecture)
+    && Array.isArray(m.architecture.input_modalities)
+    && Array.isArray(m.architecture.output_modalities)
+    && m.architecture.input_modalities.includes('audio')
+    && !m.architecture.input_modalities.includes('text')
+    && m.architecture.output_modalities.includes('text')
+  );
+const chats = (m: Record<string, unknown>) => !isEmbeddingModel(m) && !isDecisionModel(m) && !isTranscriptionModel(m) && (!isPlainObject(m.architecture) || !Array.isArray(m.architecture.output_modalities) || m.architecture.output_modalities.includes('text'));
 const sameModel = (id: string, name: string) => id === name || id.endsWith(`/${name}`);
 
 function listedModelLimits(m: Record<string, unknown>, allowChat: boolean, decisionApi: ProviderApi | undefined): ModelLimits | undefined {
@@ -194,7 +204,16 @@ function listed(body: unknown, apis: readonly ProviderApi[] = ['openai-completio
   return { ...out };
 }
 
-async function discover(id: string, p: ProviderConfig, fetchFn: typeof fetch, env: NodeJS.ProcessEnv = process.env): Promise<Record<string, ModelLimits>> {
+/** First speech-to-text model id advertised in a provider's `GET /models` response, ignoring chat-picker `hide` lists. */
+export function findTranscriptionModel(body: unknown): string | undefined {
+  const data = isPlainObject(body) && Array.isArray(body.data) ? body.data : [];
+  for (const m of data) {
+    if (isPlainObject(m) && typeof m.id === 'string' && !RESERVED_MODEL_KEYS.has(m.id) && isTranscriptionModel(m)) return m.id;
+  }
+  return undefined;
+}
+
+async function discover(id: string, p: ProviderConfig, fetchFn: typeof fetch, env: NodeJS.ProcessEnv = process.env, onListed?: (providerId: string, body: unknown) => void): Promise<Record<string, ModelLimits>> {
   const apis = providerApis(p);
   if (!apis.includes('openai-completions')) return {};
   const u = new URL(p.baseUrl);
@@ -202,7 +221,11 @@ async function discover(id: string, p: ProviderConfig, fetchFn: typeof fetch, en
   const key = env[providerEnv({ providers: { [id]: p } })[0]];
   try {
     const res = await fetchFn(u.toString(), { signal: AbortSignal.timeout(10_000), redirect: 'error', headers: key ? { authorization: `Bearer ${key}` } : {} });
-    if (res.ok) return listed(await res.json(), apis);
+    if (res.ok) {
+      const body = await res.json();
+      onListed?.(id, body);
+      return listed(body, apis);
+    }
     console.error(`providers.${id}: listing models failed with ${res.status}, using the hand-written ones`);
   } catch (err) {
     console.error(`providers.${id}: could not list models, using the hand-written ones: ${err instanceof Error ? err.message : String(err)}`);
@@ -220,10 +243,10 @@ function merged(p: ProviderConfig, found: Record<string, ModelLimits>, elsewhere
 }
 
 /** Fills each provider's models with the merge rule above; a provider that cannot list keeps its hand-written ones. */
-export async function discoverModels(deployment: DeploymentConfig, fetchFn: typeof fetch = fetch, only?: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<DeploymentConfig> {
+export async function discoverModels(deployment: DeploymentConfig, fetchFn: typeof fetch = fetch, only?: readonly string[], env: NodeJS.ProcessEnv = process.env, onListed?: (providerId: string, body: unknown) => void): Promise<DeploymentConfig> {
   const written = (other: string) => Object.entries(deployment.providers).flatMap(([id, p]) => (id === other ? [] : Object.keys(p.models ?? {})));
   const providers = Object.fromEntries(await Promise.all(Object.entries(deployment.providers).map(async ([id, p]) => {
-    const found = !only || only.includes(id) ? await discover(id, p, fetchFn, env) : {};
+    const found = !only || only.includes(id) ? await discover(id, p, fetchFn, env, onListed) : {};
     return [id, { ...p, models: merged(p, found, written(id)) }] as const;
   })));
   return { ...deployment, providers };
