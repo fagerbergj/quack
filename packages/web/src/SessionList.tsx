@@ -64,8 +64,9 @@ const BRANCH_ICON: Record<BranchKind, string> = {
 };
 
 function BranchIcon({ kind }: { kind: BranchKind }) {
+  const tone = kind === 'custom' ? 'text-accent-ink' : 'text-muted';
   return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="flex-none text-muted">
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={`flex-none ${tone}`}>
       <path d={BRANCH_ICON[kind]} />
     </svg>
   );
@@ -93,15 +94,23 @@ function Tile({ l, kind, queued }: { l: Look; kind: Kind; queued: boolean }) {
     : kind === 'needs'
       ? 'bg-warning-bg text-warning'
       : kind === 'running' || kind === 'pinned'
-        ? l.tint
+        ? 'bg-accent-soft text-accent-ink'
         : 'bg-soft text-muted';
   return (
-    <span aria-hidden="true" className={`relative grid h-[34px] w-[34px] flex-none place-items-center rounded-[10px] lg:h-7 lg:w-7 lg:rounded-lg ${tint}`}>
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d={l.icon} /></svg>
+    <span aria-hidden="true" className={`relative grid h-[34px] w-[34px] flex-none place-items-center rounded-[10px] lg:h-8 lg:w-8 lg:rounded-[9px] ${tint}`}>
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d={l.icon} /></svg>
       {kind === 'running' && queued && <span className="absolute -right-0.5 -bottom-0.5 grid size-3 place-items-center rounded-full border-2 border-canvas bg-soft text-muted box-content"><svg width="8" height="8" viewBox="7 5 10 14" fill="none" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round"><path d="M9 6v12M15 6v12" /></svg></span>}
       {kind === 'running' && !queued && <span className="absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full border-2 border-canvas bg-accent-ink" />}
     </span>
   );
+}
+
+function subtitleDot(kind: Kind, queued: boolean, line: string): string | undefined {
+  if (kind === 'failed') return 'bg-danger';
+  if (kind === 'needs') return 'bg-warning';
+  if (kind === 'running' && !queued) return 'bg-accent-ink';
+  if (line === 'All delivered') return 'bg-success';
+  return undefined;
 }
 
 type RowActions = {
@@ -114,11 +123,12 @@ type RowActions = {
 function RowLink({ r, kind, current, now, actions }: { r: Row; kind: Kind; current: boolean; now: number; actions: RowActions }) {
   const l = look(r);
   const archived = r.state === 'archived';
-  const rowBg = kind === 'failed' ? 'bg-danger-bg' : kind === 'needs' ? 'bg-warm' : '';
+  const rowBg = kind === 'failed' ? 'bg-danger-bg/90' : kind === 'needs' ? 'bg-warm' : '';
+  const dot = subtitleDot(kind, Boolean(r.waiting), l.line);
   return (
     // The chips and row menu cannot nest in the row's link: a subgrid lays them beside it, both placed explicitly so they may overlap,
     // and its before: box stretches the row's target under them.
-    <div className={`row group/row relative mx-2 grid min-h-11 grid-cols-[auto_minmax(0,1fr)_auto] gap-x-3 gap-y-0.5 rounded-xl px-2 py-2.5 hover:bg-soft/70 has-[[aria-expanded="true"]]:z-30 lg:gap-x-2.5 lg:rounded-[10px] lg:py-2 ${rowBg}`}>
+    <div className={`row group/row relative mx-2 grid min-h-11 grid-cols-[auto_minmax(0,1fr)_auto] gap-x-3 gap-y-0.5 rounded-2xl px-2.5 py-2.5 transition-colors hover:bg-soft/80 has-[[aria-expanded="true"]]:z-30 lg:gap-x-2.5 lg:rounded-xl lg:py-2 ${rowBg}`}>
       <a
         href={`#/s/${encodeURIComponent(r.key)}`}
         aria-current={current ? 'true' : undefined}
@@ -135,7 +145,10 @@ function RowLink({ r, kind, current, now, actions }: { r: Row; kind: Kind; curre
           </span>
           <time dateTime={r.lastActivity} title="Last activity" className="whitespace-nowrap text-xs tabular-nums text-muted">{age(r.lastActivity, now)}</time>
         </span>
-        <span className={`min-w-0 truncate text-[13px] lg:text-xs ${TONE[l.tone]}`}>{l.wait ? <Waiting w={l.wait} /> : l.why ? <span title={l.why}><span aria-hidden="true">{l.line}</span><span className="sr-only">{l.why}</span></span> : l.line}</span>
+        <span className={`flex min-w-0 items-center gap-1.5 truncate text-[13px] lg:text-xs ${TONE[l.tone]}`}>
+          {dot && <span aria-hidden="true" className={`h-1.5 w-1.5 flex-none rounded-full ${dot}`} />}
+          <span className="min-w-0 truncate">{l.wait ? <Waiting w={l.wait} /> : l.why ? <span title={l.why}><span aria-hidden="true">{l.line}</span><span className="sr-only">{l.why}</span></span> : l.line}</span>
+        </span>
       </a>
       <span className="col-start-3 row-start-2 flex items-center gap-1.5">
         <SessionChips sessionKey={r.key} />
@@ -180,16 +193,26 @@ function CappedRows({ rows, kind, selected, now, cap, actions }: {
   );
 }
 
+const SECTION_DOT: Partial<Record<Kind, string>> = {
+  pinned: 'bg-accent-ink',
+  needs: 'bg-danger',
+  running: 'live-dot bg-accent-ink',
+};
+
 function Section({ name, rows, kind, selected, now, cap, actions }: {
   name: string; rows: Row[]; kind: Kind; selected?: string; now: number; cap?: number; actions: RowActions;
 }) {
   if (!rows.length) return null;
+  const dot = SECTION_DOT[kind];
   return (
     <section aria-label={name}>
-      <p className="m-0 flex items-baseline gap-1.5 px-4 pt-[18px] pb-1.5 text-xs font-semibold tracking-[.06em] text-muted uppercase lg:px-4 lg:pt-3 lg:pb-1 lg:text-[11px]">
+      <p className="m-0 flex items-center gap-1.5 px-4 pt-[18px] pb-1.5 text-xs font-semibold tracking-[.06em] text-muted uppercase lg:px-4 lg:pt-3.5 lg:pb-1 lg:text-[11px]">
+        {dot && <span aria-hidden="true" className={`h-1.5 w-1.5 flex-none rounded-full ${dot}`} />}
         <span>{name}</span>{' '}<span className="font-normal tabular-nums">{rows.length}</span>
       </p>
-      <CappedRows rows={rows} kind={kind} selected={selected} now={now} cap={cap} actions={actions} />
+      <div className="flex flex-col gap-1">
+        <CappedRows rows={rows} kind={kind} selected={selected} now={now} cap={cap} actions={actions} />
+      </div>
     </section>
   );
 }
@@ -244,16 +267,18 @@ function OrganizeBanner({ count, busy, onReview, onDismiss }: {
   count: number; busy: boolean; onReview: () => void; onDismiss: () => void;
 }) {
   return (
-    <div className="mt-2 flex items-center gap-2 rounded-full border border-line bg-soft px-2.5 py-1 text-xs text-ink">
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="flex-none text-accent-ink">
-        <path d="M12 3l1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7z" />
-      </svg>
-      <span className="min-w-0 flex-1 truncate font-medium">{count} threads to organize</span>
+    <div className="mt-2.5 flex items-center gap-2 rounded-2xl border border-accent/20 bg-accent-soft px-2 py-1.5 text-xs text-ink">
+      <span aria-hidden="true" className="grid h-6 w-6 flex-none place-items-center rounded-lg bg-surface text-accent-ink shadow-card">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M12 3l1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7z" />
+        </svg>
+      </span>
+      <span className="min-w-0 flex-1 truncate font-semibold">{count} threads to organize</span>
       <button
         type="button"
         disabled={busy}
         onClick={onReview}
-        className="focus-ring cursor-pointer rounded-full border-0 bg-transparent px-2 py-0.5 text-xs font-semibold text-accent-ink hover:bg-surface disabled:opacity-50"
+        className="focus-ring cursor-pointer rounded-full border-0 bg-transparent px-2 py-0.5 text-xs font-semibold text-accent-ink hover:bg-surface/80 disabled:opacity-50"
       >
         Review
       </button>
@@ -261,7 +286,7 @@ function OrganizeBanner({ count, busy, onReview, onDismiss }: {
         type="button"
         aria-label="Dismiss organize suggestion"
         onClick={onDismiss}
-        className="focus-ring grid h-6 w-6 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-muted hover:bg-surface hover:text-ink"
+        className="focus-ring grid h-6 w-6 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-muted hover:bg-surface/80 hover:text-ink"
       >
         ×
       </button>
@@ -486,7 +511,7 @@ function useCollapsedBranches() {
   return { collapsed, toggleBranch };
 }
 
-function useSessionView(rows: Row[] | undefined, text: string, values: FilterValues) {
+function useSessionView(rows: Row[] | undefined, text: string, values: FilterValues, now: number, organizeDismissed: boolean) {
   const q = sessionQuery(text, values);
   // The default view is the workspace's own rows; a search or server filter asks the server again on each workspace refresh.
   const plain = q === DEFAULT_Q;
@@ -495,53 +520,78 @@ function useSessionView(rows: Row[] | undefined, text: string, values: FilterVal
   const shown = plain ? activeRows : found;
   const archivedView = values.view === 'archived';
   const treeMode = values.layout !== 'recent' && !archivedView && !text.trim() && !values.group;
-  return { plain, listError, activeRows, shown, archivedView, treeMode };
+  const staleRows = !archivedView && !organizeDismissed && activeRows ? staleOrganizableRows(activeRows, now) : [];
+  return { plain, listError, activeRows, shown, shownRows: shown ?? [], archivedView, treeMode, staleRows, listCap: plain ? RECENT_CAP : undefined };
 }
 
-export function SessionList({ rows, selected, error, now, onChanged }: {
-  rows: Row[] | undefined; selected?: string; error: string; now: number; onChanged?: () => void;
+function SessionsHeader({ activeCount, standalone }: { activeCount: number | undefined; standalone: boolean }) {
+  return (
+    <div className={`mb-2.5 items-center gap-2 ${standalone ? 'hidden pt-1 lg:flex lg:pt-3' : 'flex'}`}>
+      <p className={`wordmark m-0 leading-tight text-ink ${standalone ? 'text-[22px]' : 'text-[18px]'}`}>Sessions</p>
+      {activeCount !== undefined && (
+        <span className="mr-auto text-xs tabular-nums text-muted">{activeCount} active</span>
+      )}
+      <a
+        href="#/"
+        aria-label="New thread"
+        title="New thread"
+        className="focus-ring grid h-8 w-8 flex-none place-items-center rounded-full bg-soft text-ink-2 no-underline transition hover:bg-accent-soft hover:text-accent-ink"
+      >
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
+          <path d="M12 5v14M5 12h14" />
+        </svg>
+      </a>
+    </div>
+  );
+}
+
+export function SessionList({ rows, selected, error, now, onChanged, standalone = false }: {
+  rows: Row[] | undefined; selected?: string; error: string; now: number; onChanged?: () => void; standalone?: boolean;
 }) {
   const { text, setText, values, setValues } = useUrlFilters('sessions', SESSION_FILTER_KEYS);
   const [organizeDismissed, setOrganizeDismissed] = useState(false);
   const { collapsed, toggleBranch } = useCollapsedBranches();
-  const view = useSessionView(rows, text, values);
+  const view = useSessionView(rows, text, values, now, organizeDismissed);
   const org = useSessionListActions(onChanged);
 
-  const staleRows = !view.archivedView && !organizeDismissed && view.activeRows ? staleOrganizableRows(view.activeRows, now) : [];
   const alertText = error || view.listError || org.actionError;
-  const listCap = view.plain ? RECENT_CAP : undefined;
-  const shownRows = view.shown ?? [];
+  const container = standalone ? 'mx-auto w-full max-w-[760px]' : 'w-full';
 
   return (
     <section aria-label="Sessions" className="flex min-h-0 flex-1 flex-col">
-      <div className="px-4 pt-3 pb-2 lg:border-b lg:border-line lg:py-3">
-        <SearchFilter label="Search sessions" text={text} onText={setText} fields={fieldsOf(rows ?? [])} values={values} onValues={setValues} />
-        {staleRows.length >= ORGANIZE_THRESHOLD && (
-          <OrganizeBanner count={staleRows.length} busy={false} onReview={org.handleOrganize} onDismiss={() => setOrganizeDismissed(true)} />
-        )}
+      <div className={`px-4 pt-3 pb-2.5 lg:py-3 ${standalone ? '' : 'lg:border-b lg:border-line'}`}>
+        <div className={container}>
+          <SessionsHeader activeCount={view.activeRows?.length} standalone={standalone} />
+          <SearchFilter label="Search sessions" text={text} onText={setText} fields={fieldsOf(rows ?? [])} values={values} onValues={setValues} />
+          {view.staleRows.length >= ORGANIZE_THRESHOLD && (
+            <OrganizeBanner count={view.staleRows.length} busy={false} onReview={org.handleOrganize} onDismiss={() => setOrganizeDismissed(true)} />
+          )}
+        </div>
       </div>
-      <div className="flex-1 overflow-y-auto pb-4">
-        {alertText && <p role="alert" className="px-4 pt-3 text-[13px] text-danger">{alertText}</p>}
-        <ListNotices />
-        <EmptyHint rows={rows} shown={view.shown} />
-        {view.treeMode ? (
-          <TreeSections
-            shown={shownRows}
-            collapsed={collapsed}
-            onToggle={toggleBranch}
-            selected={selected}
-            now={now}
-            cap={listCap}
-            actions={org.actions}
-            onArchiveBranch={org.handleArchiveBranch}
-          />
-        ) : (
-          <FlatSections shown={shownRows} archivedView={view.archivedView} selected={selected} now={now} cap={listCap} actions={org.actions} />
-        )}
+      <div className="flex-1 overflow-y-auto pb-6">
+        <div className={container}>
+          {alertText && <p role="alert" className="px-4 pt-3 text-[13px] text-danger">{alertText}</p>}
+          <ListNotices />
+          <EmptyHint rows={rows} shown={view.shown} />
+          {view.treeMode ? (
+            <TreeSections
+              shown={view.shownRows}
+              collapsed={collapsed}
+              onToggle={toggleBranch}
+              selected={selected}
+              now={now}
+              cap={view.listCap}
+              actions={org.actions}
+              onArchiveBranch={org.handleArchiveBranch}
+            />
+          ) : (
+            <FlatSections shown={view.shownRows} archivedView={view.archivedView} selected={selected} now={now} cap={view.listCap} actions={org.actions} />
+          )}
+        </div>
       </div>
       <OrgDialogs
         dialog={org.dialog}
-        staleRows={staleRows}
+        staleRows={view.staleRows}
         now={now}
         existingGroups={customGroupsOf(rows ?? [])}
         onClose={() => org.setDialog(null)}
