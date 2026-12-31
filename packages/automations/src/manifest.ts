@@ -38,6 +38,7 @@ export const manifest: ExtensionManifest = {
     { method: 'GET', path: '/links' },
     { method: 'GET', path: '/rounds' },
     { method: 'GET', path: '/runs' },
+    { method: 'GET', path: '/pending' },
     { method: 'GET', path: '/state' },
     { method: 'POST', path: '/pause' },
     { method: 'POST', path: '/resume' },

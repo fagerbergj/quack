@@ -4,12 +4,12 @@ import { formatTargetName, lazyPick, SessionNamingContext, type SessionNaming } 
 import { errMsg, isAppMissing } from '../../format.ts';
 import { Modal, useAction } from '../../Housekeeping.tsx';
 import type { Row } from '../../sessions.ts';
-import { ActionMenu, Alert, Badge, Button, Card, EmptyState, Field, FilterButton, FilterChip, IconButton, IconTile, ListCard, MenuItem, PageHeader, SearchBar, Section, Segmented, Select, StatusStrip, TabBar, Textarea, ToggleChip, UndoBanner } from '../../ui/index.ts';
+import { ActionMenu, Alert, Badge, Button, Card, EmptyState, Field, FilterButton, FilterChip, IconButton, IconTile, ListCard, MenuItem, PageHeader, SearchBar, Section, Segmented, Select, TabBar, Textarea, ToggleChip, UndoBanner } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
-import { deleteAutomation, getTriggerCatalog, loadAutomations, patchAutomation, pauseAutomations, resumeAutomations, upsertAutomation, type AutomationInput, type AutomationItem, type AutomationsSnapshot, type TriggerCatalog } from './api.ts';
+import { deleteAutomation, dropPendingTrigger, getTriggerCatalog, listPendingTriggers, loadAutomations, patchAutomation, pauseAutomations, resumeAutomations, upsertAutomation, type AutomationInput, type AutomationItem, type AutomationsSnapshot, type PendingTriggerItem, type TriggerCatalog } from './api.ts';
 import { EventTriggerList, groupTriggers } from './EventTriggers.tsx';
 import { RunHistory } from './RunHistory.tsx';
-import { parseActionParams, parseMatchFilters, parseMaxRounds, splitNamespace } from './trigger-graph.ts';
+import { parseActionParams, parseMatchFilters, parseMaxRounds, relativeAge, splitNamespace } from './trigger-graph.ts';
 
 const TriggerPipelineView = lazyPick(() => import('./TriggerPipeline.tsx'), 'TriggerPipelineView');
 
@@ -419,17 +419,148 @@ function AutomationsView({ timeItems, eventItems, rows, now, onToggle, onSave, o
   );
 }
 
-function PausedBanner({ pausedAt, reason, busy, onResume }: { pausedAt: string | null; reason: string | null; busy: boolean; onResume: () => void }) {
+function formatPendingTime(item: PendingTriggerItem, nowMs: number) {
+  const parsedAt = Date.parse(item.at);
+  const label = relativeAge(item.at, nowMs) || (Number.isNaN(parsedAt) ? item.at : WHEN.format(new Date(parsedAt)));
+  const expMs = item.expiresAt ? Date.parse(item.expiresAt) : Number.NaN;
+  const tip = [
+    Number.isNaN(parsedAt) ? item.at : `Queued ${WHEN.format(new Date(parsedAt))}`,
+    !Number.isNaN(expMs) && `expires ${WHEN.format(new Date(expMs))}`,
+  ].filter(Boolean).join(' — ');
+  return { label, tip };
+}
+
+function PendingTriggerRow({ item, nowMs, dropping, onDrop }: {
+  item: PendingTriggerItem; nowMs: number; dropping: boolean; onDrop: () => void;
+}) {
+  const { label: timeLabel, tip: timeTip } = formatPendingTime(item, nowMs);
+  const showTriggerId = item.triggerId !== item.title;
+  const showDetail = Boolean(item.detail) && item.detail !== item.title;
+  const metaTip = [item.triggerId, item.detail, item.sessionKey].filter(Boolean).join(' — ');
+  return (
+    <li className="flex items-center justify-between gap-2 px-3.5 py-2">
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="truncate text-[13px] font-medium text-ink">{item.title}</span>
+        {(showTriggerId || showDetail) && (
+          <span title={metaTip} className="flex min-w-0 flex-wrap items-center gap-x-2 text-[11.5px] text-muted">
+            {showTriggerId && <span className="truncate font-mono">{item.triggerId}</span>}
+            {showDetail && <span className="truncate">{item.detail}</span>}
+          </span>
+        )}
+      </span>
+      <span className="flex flex-none items-center gap-2">
+        <time dateTime={item.at} title={timeTip} className="whitespace-nowrap text-[11.5px] tabular-nums text-muted">{timeLabel}</time>
+        <Button variant="ghost" size="sm" disabled={dropping} onClick={onDrop} className="text-muted hover:text-danger">
+          {dropping ? 'Dropping…' : 'Drop'}
+        </Button>
+      </span>
+    </li>
+  );
+}
+
+function PendingQueuePanel({ loading, error, items, nowMs, droppingId, onDrop }: {
+  loading: boolean; error: string; items: PendingTriggerItem[] | undefined; nowMs: number; droppingId: string; onDrop: (item: PendingTriggerItem) => void;
+}) {
+  return (
+    <div className="border-t border-line">
+      {error && <p role="alert" className="m-0 px-3.5 py-2 text-xs text-danger">{error}</p>}
+      {loading && items === undefined ? (
+        <p className="m-0 px-3.5 py-2.5 text-xs text-muted">Loading queued triggers…</p>
+      ) : items && items.length > 0 ? (
+        <ul aria-label="Queued triggers" className="m-0 flex list-none flex-col divide-y divide-line p-0">
+          {items.map((item) => (
+            <PendingTriggerRow key={item.id} item={item} nowMs={nowMs} dropping={droppingId === item.id} onDrop={() => onDrop(item)} />
+          ))}
+        </ul>
+      ) : !error ? (
+        <p className="m-0 px-3.5 py-2.5 text-xs text-muted">No queued triggers.</p>
+      ) : null}
+    </div>
+  );
+}
+
+function formatPausedCopy(pausedAt: string | null, reason: string | null) {
   const since = pausedAt && !Number.isNaN(Date.parse(pausedAt)) ? WHEN.format(new Date(pausedAt)) : undefined;
   const detail = reason ? `Automations paused — ${reason}` : since ? `Automations paused since ${since}` : 'Automations paused — runs won\u2019t fire until resumed';
+  return { since, detail };
+}
+
+function usePendingQueue(onReload: () => void) {
+  const [open, setOpen] = useState(false);
+  const [items, setItems] = useState<PendingTriggerItem[] | undefined>(undefined);
+  const [loading, setLoading] = useState(false);
+  const [listError, setListError] = useState('');
+  const [droppingId, setDroppingId] = useState('');
+  const reqIdRef = useRef(0);
+
+  const loadPending = useCallback(() => {
+    const reqId = ++reqIdRef.current;
+    setLoading(true);
+    void listPendingTriggers().then(
+      (list) => { if (reqId === reqIdRef.current) { setItems(list); setListError(''); } },
+      (err: unknown) => { if (reqId === reqIdRef.current) setListError(errMsg(err)); },
+    ).finally(() => { if (reqId === reqIdRef.current) setLoading(false); });
+  }, []);
+
+  useEffect(() => () => { reqIdRef.current += 1; }, []);
+
+  const toggleOpen = () => {
+    const next = !open;
+    setOpen(next);
+    if (next) loadPending();
+  };
+
+  const dropItem = (item: PendingTriggerItem) => {
+    if (droppingId) return;
+    setDroppingId(item.id);
+    void dropPendingTrigger(item.id).then(
+      () => { setListError(''); setItems((prev) => prev?.filter((x) => x.id !== item.id)); onReload(); },
+      (err: unknown) => setListError(errMsg(err)),
+    ).finally(() => setDroppingId(''));
+  };
+
+  return { open, items, loading, listError, droppingId, toggleOpen, dropItem };
+}
+
+function PausedBanner({ snapshot, nowMs, busy, onResume, onReload }: {
+  snapshot: AutomationsSnapshot; nowMs: number; busy: boolean; onResume: () => void; onReload: () => void;
+}) {
+  const { open, items, loading, listError, droppingId, toggleOpen, dropItem } = usePendingQueue(onReload);
+  const { since, detail } = formatPausedCopy(snapshot.pausedAt, snapshot.reason);
+  const queueCount = open && items !== undefined ? items.length : snapshot.pendingCount;
+  const showPanel = open && (queueCount > 0 || loading || Boolean(listError) || snapshot.pendingCount > 0);
+
   return (
-    <StatusStrip
-      tone="warning"
-      message={<span title={since ? `Paused ${since}` : undefined}>{detail}</span>}
-      actionLabel={busy ? 'Resuming…' : 'Resume'}
-      actionDisabled={busy}
-      onAction={onResume}
-    />
+    <div role="status" className="rounded-2xl border border-line bg-soft text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2">
+        <span className="flex min-w-0 flex-1 items-center gap-2 text-ink-2">
+          <span aria-hidden="true" className="h-1.5 w-1.5 flex-none rounded-full bg-warning" />
+          <span title={since ? `Paused ${since}` : undefined} className="truncate">{detail}</span>
+        </span>
+        <span className="flex flex-none items-center gap-3">
+          {queueCount > 0 && (
+            <button
+              type="button"
+              aria-expanded={showPanel}
+              onClick={toggleOpen}
+              className="focus-ring inline-flex min-h-11 cursor-pointer items-center gap-1 rounded border-0 bg-transparent px-1 text-xs font-medium text-ink-2 hover:text-ink hover:underline sm:min-h-[30px]"
+            >
+              <span className="tabular-nums">{`${queueCount} queued`}</span>
+              <span aria-hidden="true" className={`inline-block text-[14px] leading-none text-muted transition-transform ${showPanel ? 'rotate-90' : ''}`}>›</span>
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onResume}
+            className="focus-ring flex-none cursor-pointer border-0 bg-transparent px-1 py-2 text-xs font-semibold text-link hover:underline disabled:opacity-50 sm:p-0"
+          >
+            {busy ? 'Resuming…' : 'Resume'}
+          </button>
+        </span>
+      </div>
+      {showPanel && <PendingQueuePanel loading={loading} error={listError} items={items} nowMs={nowMs} droppingId={droppingId} onDrop={dropItem} />}
+    </div>
   );
 }
 
@@ -438,17 +569,16 @@ function AutomationsHeaderActions({ hasSnapshot, paused, togglingPause, onToggle
 }) {
   return (
     <>
-      {hasSnapshot && (
-        <Button variant="secondary" size="md" onClick={onTogglePause} disabled={togglingPause} className="whitespace-nowrap">
-          {paused
-            ? <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5.5v13l11-6.5z" /></svg>
-            : <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><path d="M9 5v14M15 5v14" /></svg>}
-          <span>{paused ? 'Resume automations' : 'Pause automations'}</span>
-        </Button>
-      )}
       <IconButton label="New automation" title="New automation" onClick={onCreate}>
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
       </IconButton>
+      {hasSnapshot && (
+        <ActionMenu label="Automations actions">
+          <MenuItem disabled={togglingPause} onSelect={onTogglePause}>
+            {paused ? 'Resume automations' : 'Pause automations'}
+          </MenuItem>
+        </ActionMenu>
+      )}
     </>
   );
 }
@@ -517,7 +647,7 @@ export function Automations({ rows }: { rows: Row[] | undefined }) {
         <PageHeader title="Automations" desktopOnlyTitle actions={!loadError && <AutomationsHeaderActions hasSnapshot={snapshot !== undefined} paused={paused} togglingPause={togglingPause} onTogglePause={toggleGlobalPause} onCreate={() => setCreating(true)} />} />
         {!loadError && shown !== undefined && <TabBar label="Automations view" value={activeView} options={automationsTabs(shown.length, eventItems.length)} onChange={setActiveView} />}
       </div>
-      {paused && <PausedBanner pausedAt={snapshot?.pausedAt ?? null} reason={snapshot?.reason ?? null} busy={togglingPause} onResume={toggleGlobalPause} />}
+      {snapshot?.paused && <PausedBanner snapshot={snapshot} nowMs={+now} busy={togglingPause} onResume={toggleGlobalPause} onReload={reload} />}
       {error && <Alert>{error}</Alert>}
       <AutomationsContent shown={shown} error={error} activeView={activeView} timeItems={timeItems} eventItems={eventItems} rows={rows} now={now} onToggle={toggleAutomation} onSave={saveTrigger} onRemove={remove} />
       {pending && <UndoBanner key={pending.s.id} message={`Deleted ${pending.title}`} onUndo={undo} />}

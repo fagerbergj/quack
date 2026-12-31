@@ -636,7 +636,7 @@ test('RunHistory drops an in-flight Load more response if the status filter chan
   expect(within(history).getByText('fresh dropped row')).toBeInTheDocument();
 });
 
-test('global Pause/Resume button and paused banner call /pause and /resume and reflect pause state', async () => {
+test('global Pause/Resume overflow menu and paused banner call /pause and /resume and reflect pause state', async () => {
   const posts: string[] = [];
   let paused = false;
   let pausedAt: string | null = null;
@@ -647,36 +647,93 @@ test('global Pause/Resume button and paused banner call /pause and /resume and r
       pausedAt = paused ? '2026-11-24T10:00:00Z' : null;
       return jsonRes({ paused, pausedAt, reason: null });
     }
-    return jsonRes({ automations: [s('morning', { cron: '0 8 * * *', times: undefined })], paused, pausedAt, reason: null });
+    return jsonRes({ automations: [s('morning', { cron: '0 8 * * *', times: undefined })], paused, pausedAt, reason: null, pendingCount: 0 });
   }));
   render(<Automations rows={undefined} />);
   await screen.findByRole('link', { name: 'morning' });
   expect(screen.queryByRole('status')).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'Pause automations' }));
+  expect(screen.queryByRole('button', { name: 'Pause automations' })).toBeNull();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Automations actions' }));
+  fireEvent.click(within(screen.getByRole('menu', { name: 'Automations actions' })).getByRole('menuitem', { name: 'Pause automations' }));
 
   const banner = await screen.findByRole('status');
   expect(banner).toHaveTextContent(/Automations paused/);
-  expect(screen.getByRole('button', { name: 'Resume automations' })).toBeInTheDocument();
   expect(posts).toEqual(['apps/automations/pause']);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Automations actions' }));
+  expect(within(screen.getByRole('menu', { name: 'Automations actions' })).getByRole('menuitem', { name: 'Resume automations' })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Automations actions' }));
 
   fireEvent.click(within(banner).getByRole('button', { name: 'Resume' }));
   await vi.waitFor(() => expect(screen.queryByRole('status')).toBeNull());
-  expect(screen.getByRole('button', { name: 'Pause automations' })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Automations actions' }));
+  expect(within(screen.getByRole('menu', { name: 'Automations actions' })).getByRole('menuitem', { name: 'Pause automations' })).toBeInTheDocument();
   expect(posts).toEqual(['apps/automations/pause', 'apps/automations/resume']);
 });
 
-test('initially paused state shows reason in banner and header Resume automations button clears it', async () => {
+test('initially paused state shows reason in banner and overflow menu Resume automations clears it', async () => {
   const posts: string[] = [];
   let paused = true;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (init?.method === 'POST' && url === 'apps/automations/resume') { posts.push(url); paused = false; return jsonRes({ paused: false, pausedAt: null, reason: null }); }
-    return jsonRes({ automations: [], paused, pausedAt: paused ? '2026-11-24T10:00:00Z' : null, reason: paused ? 'maintenance window' : null });
+    return jsonRes({ automations: [], paused, pausedAt: paused ? '2026-11-24T10:00:00Z' : null, reason: paused ? 'maintenance window' : null, pendingCount: 0 });
   }));
   render(<Automations rows={undefined} />);
   expect(await screen.findByRole('status')).toHaveTextContent('maintenance window');
-  fireEvent.click(screen.getByRole('button', { name: 'Resume automations' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Automations actions' }));
+  fireEvent.click(within(screen.getByRole('menu', { name: 'Automations actions' })).getByRole('menuitem', { name: 'Resume automations' }));
   await vi.waitFor(() => expect(screen.queryByRole('status')).toBeNull());
   expect(posts).toEqual(['apps/automations/resume']);
+});
+
+test('paused banner shows queued count toggle, loads GET /pending on expand, and drops queued triggers via DELETE /pending/:id', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-11-24T10:30:00Z'));
+  let pending = [
+    {
+      id: 'sdlc/pr-review:ev-1', triggerId: 'sdlc/pr-review', sessionKey: 'github:acme/app#42', kind: 'session',
+      title: 'Review acme/app#42', detail: 'quack', at: '2026-11-24T10:15:00Z', expiresAt: '2026-11-24T16:15:00Z',
+    },
+    {
+      id: 'sdlc/auto-merge:ev-2', triggerId: 'sdlc/auto-merge', sessionKey: '', kind: 'action',
+      title: 'Auto-merge PR', detail: 'github.merge_pull_request (github.pr.approved)', at: '2026-11-24T10:25:00Z', expiresAt: '2026-11-24T16:25:00Z',
+    },
+  ];
+  const calls: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    const method = init?.method ?? 'GET';
+    calls.push(`${method} ${url}`);
+    if (url === 'apps/automations/pending') return jsonRes({ pending });
+    if (method === 'DELETE' && url.startsWith('apps/automations/pending/')) {
+      const id = decodeURIComponent(url.slice('apps/automations/pending/'.length));
+      pending = pending.filter((p) => p.id !== id);
+      return jsonRes(null, 204);
+    }
+    return jsonRes({ automations: [], paused: true, pausedAt: '2026-11-24T10:00:00Z', reason: 'deploy', pendingCount: pending.length });
+  }));
+
+  render(<Automations rows={undefined} />);
+  const banner = await screen.findByRole('status');
+  const toggle = within(banner).getByRole('button', { name: '2 queued' });
+  expect(toggle).toHaveAttribute('aria-expanded', 'false');
+
+  fireEvent.click(toggle);
+  expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  const list = await within(banner).findByRole('list', { name: 'Queued triggers' });
+  expect(calls).toContain('GET apps/automations/pending');
+  expect(within(list).getByText('Review acme/app#42')).toBeInTheDocument();
+  expect(within(list).getByText('sdlc/pr-review')).toBeInTheDocument();
+  expect(within(list).getByText('Auto-merge PR')).toBeInTheDocument();
+  expect(within(list).getByText('github.merge_pull_request (github.pr.approved)')).toBeInTheDocument();
+
+  const firstRow = within(list).getByText('Review acme/app#42').closest('li')!;
+  fireEvent.click(within(firstRow).getByRole('button', { name: 'Drop' }));
+
+  await vi.waitFor(() => expect(within(list).queryByText('Review acme/app#42')).toBeNull());
+  expect(calls).toContain(`DELETE apps/automations/pending/${encodeURIComponent('sdlc/pr-review:ev-1')}`);
+  expect(within(banner).getByRole('button', { name: '1 queued' })).toBeInTheDocument();
+  expect(calls.filter((c) => c.startsWith('GET apps/automations?')).length).toBeGreaterThanOrEqual(2);
 });
 
 test('agenda keeps Paused and No upcoming run items grouped cleanly without interleaving duplicate sections', async () => {

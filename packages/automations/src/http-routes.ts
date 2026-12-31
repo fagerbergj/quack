@@ -4,12 +4,38 @@ import {
   sendError, sendProblem, serviceHttp, unprocessable, type DomainEvent, type ExtensionManifest, type LoopEvent,
 } from '@quack/sdk';
 import { AUTOMATION_FIELDS, nextAfter, validate, type Automation, type EventTrigger } from './automation.ts';
-import type { AutomationRow, AutomationsStore, PauseState, RunsCursor } from './store.ts';
+import type { AutomationRow, AutomationsStore, PauseState, PendingTrigger, RunsCursor } from './store.ts';
 import { automationsMcpTools } from './tools.ts';
 
 const DAY_MS = 86_400_000;
+const PENDING_TTL_MS = 6 * 3_600_000;
 const RUNS_DEFAULT_LIMIT = 50;
 const RUNS_MAX_LIMIT = 200;
+
+type StoredPendingPayload = {
+  kind?: string;
+  dedupeKey?: string;
+  action?: string;
+  event?: { type?: string };
+  submission?: { key?: string; title?: string; agent?: string; workflow?: string };
+};
+
+function pendingSummary(item: PendingTrigger, payload: StoredPendingPayload, rowDef?: Automation): { kind: 'action' | 'session'; title: string; detail: string } {
+  if (payload.kind === 'action') {
+    const action = payload.action ?? '';
+    return {
+      kind: 'action',
+      title: rowDef?.title ?? payload.action ?? item.triggerId,
+      detail: payload.event?.type ? `${action} (${payload.event.type})` : action,
+    };
+  }
+  const sub = payload.submission;
+  return {
+    kind: 'session',
+    title: sub?.title ?? rowDef?.title ?? item.triggerId,
+    detail: sub?.agent ?? sub?.workflow ?? item.sessionKey,
+  };
+}
 
 const http = serviceHttp();
 const { send } = http;
@@ -183,7 +209,12 @@ export function createAutomationsRouter(deps: {
     const { limit, after } = pageArgs(url.searchParams);
     const found = store.rowsAfter(after, limit + 1);
     const page = found.slice(0, limit);
-    return { automations: page.map(view), ...store.getPauseState(), ...(found.length > limit && { nextPageToken: cursor.encode(page.at(-1)!.id) }) };
+    return {
+      automations: page.map(view),
+      ...store.getPauseState(),
+      pendingCount: store.countPending(),
+      ...(found.length > limit && { nextPageToken: cursor.encode(page.at(-1)!.id) }),
+    };
   }
 
   function listRuns(url: URL) {
@@ -252,6 +283,39 @@ export function createAutomationsRouter(deps: {
     return res.writeHead(204).end(), true;
   }
 
+  function describePending(item: PendingTrigger) {
+    const row = store.rowOf(item.triggerId);
+    const rowDef = row ? (JSON.parse(row.def) as Automation) : undefined;
+    const parsedAt = Date.parse(item.at);
+    const expiresAt = Number.isNaN(parsedAt) ? null : new Date(parsedAt + PENDING_TTL_MS).toISOString();
+    return {
+      id: item.id, triggerId: item.triggerId, sessionKey: item.sessionKey,
+      ...pendingSummary(item, item.payload as StoredPendingPayload, rowDef),
+      at: item.at, expiresAt,
+    };
+  }
+
+  function handlePendingRoute(method: string, url: URL, res: ServerResponse): boolean {
+    if (url.pathname === '/pending') {
+      if (method !== 'GET') return methodNotAllowed(res, 'GET'), true;
+      return send(res, 200, { pending: store.pendingForSession().map(describePending) }), true;
+    }
+    const m = /^\/pending\/([^/]+)$/.exec(url.pathname);
+    if (!m) return false;
+    if (method !== 'DELETE') return methodNotAllowed(res, 'DELETE'), true;
+    const id = safeDecode(m[1]!);
+    if (!id) throw badRequest('invalid pending trigger id');
+    const item = store.getPending(id);
+    if (!item) return sendProblem(res, 404, 'no such pending trigger'), true;
+    store.deletePending(id);
+    const payload = item.payload as StoredPendingPayload;
+    if (typeof payload.dedupeKey === 'string' && payload.dedupeKey) {
+      const meta = payload.kind === 'action' ? {} : { sessionKey: payload.submission?.key, title: payload.submission?.title };
+      store.updateRunStatus(item.triggerId, payload.dedupeKey, 'dropped', now().toISOString(), { ...meta, detail: 'dropped by user' });
+    }
+    return res.writeHead(204).end(), true;
+  }
+
   async function handlePause(method: string, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
     if (method !== 'POST') return methodNotAllowed(res, 'POST'), true;
     const body = await http.jsonObject(req, { optional: true });
@@ -278,7 +342,7 @@ export function createAutomationsRouter(deps: {
     if (hit) return method === hit[0] ? (send(res, 200, hit[1]()), true) : (methodNotAllowed(res, hit[0]), true);
     if (url.pathname === '/pause') return handlePause(method, req, res);
     if (url.pathname === '/events') return handleEventPost(method, req, res);
-    return (await handleLinkRoute(method, url, req, res)) || handleRoundRoute(method, url, res);
+    return (await handleLinkRoute(method, url, req, res)) || handleRoundRoute(method, url, res) || handlePendingRoute(method, url, res);
   }
 
   async function handleItemRoute(method: string, id: string, req: IncomingMessage, res: ServerResponse) {

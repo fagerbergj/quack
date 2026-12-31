@@ -23,24 +23,40 @@ export type AutomationItem = AutomationInput & {
   lastRun: string | null; nextRun: string | null; missedRuns: string[]; rounds?: TriggerRound[];
 };
 export type AutomationsPauseState = { paused: boolean; pausedAt: string | null; reason: string | null };
-export type AutomationsSnapshot = AutomationsPauseState & { items: AutomationItem[] };
-type AutomationsPage = Partial<AutomationsPauseState> & { automations?: AutomationItem[]; nextPageToken?: string };
+export type AutomationsSnapshot = AutomationsPauseState & { items: AutomationItem[]; pendingCount: number };
+export type PendingTriggerItem = {
+  id: string; triggerId: string; sessionKey: string; kind: 'action' | 'session';
+  title: string; detail: string; at: string; expiresAt: string | null;
+};
+type AutomationsPage = Partial<AutomationsPauseState> & { automations?: AutomationItem[]; pendingCount?: number; nextPageToken?: string };
 
 // The page never holds the automations service token: the distributor adds it (apps/automations/*).
 export async function loadAutomations(): Promise<AutomationsSnapshot> {
   const items: AutomationItem[] = [];
   let state: AutomationsPauseState = { paused: false, pausedAt: null, reason: null };
+  let pendingCount = 0;
   for (let token = ''; ;) {
     const page = await api.get<AutomationsPage>('', { pageSize: 1000, pageToken: token || undefined });
-    if (!token) state = { paused: Boolean(page.paused), pausedAt: page.pausedAt ?? null, reason: page.reason ?? null };
+    if (!token) {
+      state = { paused: Boolean(page.paused), pausedAt: page.pausedAt ?? null, reason: page.reason ?? null };
+      pendingCount = typeof page.pendingCount === 'number' ? page.pendingCount : 0;
+    }
     items.push(...(page.automations ?? []));
-    if (!page.nextPageToken) return { ...state, items };
+    if (!page.nextPageToken) return { ...state, pendingCount, items };
     token = page.nextPageToken;
   }
 }
 
 export const pauseAutomations = (reason?: string) => api.post<AutomationsPauseState>('/pause', reason ? { reason } : {});
 export const resumeAutomations = () => api.post<AutomationsPauseState>('/resume');
+export const listPendingTriggers = async (): Promise<PendingTriggerItem[]> => {
+  const body = await api.get<{ pending?: PendingTriggerItem[] }>('/pending');
+  return Array.isArray(body.pending) ? body.pending : [];
+};
+export const dropPendingTrigger = async (id: string): Promise<void> => {
+  const res = await api.raw(`/pending/${enc(id)}`, { method: 'DELETE' });
+  if (!res.ok) await json(res);
+};
 
 export const getTriggerCatalog = async (): Promise<TriggerCatalog> => {
   try {

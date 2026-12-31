@@ -17,6 +17,11 @@ const mapLink = (r: RawLink): SessionLink => ({
   linkKey: r.link_key, sessionKey: r.session_key,
   ...(r.meta && { meta: JSON.parse(r.meta) as Record<string, unknown> }), updated: r.updated,
 });
+type RawPending = { id: string; trigger_id: string; session_key: string; payload: string; at: string };
+const mapPending = (r: RawPending): PendingTrigger => ({
+  id: r.id, triggerId: r.trigger_id, sessionKey: r.session_key,
+  payload: JSON.parse(r.payload) as Record<string, unknown>, at: r.at,
+});
 
 export function openAutomationsStore(dbPath: string) {
   // Keep existing table/column names so renaming schedules.db -> automations.db preserves history in place.
@@ -125,12 +130,17 @@ export function openAutomationsStore(dbPath: string) {
     },
     enqueuePending: (id: string, triggerId: string, sessionKey: string, payload: Record<string, unknown>, at: string) =>
       q('INSERT OR IGNORE INTO pending_triggers (id, trigger_id, session_key, payload, at) VALUES (?, ?, ?, ?, ?)').run(id, triggerId, sessionKey, JSON.stringify(payload), at),
+    getPending: (id: string): PendingTrigger | undefined => {
+      const r = q('SELECT id, trigger_id, session_key, payload, at FROM pending_triggers WHERE id = ?').get(id) as RawPending | undefined;
+      return r ? mapPending(r) : undefined;
+    },
+    countPending: (): number => (q('SELECT COUNT(*) AS n FROM pending_triggers').get() as { n: number }).n,
     pendingForSession: (sessionKey?: string): PendingTrigger[] => {
       const sql = `SELECT id, trigger_id, session_key, payload, at FROM pending_triggers ${sessionKey ? 'WHERE session_key = ? ' : ''}ORDER BY at`;
-      const raw = (sessionKey ? q(sql).all(sessionKey) : q(sql).all()) as Array<{ id: string; trigger_id: string; session_key: string; payload: string; at: string }>;
-      return raw.map((r) => ({ id: r.id, triggerId: r.trigger_id, sessionKey: r.session_key, payload: JSON.parse(r.payload) as Record<string, unknown>, at: r.at }));
+      const raw = (sessionKey ? q(sql).all(sessionKey) : q(sql).all()) as RawPending[];
+      return raw.map(mapPending);
     },
-    deletePending: (id: string) => void q('DELETE FROM pending_triggers WHERE id = ?').run(id),
+    deletePending: (id: string) => Boolean(q('DELETE FROM pending_triggers WHERE id = ?').run(id).changes),
     getPauseState: (): PauseState => {
       const raw = getMeta('pause');
       if (!raw) return { paused: false, pausedAt: null, reason: null };
