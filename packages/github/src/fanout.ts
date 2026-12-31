@@ -1,5 +1,5 @@
 import { minTrust, submitToSession, type TriggerActionResult, type TrustLevel } from '@quack/sdk';
-import type { GithubApp, InstalledRepo } from './app.ts';
+import { listOpenPulls, type GithubApp, type InstalledRepo } from './app.ts';
 
 const DAY_MS = 86_400_000;
 
@@ -69,9 +69,8 @@ function isStale(repo: InstalledRepo, nowMs: number, maxActiveDays: number | und
 }
 
 async function hasOpenBranchPr(app: GithubApp, repo: InstalledRepo, branchPrefix: string): Promise<boolean> {
-  const res = await app.asInstallation(repo.owner, repo.repo, 'GET', `/repos/${repo.owner}/${repo.repo}/pulls?state=open&per_page=50`);
-  if (!Array.isArray(res.json)) return false;
-  return (res.json as Array<{ head?: { ref?: unknown } }>).some((p) => typeof p?.head?.ref === 'string' && p.head.ref.startsWith(branchPrefix));
+  const pulls = await listOpenPulls(app, repo.owner, repo.repo, (p) => p.headRef.startsWith(branchPrefix));
+  return pulls.some((p) => p.headRef.startsWith(branchPrefix));
 }
 
 async function dispatchOne(
