@@ -1,5 +1,5 @@
 import { appMcpExtension, type McpToolDef, type McpToolInfo } from '@quack/sdk';
-import { AUTOMATION_FIELDS, type EventTrigger } from './automation.ts';
+import { AUTOMATION_FIELDS, parseScalarParams, type ActionParams, type EventTrigger, type RunNowResult } from './automation.ts';
 import type { PauseState } from './store.ts';
 
 export type AutomationsMcpDeps = {
@@ -9,6 +9,7 @@ export type AutomationsMcpDeps = {
   getPauseState: () => PauseState;
   pause: (reason?: string) => PauseState;
   resume: () => PauseState;
+  runNow: (id: string, overrideParams?: ActionParams) => Promise<RunNowResult>;
 };
 
 export const AUTOMATIONS_MCP_INFO: readonly McpToolInfo[] = [
@@ -71,11 +72,25 @@ export const AUTOMATIONS_MCP_INFO: readonly McpToolInfo[] = [
     },
     annotations: { destructiveHint: true },
   },
+  {
+    name: 'automations_run_now',
+    description: 'Run a scheduled automation immediately (ignoring pause/disabled state and without advancing its cron cursor); optional scalar params override action parameters for this run.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Scheduled automation id to run immediately' },
+        params: { type: 'object', description: 'Optional scalar parameter overrides for action automations (e.g. { repo: "owner/repo", dryRun: true })' },
+      },
+      required: ['id'],
+      additionalProperties: true,
+    },
+    annotations: { destructiveHint: true },
+  },
 ];
 
 /** Builds the MCP tool definitions served by `/apps/automations/mcp`. */
 export function automationsMcpTools(deps: AutomationsMcpDeps): McpToolDef[] {
-  const [listInfo, upsertInfo, deleteInfo, setPausedInfo] = AUTOMATIONS_MCP_INFO;
+  const [listInfo, upsertInfo, deleteInfo, setPausedInfo, runNowInfo] = AUTOMATIONS_MCP_INFO;
   return [
     {
       ...listInfo!,
@@ -132,6 +147,23 @@ export function automationsMcpTools(deps: AutomationsMcpDeps): McpToolDef[] {
         }
         deps.resume();
         return { text: 'Automations resumed.' };
+      },
+    },
+    {
+      ...runNowInfo!,
+      async execute(args) {
+        const id = typeof args.id === 'string' ? args.id.trim() : '';
+        if (!id) return { text: 'id must be a non-empty string.', isError: true };
+        let params: ActionParams | undefined;
+        try { params = parseScalarParams(args.params); } catch (err) {
+          return { text: err instanceof Error ? err.message : String(err), isError: true };
+        }
+        const res = await deps.runNow(id, params);
+        if ('error' in res) return { text: res.error, isError: true };
+        const { body } = res;
+        const parts = [body.detail, body.sessionKey && `session=${body.sessionKey}`, `occurrence=${body.occurrence}`].filter(Boolean);
+        const summary = `${body.ok ? 'Ran' : 'Failed'} automation "${id}": ${parts.join(' | ')}`;
+        return body.ok && res.status < 400 ? { text: summary } : { text: summary, isError: true };
       },
     },
   ];

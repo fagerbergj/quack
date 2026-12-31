@@ -1,7 +1,7 @@
-import { isPlainObject, minTrust, submitToSession, type App, type AppContext, type ExtensionManifest, type LoopEvent, type SessionSubmission, type TrustLevel } from '@quack/sdk';
+import { isPlainObject, minTrust, submitToSession, type App, type AppContext, type ExtensionManifest, type LoopEvent, type SessionSubmission, type TriggerActionResult, type TrustLevel } from '@quack/sdk';
 import { defaultLinkKey, eventVars, matchesEvent, renderStrictTemplate, renderTemplate } from './events.ts';
 import { createAutomationsRouter, sweepIdleRetention } from './http-routes.ts';
-import { between, expiry, type ActionParams, type Automation } from './automation.ts';
+import { between, expiry, type ActionParams, type Automation, type RunNowResult } from './automation.ts';
 import { openAutomationsStore, PENDING_TTL_MS, type AutomationRow, type PauseState, type PendingTrigger } from './store.ts';
 
 export type ServiceConfig = {
@@ -47,7 +47,13 @@ async function isRetryableConflict(res: Response): Promise<boolean> {
   return !text || /\b(busy|mid-run)\b/i.test(text);
 }
 
-export function createAutomationsService(config: ServiceConfig): App & { tick(): Promise<void>; dispatchEvent(session: string, event: LoopEvent): Promise<EventDispatchResult>; whenIdle(): Promise<void>; stop(): Promise<void> } {
+export function createAutomationsService(config: ServiceConfig): App & {
+  tick(): Promise<void>;
+  dispatchEvent(session: string, event: LoopEvent): Promise<EventDispatchResult>;
+  runNow(id: string, overrideParams?: ActionParams): Promise<RunNowResult>;
+  whenIdle(): Promise<void>;
+  stop(): Promise<void>;
+} {
   const now = config.now ?? (() => new Date());
   const doFetch = config.fetch ?? fetch;
   const store = openAutomationsStore(config.dbPath);
@@ -379,7 +385,71 @@ export function createAutomationsService(config: ServiceConfig): App & { tick():
     }
   }
 
-  const handle = createAutomationsRouter({ store, manifests: config.manifests, now, dispatchEvent, pause, resume });
+  let manualSeq = 0;
+  function nextManualOccurrence(id: string, atIso: string): string {
+    const base = `manual:${atIso}`;
+    if (!store.hasRun(id, base)) return base;
+    let n = ++manualSeq;
+    while (store.hasRun(id, `${base}:${n}`)) n = ++manualSeq;
+    return `${base}:${n}`;
+  }
+
+  async function runActionNow(id: string, def: Automation, occurrence: string, overrideParams?: ActionParams): Promise<RunNowResult> {
+    if (!config.invokeAction) {
+      store.recordRun(id, occurrence, 'failed', now().toISOString(), { title: def.title, detail: 'action runner unavailable', durationMs: 0 });
+      return { status: 502, body: { ok: false, automationId: id, occurrence, outcome: 'failed', detail: 'action runner unavailable', durationMs: 0 } };
+    }
+    const startMs = +now();
+    const merged = { ...def.params, ...overrideParams };
+    const res: TriggerActionResult = await config.invokeAction(def.action!, merged, { trust: def.trust ?? 'private' }).catch((err: unknown) => ({
+      ok: false,
+      status: 500,
+      detail: err instanceof Error ? err.message : 'action threw',
+    }));
+    const durationMs = Math.max(0, +now() - startMs);
+    const outcome = res.ok ? 'fired' : 'failed';
+    const detail = res.detail ?? def.action!;
+    store.recordRun(id, occurrence, outcome, now().toISOString(), { title: def.title, detail, durationMs });
+    return {
+      status: res.ok ? 200 : (res.status ?? 502),
+      body: { ok: res.ok, automationId: id, occurrence, outcome, detail, durationMs, ...(res.data !== undefined && { data: res.data }) },
+    };
+  }
+
+  async function runSessionNow(id: string, def: Automation, occurrence: string): Promise<RunNowResult> {
+    const submission: SessionSubmission = {
+      key: def.sessionKey!,
+      ...(def.workflow ? { workflow: def.workflow } : { agent: def.agent! }),
+      ...(def.trust && { trust: def.trust }),
+      input: def.input!,
+      requestId: `manual:${id}:${occurrence.slice('manual:'.length)}`,
+      ...(def.title && { title: def.title }),
+      whenBusy: def.whenBusy === 'steer' ? 'steer' : 'followUp',
+    };
+    const { res, durationMs } = await timedSubmit(submission);
+    const atIso = now().toISOString();
+    if (res?.ok) {
+      store.recordRun(id, occurrence, 'fired', atIso, { sessionKey: def.sessionKey, title: def.title, detail: 'manual run', durationMs });
+      return { status: 200, body: { ok: true, automationId: id, occurrence, outcome: 'fired', sessionKey: def.sessionKey, detail: 'manual run', durationMs } };
+    }
+    const detail = res ? `session submit failed: HTTP ${res.status}` : 'session submit failed: distributor unreachable';
+    store.recordRun(id, occurrence, 'failed', atIso, { sessionKey: def.sessionKey, title: def.title, detail, durationMs });
+    return { status: 502, error: detail };
+  }
+
+  function runNow(id: string, overrideParams?: ActionParams): Promise<RunNowResult> {
+    const row = store.rowOf(id);
+    if (!row) return Promise.resolve({ status: 404, error: 'no such automation' });
+    const def = JSON.parse(row.def) as Automation;
+    if (def.on) return Promise.resolve({ status: 400, error: 'only scheduled automations can be run manually' });
+    if (overrideParams !== undefined && !def.action) {
+      return Promise.resolve({ status: 400, error: 'params override is only valid for action automations' });
+    }
+    const occurrence = nextManualOccurrence(id, now().toISOString());
+    return track(def.action ? runActionNow(id, def, occurrence, overrideParams) : runSessionNow(id, def, occurrence));
+  }
+
+  const handle = createAutomationsRouter({ store, manifests: config.manifests, now, dispatchEvent, pause, resume, runNow });
   let timer: NodeJS.Timeout | undefined;
   const loop = (): Promise<void> =>
     track(tick()).catch((err) => console.error(`automations: tick failed: ${err}`)).finally(() => {
@@ -391,7 +461,7 @@ export function createAutomationsService(config: ServiceConfig): App & { tick():
   };
 
   return {
-    handle, tick, dispatchEvent, whenIdle, start: loop,
+    handle, tick, dispatchEvent, runNow, whenIdle, start: loop,
     stop() {
       stopped = true;
       clearTimeout(timer);

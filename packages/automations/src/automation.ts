@@ -24,6 +24,36 @@ export type EventTrigger = {
 
 export type ActionParams = Record<string, string | number | boolean>;
 
+export type RunNowResult =
+  | { status: number; error: string }
+  | {
+    status: number;
+    body: {
+      ok: boolean;
+      automationId: string;
+      occurrence: string;
+      outcome: 'fired' | 'failed';
+      detail: string;
+      durationMs: number;
+      sessionKey?: string;
+      data?: Record<string, unknown>;
+    };
+  };
+
+/** Validates and copies a scalar action-params object (`string | number | boolean` values). */
+export function parseScalarParams(raw: unknown): ActionParams | undefined {
+  if (raw === undefined) return undefined;
+  if (!isPlainObject(raw)) throw new Error('params must be an object');
+  const out: ActionParams = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v !== 'string' && typeof v !== 'number' && typeof v !== 'boolean') {
+      throw new Error(`params.${k} must be a string, number, or boolean`);
+    }
+    out[k] = v;
+  }
+  return out;
+}
+
 export type Automation = {
   id: string;
   /** Set false to pause a schedule or event trigger without deleting it (default true). */

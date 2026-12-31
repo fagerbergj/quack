@@ -16,11 +16,21 @@ export type AutomationInput = {
   enabled?: boolean; agent?: string; workflow?: string; action?: string;
   params?: Record<string, string | number | boolean>; trust?: 'public' | 'private';
   sessionKey?: string; input?: string; title?: string; dedupeKey?: string; deadline?: string;
-  cron?: string; tz?: string; on?: EventTriggerDef; whenBusy?: 'queue' | 'steer' | 'drop';
+  cron?: string; tz?: string; times?: string[]; on?: EventTriggerDef; whenBusy?: 'queue' | 'steer' | 'drop';
 };
 export type AutomationItem = AutomationInput & {
-  id: string; source?: string; times?: string[];
+  id: string; source?: string;
   lastRun: string | null; nextRun: string | null; missedRuns: string[]; rounds?: TriggerRound[];
+};
+export type RunNowResult = {
+  ok: boolean;
+  automationId: string;
+  occurrence: string;
+  outcome: string;
+  detail?: string;
+  durationMs?: number;
+  sessionKey?: string;
+  data?: Record<string, unknown>;
 };
 export type AutomationsPauseState = { paused: boolean; pausedAt: string | null; reason: string | null };
 export type AutomationsSnapshot = AutomationsPauseState & { items: AutomationItem[]; pendingCount: number };
@@ -70,7 +80,7 @@ export const getTriggerCatalog = async (): Promise<TriggerCatalog> => {
 };
 
 const WRITABLE_KEYS: ReadonlyArray<keyof AutomationInput> = [
-  'enabled', 'agent', 'workflow', 'action', 'params', 'trust', 'cron', 'tz', 'on',
+  'enabled', 'agent', 'workflow', 'action', 'params', 'trust', 'cron', 'tz', 'times', 'on',
   'title', 'dedupeKey', 'deadline', 'whenBusy', 'sessionKey', 'input',
 ];
 
@@ -83,6 +93,8 @@ export function automationPayload(s: AutomationItem, over: Partial<AutomationInp
 
 export const upsertAutomation = (id: string, body: AutomationInput) => api.put<AutomationItem>(`/${enc(id)}`, body);
 export const patchAutomation = (id: string, body: Partial<AutomationInput>) => api.patch<AutomationItem>(`/${enc(id)}`, body);
+export const runAutomationNow = (id: string, params?: Record<string, string | number | boolean>) =>
+  api.post<RunNowResult>(`/${enc(id)}/run`, params && Object.keys(params).length ? { params } : {});
 export const listAutomationRuns = (opts: { automationId?: string; status?: string; limit?: number; pageToken?: string } = {}) =>
   api.get<RunsPage>('/runs', opts);
 // A 204 has no body to parse. keepalive lets a DELETE sent as the tab closes outlive the document.

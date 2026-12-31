@@ -27,15 +27,28 @@ function server(list: ReturnType<typeof s>[], deleted = () => jsonRes(null, 204)
   return { deletes: () => calls.filter((c) => c.startsWith('DELETE')) };
 }
 
-function mockAutomations(opts: { automations?: object[]; agents?: object[]; workflows?: object[]; onPut?: (url: string, body: Record<string, unknown>) => Response | void; onAgents?: () => Response } = {}) {
+function mockAutomations(opts: {
+  automations?: object[];
+  agents?: object[];
+  workflows?: object[];
+  catalog?: { events?: object[]; actions?: object[] };
+  onPut?: (url: string, body: Record<string, unknown>) => Response | void;
+  onPost?: (url: string, body: Record<string, unknown>) => Response | void;
+  onAgents?: () => Response;
+} = {}) {
   const puts: Array<{ url: string; body: Record<string, unknown> }> = [];
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === 'agents') return opts.onAgents ? opts.onAgents() : jsonRes({ agents: opts.agents ?? [{ name: 'quack', version: 20, status: 'promoted' }] });
     if (url === 'workflows') return jsonRes({ workflows: opts.workflows ?? [] });
+    if (url === 'apps/automations/catalog') return jsonRes({ events: opts.catalog?.events ?? [], actions: opts.catalog?.actions ?? [] });
     if (init?.method === 'PUT') {
       const body = JSON.parse(typeof init.body === 'string' ? init.body : '{}');
       puts.push({ url, body });
       return opts.onPut?.(url, body) ?? jsonRes(s('created'), 201);
+    }
+    if (init?.method === 'POST' && opts.onPost) {
+      const body = JSON.parse(typeof init.body === 'string' ? init.body : '{}');
+      return opts.onPost(url, body) ?? jsonRes({}, 200);
     }
     return jsonRes({ automations: opts.automations ?? [] });
   }));
@@ -90,10 +103,10 @@ test('Delete sits in the row menu beside Open session; a run with no single sess
   expect(screen.queryByRole('button', { name: /Delete/ })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'More for weekly' }));
   const items = within(screen.getByRole('menu', { name: 'More for weekly' })).getAllByRole('menuitem');
-  expect(items.map((i) => i.textContent)).toEqual(['Open session', 'Delete schedule']);
-  expect(items[0]).toHaveAttribute('href', '#/s/weekly');
+  expect(items.map((i) => i.textContent)).toEqual(['Run now', 'Edit schedule', 'Open session', 'Delete schedule']);
+  expect(items[2]).toHaveAttribute('href', '#/s/weekly');
   fireEvent.click(screen.getByRole('button', { name: 'More for morning-note' }));
-  expect(within(screen.getByRole('menu', { name: 'More for morning-note' })).getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Delete schedule']);
+  expect(within(screen.getByRole('menu', { name: 'More for morning-note' })).getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Run now', 'Edit schedule', 'Delete schedule']);
 });
 
 test('Delete hides the row at once, Undo brings it back with nothing sent, and a lapsed Undo sends one DELETE', async () => {
@@ -778,4 +791,193 @@ test('RunHistory clears nextPageToken immediately when status filter changes so 
   });
   expect(await within(history).findByText('dropped row')).toBeInTheDocument();
   expect(runUrls.some((u) => u.includes('pageToken=tok-all-2'))).toBe(false);
+});
+
+const FANOUT_ACTION = {
+  id: 'github.fanout_repos',
+  app: 'github',
+  name: 'fanout_repos',
+  description: 'Fan out one scheduled session per active installed repository',
+  params: ['skill', 'sessionPrefix', 'branchPrefix', 'titlePrefix', 'prompt', 'repo', 'excludeRepos', 'maxActiveDays', 'agent', 'dryRun'],
+};
+
+test('Edit schedule modal edits a scheduled action automation while preserving commas in excludeRepos and numeric maxActiveDays', async () => {
+  const puts = mockAutomations({
+    catalog: { actions: [FANOUT_ACTION] },
+    automations: [{
+      id: 'sdlc/weekly-test-audit',
+      action: 'github.fanout_repos',
+      enabled: true,
+      trust: 'public',
+      cron: '0 8 * * 0',
+      tz: 'America/Chicago',
+      params: {
+        skill: 'test-audit',
+        sessionPrefix: 'test-audit',
+        branchPrefix: 'quack/test-audit',
+        excludeRepos: 'fagerbergj/home-server',
+        maxActiveDays: 30,
+      },
+      lastRun: null,
+      nextRun: at(24, 8, 0),
+      missedRuns: [],
+    }],
+  });
+
+  render(<Automations rows={undefined} />);
+  await screen.findByText('github.fanout_repos');
+  fireEvent.click(screen.getByRole('button', { name: 'More for github.fanout_repos' }));
+  fireEvent.click(within(screen.getByRole('menu', { name: 'More for github.fanout_repos' })).getByRole('menuitem', { name: 'Edit schedule' }));
+
+  const dialog = screen.getByRole('dialog', { name: 'Edit schedule' });
+  await vi.waitFor(() => expect(within(dialog).getByLabelText('excludeRepos')).toBeInTheDocument());
+  setVal(within(dialog).getByLabelText('Cron expression'), '30 9 * * 1');
+  setVal(within(dialog).getByLabelText('Time zone'), 'UTC');
+  setVal(within(dialog).getByLabelText('excludeRepos'), 'fagerbergj/home-server, fagerbergj/other');
+  setVal(within(dialog).getByLabelText('maxActiveDays'), '45');
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+
+  await vi.waitFor(() => expect(puts).toHaveLength(1));
+  expect(puts[0]!.url).toBe('apps/automations/sdlc%2Fweekly-test-audit');
+  expect(puts[0]!.body).toEqual({
+    enabled: true,
+    action: 'github.fanout_repos',
+    trust: 'public',
+    cron: '30 9 * * 1',
+    tz: 'UTC',
+    params: {
+      skill: 'test-audit',
+      sessionPrefix: 'test-audit',
+      branchPrefix: 'quack/test-audit',
+      excludeRepos: 'fagerbergj/home-server, fagerbergj/other',
+      maxActiveDays: 45,
+    },
+  });
+});
+
+test('New automation modal uses structured param fields for catalog actions and preserves commas and numbers', async () => {
+  const puts = mockAutomations({ catalog: { actions: [FANOUT_ACTION] } });
+  render(<Automations rows={undefined} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'New automation' }));
+  const dialog = screen.getByRole('dialog', { name: 'New automation' });
+  await vi.waitFor(() => expect(within(dialog).getByLabelText('Target')).not.toBeDisabled());
+  setVal(within(dialog).getByLabelText('Target'), 'action:github.fanout_repos');
+  setVal(within(dialog).getByLabelText('skill'), 'doc-audit');
+  setVal(within(dialog).getByLabelText('sessionPrefix'), 'doc-audit');
+  setVal(within(dialog).getByLabelText('excludeRepos'), 'acme/legacy, acme/sandbox');
+  setVal(within(dialog).getByLabelText('maxActiveDays'), '60');
+  setVal(within(dialog).getByLabelText('dryRun'), 'true');
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Create' }));
+
+  await vi.waitFor(() => expect(puts).toHaveLength(1));
+  expect(puts[0]!.body).toMatchObject({
+    action: 'github.fanout_repos',
+    params: {
+      skill: 'doc-audit',
+      sessionPrefix: 'doc-audit',
+      excludeRepos: 'acme/legacy, acme/sandbox',
+      maxActiveDays: 60,
+      dryRun: true,
+    },
+  });
+});
+
+test('Run now executes a session schedule directly with a dismissible notice and opens a modal with repo/dryRun overrides for action schedules', async () => {
+  const posts: Array<{ url: string; body: Record<string, unknown> }> = [];
+  mockAutomations({
+    catalog: { actions: [FANOUT_ACTION] },
+    automations: [
+      s('morning-briefing', { cron: '0 8 * * *', times: undefined, sessionKey: 'briefing:morning', title: 'Daily Briefing' }),
+      {
+        id: 'sdlc/weekly-test-audit',
+        action: 'github.fanout_repos',
+        cron: '0 8 * * 0',
+        params: { skill: 'test-audit', sessionPrefix: 'test-audit' },
+        lastRun: null,
+        nextRun: at(24, 9, 0),
+        missedRuns: [],
+      },
+    ],
+    onPost: (url, body) => {
+      posts.push({ url, body });
+      if (url.includes('weekly-test-audit')) {
+        return jsonRes({
+          ok: true,
+          automationId: 'sdlc/weekly-test-audit',
+          occurrence: 'manual:2026-11-24T10:00:00Z',
+          outcome: 'fired',
+          detail: 'dry run: would dispatch 1 repo(s), skip 2 (acme/app)',
+          durationMs: 18,
+          data: { dryRun: true, dispatched: ['acme/app'], skipped: ['acme/a', 'acme/b'] },
+        });
+      }
+      return jsonRes({
+        ok: true,
+        automationId: 'morning-briefing',
+        occurrence: 'manual:2026-11-24T10:00:00Z',
+        outcome: 'fired',
+        sessionKey: 'briefing:morning',
+        detail: 'manual run',
+        durationMs: 12,
+      });
+    },
+  });
+
+  render(<Automations rows={undefined} />);
+  await screen.findByRole('link', { name: 'briefing:morning' });
+
+  // Session schedule fires immediately and shows a dismissible notice.
+  fireEvent.click(screen.getByRole('button', { name: 'More for briefing:morning' }));
+  fireEvent.click(within(screen.getByRole('menu', { name: 'More for briefing:morning' })).getByRole('menuitem', { name: 'Run now' }));
+
+  const notice = await screen.findByRole('alert');
+  expect(notice).toHaveTextContent('Ran briefing:morning');
+  expect(posts[0]).toEqual({ url: 'apps/automations/morning-briefing/run', body: {} });
+  fireEvent.click(within(notice).getByRole('button', { name: 'Dismiss' }));
+  expect(screen.queryByText('Ran briefing:morning')).toBeNull();
+
+  // Action schedule opens Run now modal with repo + Dry run overrides and displays returned detail.
+  fireEvent.click(screen.getByRole('button', { name: 'More for github.fanout_repos' }));
+  fireEvent.click(within(screen.getByRole('menu', { name: 'More for github.fanout_repos' })).getByRole('menuitem', { name: 'Run now' }));
+
+  const dialog = screen.getByRole('dialog', { name: 'Run now' });
+  setVal(within(dialog).getByLabelText('Repo (optional)'), 'acme/app');
+  fireEvent.click(within(dialog).getByRole('switch', { name: /Dry run/ }));
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Run now' }));
+
+  expect(await within(dialog).findByRole('alert')).toHaveTextContent('dry run: would dispatch 1 repo(s), skip 2 (acme/app)');
+  expect(posts[1]).toEqual({
+    url: 'apps/automations/sdlc%2Fweekly-test-audit/run',
+    body: { params: { repo: 'acme/app', dryRun: true } },
+  });
+});
+
+test('EventTriggers inline editor uses ActionParamsEditor for action triggers and preserves commas', async () => {
+  const puts = mockAutomations({
+    catalog: { actions: [FANOUT_ACTION] },
+    automations: [
+      ev('sdlc/manual-fanout', {
+        agent: undefined,
+        action: 'github.fanout_repos',
+        sessionKey: undefined,
+        input: undefined,
+        on: { event: 'github.pr.labeled', match: { label: 'audit' } },
+        params: { skill: 'test-audit', sessionPrefix: 'test-audit', excludeRepos: 'acme/one' },
+      }),
+    ],
+  });
+
+  render(<Automations rows={undefined} />);
+  const sdlc = await screen.findByRole('region', { name: 'SDLC triggers' });
+  fireEvent.click(within(sdlc).getByRole('button', { name: /Manual fanout/ }));
+  fireEvent.click(within(sdlc).getByRole('button', { name: 'Edit trigger' }));
+  await vi.waitFor(() => expect(within(sdlc).getByLabelText('excludeRepos')).toBeInTheDocument());
+  setVal(within(sdlc).getByLabelText('excludeRepos'), 'acme/one, acme/two');
+  fireEvent.click(within(sdlc).getByRole('button', { name: 'Save trigger' }));
+
+  await vi.waitFor(() => expect(puts).toHaveLength(1));
+  expect(puts[0]!.body).toMatchObject({
+    action: 'github.fanout_repos',
+    params: { skill: 'test-audit', sessionPrefix: 'test-audit', excludeRepos: 'acme/one, acme/two' },
+  });
 });
