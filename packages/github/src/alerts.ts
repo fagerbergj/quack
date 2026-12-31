@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { serviceHttp } from '@quack/sdk';
-import type { GithubApp } from './app.ts';
+import { pagedGet, type GithubApp } from './app.ts';
 import { alertFieldsOf } from './webhook-events.ts';
 
 export const DISMISS_REASONS = ['fix_started', 'inaccurate', 'no_bandwidth', 'not_used', 'tolerable_risk'] as const;
@@ -9,32 +9,12 @@ export const MAX_DISMISS_COMMENT = 280;
 
 const VALID_STATES = new Set(['open', 'dismissed', 'fixed', 'auto_dismissed']);
 const VALID_REASONS = new Set<string>(DISMISS_REASONS);
-const MAX_PAGES = 5;
-const NEXT_LINK_RE = /<([^>]+)>;\s*rel="next"/i;
 const { send, problem: sendProblem, json: readJson } = serviceHttp({ maxBody: 64 * 1024 });
 
 export type DependabotAlertSummary = NonNullable<ReturnType<typeof alertFieldsOf>>;
 export type DependabotPullSummary = { number: number; title: string; headRef: string; url: string };
 
 type RawPull = { number?: number; title?: string; user?: { login?: string } | null; head?: { ref?: string }; html_url?: string };
-
-function nextPath(link: string | undefined): string | undefined {
-  const href = link ? NEXT_LINK_RE.exec(link)?.[1] : undefined;
-  if (!href) return undefined;
-  const u = new URL(href, 'https://api.github.com');
-  return `${u.pathname}${u.search}`;
-}
-
-async function pagedGet<T>(app: GithubApp, owner: string, repo: string, initialPath: string): Promise<{ items: T[]; truncated: boolean }> {
-  const items: T[] = [];
-  let next: string | undefined = initialPath;
-  for (let page = 0; page < MAX_PAGES && next; page++) {
-    const res = await app.asInstallation(owner, repo, 'GET', next);
-    if (Array.isArray(res.json)) items.push(...(res.json as T[]));
-    next = nextPath(res.link);
-  }
-  return { items, truncated: Boolean(next) };
-}
 
 async function openDependabotPulls(app: GithubApp, owner: string, repo: string): Promise<{ pulls: DependabotPullSummary[]; truncated: boolean }> {
   const { items, truncated } = await pagedGet<RawPull>(app, owner, repo, `/repos/${owner}/${repo}/pulls?state=open&per_page=100`);

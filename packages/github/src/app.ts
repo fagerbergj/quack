@@ -66,14 +66,30 @@ type Reply = { status: number; json: unknown; link: string };
 
 const MAX_INSTALLATION_PAGES = 5;
 const MAX_REPO_PAGES = 10;
-const MAX_OPEN_PULL_PAGES = 5;
+const DEFAULT_MAX_PAGES = 5;
 const NEXT_LINK_RE = /<([^>]+)>;\s*rel="next"/i;
 
-function nextPagePath(link: string): string | undefined {
-  const href = NEXT_LINK_RE.exec(link)?.[1];
+function nextPagePath(link: string | undefined): string | undefined {
+  const href = link ? NEXT_LINK_RE.exec(link)?.[1] : undefined;
   if (!href) return undefined;
   const u = new URL(href, 'https://api.github.com');
   return `${u.pathname}${u.search}`;
+}
+
+async function walkPages(
+  initialPath: string,
+  maxPages: number,
+  fetchPage: (path: string) => Promise<Reply>,
+  onPage: (res: Reply) => boolean | void,
+): Promise<{ truncated: boolean }> {
+  let next: string | undefined = initialPath;
+  for (let page = 0; page < maxPages && next; page++) {
+    const res = await fetchPage(next);
+    const keepGoing = onPage(res);
+    next = nextPagePath(res.link);
+    if (keepGoing === false) return { truncated: false };
+  }
+  return { truncated: Boolean(next) };
 }
 
 type RawRepo = {
@@ -193,35 +209,25 @@ export function githubApp(config: AppConfig, fetchImpl: typeof fetch = fetch) {
 
   async function listInstallationIds(): Promise<number[]> {
     const ids: number[] = [];
-    let next: string | undefined = '/app/installations?per_page=100';
-    for (let page = 0; page < MAX_INSTALLATION_PAGES && next; page++) {
-      const res = await call('GET', next, `Bearer ${appJwt()}`);
-      if (Array.isArray(res.json)) {
-        for (const inst of res.json as Array<{ id?: unknown }>) {
-          if (typeof inst?.id === 'number') ids.push(inst.id);
-        }
+    await walkPages('/app/installations?per_page=100', MAX_INSTALLATION_PAGES, (p) => call('GET', p, `Bearer ${appJwt()}`), (res) => {
+      if (!Array.isArray(res.json)) return;
+      for (const inst of res.json as Array<{ id?: unknown }>) {
+        if (typeof inst?.id === 'number') ids.push(inst.id);
       }
-      next = nextPagePath(res.link);
-    }
+    });
     return ids;
   }
 
-  async function collectReposForInstallation(id: number): Promise<InstalledRepo[]> {
+  async function collectReposForInstallation(id: number, byName: Map<string, InstalledRepo>): Promise<void> {
     const token = await tokenForInstallation(id);
-    const found: InstalledRepo[] = [];
-    let next: string | undefined = '/installation/repositories?per_page=100';
-    for (let page = 0; page < MAX_REPO_PAGES && next; page++) {
-      const res = await call('GET', next, `token ${token}`);
+    await walkPages('/installation/repositories?per_page=100', MAX_REPO_PAGES, (p) => call('GET', p, `token ${token}`), (res) => {
       const list = (res.json as { repositories?: unknown } | undefined)?.repositories;
-      if (Array.isArray(list)) {
-        for (const item of list) {
-          const parsed = parseInstalledRepo(item);
-          if (parsed && !parsed.archived && !parsed.fork) found.push(parsed);
-        }
+      if (!Array.isArray(list)) return;
+      for (const item of list) {
+        const parsed = parseInstalledRepo(item);
+        if (parsed && !parsed.archived && !parsed.fork) byName.set(parsed.fullName.toLowerCase(), parsed);
       }
-      next = nextPagePath(res.link);
-    }
-    return found;
+    });
   }
 
   async function listInstallationRepos(): Promise<InstalledRepo[]> {
@@ -231,9 +237,7 @@ export function githubApp(config: AppConfig, fetchImpl: typeof fetch = fetch) {
     let lastError: unknown;
     for (const id of ids) {
       try {
-        for (const repo of await collectReposForInstallation(id)) {
-          byName.set(repo.fullName.toLowerCase(), repo);
-        }
+        await collectReposForInstallation(id, byName);
         succeeded++;
       } catch (err) {
         lastError = err;
@@ -294,6 +298,29 @@ function parseOpenPull(raw: unknown): OpenPull | undefined {
   };
 }
 
+/** Fetches a paginated GitHub REST list endpoint via `Link` `rel="next"` up to `maxPages`, with optional early stop via `onPage`. */
+export async function pagedGet<T>(
+  app: GithubApp,
+  owner: string,
+  repo: string,
+  initialPath: string,
+  opts?: { maxPages?: number; onPage?: (items: T[]) => boolean | void },
+): Promise<{ items: T[]; truncated: boolean }> {
+  const items: T[] = [];
+  const { truncated } = await walkPages(
+    initialPath,
+    opts?.maxPages ?? DEFAULT_MAX_PAGES,
+    (path) => app.asInstallation(owner, repo, 'GET', path),
+    (res) => {
+      if (!Array.isArray(res.json)) return;
+      const pageItems = res.json as T[];
+      if (opts?.onPage) return opts.onPage(pageItems);
+      items.push(...pageItems);
+    },
+  );
+  return { items, truncated };
+}
+
 /** Lists open pull requests for a repository via `Link` header pagination up to a bounded page cap, stopping early when `stopWhen` matches. */
 export async function listOpenPulls(
   app: GithubApp,
@@ -302,18 +329,15 @@ export async function listOpenPulls(
   stopWhen?: (pull: OpenPull) => boolean,
 ): Promise<OpenPull[]> {
   const pulls: OpenPull[] = [];
-  let next: string | undefined = `/repos/${owner}/${repo}/pulls?state=open&per_page=100`;
-  for (let page = 0; page < MAX_OPEN_PULL_PAGES && next; page++) {
-    const res = await app.asInstallation(owner, repo, 'GET', next);
-    if (Array.isArray(res.json)) {
-      for (const raw of res.json) {
+  await pagedGet<unknown>(app, owner, repo, `/repos/${owner}/${repo}/pulls?state=open&per_page=100`, {
+    onPage: (page) => {
+      for (const raw of page) {
         const pull = parseOpenPull(raw);
         if (!pull) continue;
         pulls.push(pull);
-        if (stopWhen?.(pull)) return pulls;
+        if (stopWhen?.(pull)) return false;
       }
-    }
-    next = nextPagePath(res.link);
-  }
+    },
+  });
   return pulls;
 }
