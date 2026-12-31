@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { SessionNamingContext } from '../../extension.ts';
 import { stepLabel } from '../../step.ts';
-import { jsonRes } from '../../test-harness.ts';
+import { jsonRes, stubProp } from '../../test-harness.ts';
 import type { ArchiveChunk, ArchivedSession, BackfillStatus, MemoryStats, SearchHit, SessionChunksResponse } from './api.ts';
 import { Memory } from './Memory.tsx';
 
@@ -339,38 +339,42 @@ describe('Memory page', () => {
 
   test('highlights regex/HTML tokens safely with <mark>, enforces target size on Show full chunk, and copies chunks with feedback', async () => {
     const writeText = vi.fn(async () => undefined);
-    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
-    const longBody = `Line 1 of chunk.\n${'Verbatim detail sentence. '.repeat(25)}`;
-    const longChunks = makeChunkSeries(1, { 0: { heading: 'Long section', text: longBody } });
-    const xssHit = makeHit('hit-xss', { snippet: 'Avoid <script>alert(1)</script> when matching C++ patterns.' });
-    createMockServer({
-      sessions: () => [makeSession('research:auth-1', { title: 'Auth architecture' })],
-      search: () => [xssHit], chunks: (key, params) => serveClampedChunks(key, longChunks, params),
-    });
-    render(<Memory rows={undefined} />);
-    await screen.findByRole('link', { name: 'Auth architecture' });
+    const restoreClipboard = stubProp(navigator, 'clipboard', { writeText });
+    try {
+      const longBody = `Line 1 of chunk.\n${'Verbatim detail sentence. '.repeat(25)}`;
+      const longChunks = makeChunkSeries(1, { 0: { heading: 'Long section', text: longBody } });
+      const xssHit = makeHit('hit-xss', { snippet: 'Avoid <script>alert(1)</script> when matching C++ patterns.' });
+      createMockServer({
+        sessions: () => [makeSession('research:auth-1', { title: 'Auth architecture' })],
+        search: () => [xssHit], chunks: (key, params) => serveClampedChunks(key, longChunks, params),
+      });
+      render(<Memory rows={undefined} />);
+      await screen.findByRole('link', { name: 'Auth architecture' });
 
-    fireEvent.change(screen.getByRole('searchbox', { name: 'Search archive' }), { target: { value: '<script> C++' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+      fireEvent.change(screen.getByRole('searchbox', { name: 'Search archive' }), { target: { value: '<script> C++' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Search' }));
 
-    const snippetEl = await screen.findByText((_, el) => el?.tagName === 'P' && el.textContent === xssHit.snippet);
-    expect(snippetEl.querySelector('script')).toBeNull();
-    expect(Array.from(snippetEl.querySelectorAll('mark')).map((m) => m.textContent)).toEqual(['<script>', 'C++']);
+      const snippetEl = await screen.findByText((_, el) => el?.tagName === 'P' && el.textContent === xssHit.snippet);
+      expect(snippetEl.querySelector('script')).toBeNull();
+      expect(Array.from(snippetEl.querySelectorAll('mark')).map((m) => m.textContent)).toEqual(['<script>', 'C++']);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Read context' }));
-    const expandBtn = await screen.findByRole('button', { name: 'Show full chunk' });
-    expect(expandBtn.className).toContain('min-h-11');
-    fireEvent.click(expandBtn);
-    expect(screen.getByRole('button', { name: 'Show less' })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Read context' }));
+      const expandBtn = await screen.findByRole('button', { name: 'Show full chunk' });
+      expect(expandBtn.className).toContain('min-h-11');
+      fireEvent.click(expandBtn);
+      expect(screen.getByRole('button', { name: 'Show less' })).toBeInTheDocument();
 
-    const copyBtn = screen.getByRole('button', { name: 'Copy chunk #0' });
-    expect(copyBtn.className).toContain('min-h-11');
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    fireEvent.click(copyBtn);
-    expect(writeText).toHaveBeenCalledWith(longBody);
-    await vi.waitFor(() => expect(copyBtn).toHaveTextContent('Copied'));
-    await act(() => vi.advanceTimersByTimeAsync(2_000));
-    expect(copyBtn).toHaveTextContent('Copy');
+      const copyBtn = screen.getByRole('button', { name: 'Copy chunk #0' });
+      expect(copyBtn.className).toContain('min-h-11');
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      fireEvent.click(copyBtn);
+      expect(writeText).toHaveBeenCalledWith(longBody);
+      await vi.waitFor(() => expect(copyBtn).toHaveTextContent('Copied'));
+      await act(() => vi.advanceTimersByTimeAsync(2_000));
+      expect(copyBtn).toHaveTextContent('Copy');
+    } finally {
+      restoreClipboard();
+    }
   });
 
   test('supports multi-select source scopes and date presets/custom From-To filters with removable FilterChips', async () => {

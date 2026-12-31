@@ -63,7 +63,10 @@ test('the bar holds only back, Details and the menu, all labelled icon buttons; 
   expect(actions[0]).toHaveAttribute('title', 'Sessions');
   expect(actions[1]).toHaveAttribute('title', 'Details');
   await userEvent.click(within(bar).getByRole('button', { name: 'More actions' }));
-  expect(within(bar).getByRole('menuitem', { name: 'Open on GitHub' })).toHaveAttribute('href', 'https://github.com/fagerbergj/quack/pull/2243');
+  const gh = within(bar).getByRole('menuitem', { name: 'Open on GitHub' });
+  expect(gh).toHaveAttribute('href', 'https://github.com/fagerbergj/quack/pull/2243');
+  expect(gh).toHaveAttribute('target', '_blank');
+  expect(gh).not.toHaveAttribute('download');
 });
 
 test("a contract session shows the catalog's title, a person's rename over the spec's name, and Rename edits that title", async () => {

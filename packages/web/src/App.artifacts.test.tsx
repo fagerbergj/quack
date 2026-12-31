@@ -6,7 +6,7 @@ import { iso, ledgerOf, listed, mountAt, openSession, useAppHarness } from './ap
 import { parseArtifactRoute } from './ArtifactPage.tsx';
 import { artifactHref } from './extension.ts';
 import { CHAT_DEFAULT, CHAT_MIN, clampChat, PANE_MIN, useSplit } from './Split.tsx';
-import { byVersion, FakeSocket, Fail, fetchMock, live, routes, sess, snapshot, stubViewport, view } from './test-harness.ts';
+import { byVersion, FakeSocket, Fail, fetchMock, live, routes, sess, snapshot, stubProp, stubViewport, view } from './test-harness.ts';
 
 useAppHarness();
 
@@ -94,23 +94,27 @@ test('lists artifacts with their check status and failing criteria', async () =>
 
 test('the artifact pane copies the raw content, and its status is an icon with a name, not a word', async () => {
   const writeText = vi.fn(async () => undefined);
-  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
-  (live['ui%3Au1'] ??= {}).artifacts = [{ kind: 'github.review', version: 1, hash: 'h1', content: '# Raw **markdown**', sealedAt: 1, verdict: { passed: true, gatesFailed: [], score: 1, checks: [] } }];
-  const ws = await openSession();
-  ws.frame(snapshot());
-  const section = await screen.findByRole('log', { name: 'Transcript' });
-  await waitFor(() => expect(ledgerOf(section)).toHaveLength(1));
-  fireEvent.click(within(ledgerOf(section)[0]!).getByRole('button', { name: /^Open Review v1/ }));
-  const pane = screen.getByRole('region', { name: 'Review' });
-  const picker = within(pane).getByRole('button', { name: 'Version: v1, passed checks' });
-  expect(picker).toHaveTextContent(/^v1$/);
-  expect(picker).toHaveAttribute('title', 'v1, passed checks');
-  fireEvent.click(within(pane).getByRole('button', { name: 'Copy' }));
-  expect(writeText).toHaveBeenCalledWith('# Raw **markdown**');
-  expect(await within(pane).findByRole('status')).toHaveTextContent('Copied');
-  writeText.mockRejectedValueOnce(new Error('denied'));
-  fireEvent.click(within(pane).getByRole('button', { name: 'Copy' }));
-  await waitFor(() => expect(within(pane).getByRole('status')).toHaveTextContent('Could not copy'));
+  const restoreClipboard = stubProp(navigator, 'clipboard', { writeText });
+  try {
+    (live['ui%3Au1'] ??= {}).artifacts = [{ kind: 'github.review', version: 1, hash: 'h1', content: '# Raw **markdown**', sealedAt: 1, verdict: { passed: true, gatesFailed: [], score: 1, checks: [] } }];
+    const ws = await openSession();
+    ws.frame(snapshot());
+    const section = await screen.findByRole('log', { name: 'Transcript' });
+    await waitFor(() => expect(ledgerOf(section)).toHaveLength(1));
+    fireEvent.click(within(ledgerOf(section)[0]!).getByRole('button', { name: /^Open Review v1/ }));
+    const pane = screen.getByRole('region', { name: 'Review' });
+    const picker = within(pane).getByRole('button', { name: 'Version: v1, passed checks' });
+    expect(picker).toHaveTextContent(/^v1$/);
+    expect(picker).toHaveAttribute('title', 'v1, passed checks');
+    fireEvent.click(within(pane).getByRole('button', { name: 'Copy' }));
+    expect(writeText).toHaveBeenCalledWith('# Raw **markdown**');
+    expect(await within(pane).findByRole('status')).toHaveTextContent('Copied');
+    writeText.mockRejectedValueOnce(new Error('denied'));
+    fireEvent.click(within(pane).getByRole('button', { name: 'Copy' }));
+    await waitFor(() => expect(within(pane).getByRole('status')).toHaveTextContent('Could not copy'));
+  } finally {
+    restoreClipboard();
+  }
 });
 
 test('a non-studio artifact pane starts collapsed on desktop and expands/collapses via the header toggle, close button, or transcript card', async () => {
@@ -317,7 +321,8 @@ test('Artifacts rows show what each kind draws, and the kind filter asks the ser
   const review = await main.findByRole('link', { name: /^Declare requires r#7 1 nit Approved/ });
   expect(within(review).getByRole('img', { name: 'Approved' })).toBeInTheDocument();
   expect(main.getByRole('link', { name: /^Why is it slow\? Cold caches dominate/ })).toBeInTheDocument();
-  expect(main.getByRole('link', { name: /^ui:old \d+:\d\d [AP]M$/ })).toBeInTheDocument();
+  const clock = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(Date.parse(iso(1)));
+  expect(main.getByRole('link', { name: `ui:old ${clock}` })).toBeInTheDocument();
   const rows = () => within(screen.getByRole('main')).getAllByRole('link').filter((l) => l.getAttribute('href')?.includes('/a/'));
   routes[listed('artifacts', 'kind:github\\.review')] = { artifacts: [{ session: 'github:o/r#7', kind: 'github.review', version: 1, hash: 'h', sealedAt: iso(2) }] };
   fireEvent.click(within(screen.getByRole('main')).getByRole('button', { name: 'Filter' }));

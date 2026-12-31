@@ -18,6 +18,7 @@ afterEach(() => {
   forgetContent();
   signInStuck.forget();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 

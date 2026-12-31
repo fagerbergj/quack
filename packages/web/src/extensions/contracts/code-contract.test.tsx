@@ -37,7 +37,8 @@ export declare function start(m: Manifest, ctx?: Context): { stop: () => void };
 export declare const version: string;
 `;
 
-const byName = (name: string) => declarations(dts).decls.find((d) => d.name === name)!;
+const parsed = declarations(dts);
+const byName = (name: string) => parsed.decls.find((d) => d.name === name)!;
 const rows = (name: string) => byName(name).rows.map((r) => `${'  '.repeat(r.depth)}${r.name}: ${r.type}${r.required ? ' *' : ''}`);
 
 test('a type lists its fields with required, docs and inline objects nested under their field', () => {
@@ -65,26 +66,25 @@ test('a function lists its parameters with their @param text, then what it retur
 });
 
 test('constants, unexported types and imports are kept apart', () => {
-  const m = declarations(dts);
-  expect(m.decls.map((d) => `${d.kind} ${d.name}${d.exported ? '' : ' (local)'}`)).toEqual(['type Store', 'type Limits (local)', 'type Manifest', 'type Running', 'function start', 'const version']);
+  expect(parsed.decls.map((d) => `${d.kind} ${d.name}${d.exported ? '' : ' (local)'}`)).toEqual(['type Store', 'type Limits (local)', 'type Manifest', 'type Running', 'function start', 'const version']);
   expect(byName('version').text).toBe('string');
-  expect(m.imports).toEqual([{ from: '@earendil-works/chord/context', names: ['Context'] }]);
+  expect(parsed.imports).toEqual([{ from: '@earendil-works/chord/context', names: ['Context'] }]);
 });
 
 const edgesOf = (v: ReturnType<typeof focusView>) => v.edges.map((e) => `${e.source}.${v.boxes.find((b) => b.decl.name === e.source)!.rows[e.row]!.name}>${e.target}`).sort();
 
 test('the diagram centres on one type: it, what it uses and what uses it, each arrow leaving from the field that names the type', () => {
-  const v = focusView(declarations(dts).decls, 'Manifest');
+  const v = focusView(parsed.decls, 'Manifest');
   expect(v.boxes.map((b) => `${b.decl.name}${b.focus ? '*' : ''}`).sort()).toEqual(['Manifest*', 'Running', 'Store']);
   expect(edgesOf(v)).toEqual(['Manifest.store?:>Store', 'Running.extends>Manifest']);
   expect(v.boxes.find((b) => b.decl.name === 'Store')!.rows.map((r) => `${r.name} ${r.type}`)).toEqual(["| kind: 'sqlite' ", "| kind: 'postgres' "]);
   // Limits is named only inside an inline object, two hops from the focus, so it is not drawn.
-  expect(focusView(declarations(dts).decls, 'Store').boxes.map((b) => b.decl.name).sort()).toEqual(['Manifest', 'Store']);
-  expect(focusView(declarations(dts).decls, 'start').boxes).toEqual([]);
+  expect(focusView(parsed.decls, 'Store').boxes.map((b) => b.decl.name).sort()).toEqual(['Manifest', 'Store']);
+  expect(focusView(parsed.decls, 'start').boxes).toEqual([]);
 });
 
 test('the diagram opens on the root type that names the most others, else the most-named exported type', () => {
-  expect(defaultFocus(declarations(dts).decls)).toBe('Running');
+  expect(defaultFocus(parsed.decls)).toBe('Running');
   const flat = 'export type A = { b: B }; export type B = { n: number }; export type C = { b: B };';
   expect(defaultFocus(declarations(flat).decls)).toBe('A');
   expect(defaultFocus(declarations('export type A = { n: number }; export type B = A; type C = { a: A };').decls)).toBe('B');

@@ -12,6 +12,24 @@ const SCRIPT = join(WEB_ROOT, 'scripts', 'render-preview.mjs');
 const UI_INDEX = join(WEB_ROOT, 'src', 'ui', 'index.ts');
 const MAX_BROWSER_HTML_BYTES = 6 * 1024 * 1024;
 
+type RenderPreviewOpts = {
+  entry: string;
+  out: string;
+  cwd?: string;
+  title?: string;
+  hydrate?: boolean;
+  compileCss?: boolean;
+  wrap?: boolean;
+  exportName?: string;
+  props?: unknown;
+};
+type RenderPreviewResult = { outPath: string; bytes: number; html: string };
+
+// @ts-expect-error untyped .mjs script module
+const { renderPreview } = (await import('../scripts/render-preview.mjs')) as {
+  renderPreview: (opts: RenderPreviewOpts) => Promise<RenderPreviewResult>;
+};
+
 const tempDirs: string[] = [];
 afterEach(() => {
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
@@ -48,7 +66,7 @@ describe('render-preview.mjs', () => {
     const { dir, entry } = makeFixtureDir();
     const out = join(dir, 'artifacts', 'preview.html');
 
-    await execFileAsync(process.execPath, [SCRIPT, entry, out, '--title', 'SSR Preview'], { cwd: dir });
+    await renderPreview({ entry, out, cwd: dir, title: 'SSR Preview' });
     const html = readFileSync(out, 'utf8');
 
     expect(html).toContain('<!doctype html>');
@@ -68,7 +86,7 @@ describe('render-preview.mjs', () => {
     const { dir, entry } = makeFixtureDir();
     const out = join(dir, 'artifacts', 'compiled-css.html');
 
-    await execFileAsync(process.execPath, [SCRIPT, entry, out, '--compile-css', '--title', 'Fresh Checkout'], { cwd: dir });
+    await renderPreview({ entry, out, cwd: dir, compileCss: true, title: 'Fresh Checkout' });
     const html = readFileSync(out, 'utf8');
 
     expect(html).toContain('<title>Fresh Checkout</title>');
@@ -83,11 +101,14 @@ describe('render-preview.mjs', () => {
   it('supports --hydrate to inline the interactive client bundle in production mode without legacy .woff bloat', async () => {
     const { dir, entry } = makeFixtureDir();
     const out = join(dir, 'artifacts', 'hydrated.html');
-
-    await execFileAsync(process.execPath, [SCRIPT, entry, out, '--hydrate', '--title', 'Hydrated Preview'], {
-      cwd: dir,
-      env: { ...process.env, NODE_ENV: 'development' },
-    });
+    const prevEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'development';
+    try {
+      await renderPreview({ entry, out, cwd: dir, hydrate: true, title: 'Hydrated Preview' });
+    } finally {
+      if (prevEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = prevEnv;
+    }
     const html = readFileSync(out, 'utf8');
     const head = html.slice(0, html.indexOf('</head>'));
 
@@ -110,11 +131,7 @@ describe('render-preview.mjs', () => {
     const badgePath = join(WEB_ROOT, 'src', 'ui', 'Badge.tsx');
     const props = JSON.stringify({ tone: 'success', children: 'Checks passed' });
 
-    await execFileAsync(
-      process.execPath,
-      [SCRIPT, badgePath, out, '--export', 'Badge', '--props', props, '--wrap'],
-      { cwd: dir },
-    );
+    await renderPreview({ entry: badgePath, out, cwd: dir, exportName: 'Badge', props, wrap: true });
     const html = readFileSync(out, 'utf8');
 
     expect(html).toContain('<main class="min-h-screen bg-canvas p-4 text-ink">');
@@ -132,11 +149,7 @@ describe('render-preview.mjs', () => {
     const hostile = '<!--<script>alert(1)</script>';
     const props = JSON.stringify({ tone: 'warning', children: hostile });
 
-    await execFileAsync(
-      process.execPath,
-      [SCRIPT, badgePath, out, `--export=Badge`, `--props=${props}`, '--wrap', '--hydrate'],
-      { cwd: dir },
-    );
+    await renderPreview({ entry: badgePath, out, cwd: dir, exportName: 'Badge', props, wrap: true, hydrate: true });
     const html = readFileSync(out, 'utf8');
     const scriptMatch = html.match(/<script>([\s\S]*)<\/script>/i);
 
@@ -150,7 +163,7 @@ describe('render-preview.mjs', () => {
     expect(Buffer.byteLength(html, 'utf8')).toBeLessThan(MAX_BROWSER_HTML_BYTES);
   });
 
-  it('resolves relative entry and output paths from INIT_CWD when invoked from a parent workspace', async () => {
+  it('parses CLI flags (--export=, --props=, --wrap), resolves INIT_CWD relative paths, and exits non-zero on invalid flags or props', async () => {
     const parentDir = mkdtempSync(join(tmpdir(), 'quack-preview-workspace-'));
     tempDirs.push(parentDir);
     const relEntry = join('artifacts', 'review-preview.tsx');
@@ -162,17 +175,18 @@ describe('render-preview.mjs', () => {
       absEntry,
       [
         `import { Badge } from ${JSON.stringify(UI_INDEX)};`,
-        `export function ReviewPreview() { return <Badge tone="info">From workspace</Badge>; }`,
+        `export function ReviewPreview({ label = 'default' }: { label?: string }) { return <Badge tone="info">{label}</Badge>; }`,
       ].join('\n'),
     );
 
-    await execFileAsync(
-      process.execPath,
-      [SCRIPT, relEntry, relOut, '--export', 'ReviewPreview', '--wrap'],
-      { cwd: WEB_ROOT, env: { ...process.env, INIT_CWD: parentDir } },
-    );
+    const props = JSON.stringify({ label: 'From workspace' });
+    const execOpts = { cwd: WEB_ROOT, env: { ...process.env, INIT_CWD: parentDir } };
+    await Promise.all([
+      execFileAsync(process.execPath, [SCRIPT, relEntry, relOut, '--export=ReviewPreview', `--props=${props}`, '--wrap'], execOpts),
+      expect(execFileAsync(process.execPath, [SCRIPT, relEntry, relOut, '--unknown-flag'], execOpts)).rejects.toMatchObject({ code: expect.any(Number) }),
+      expect(execFileAsync(process.execPath, [SCRIPT, relEntry, relOut, '--export=ReviewPreview', '--props={invalid'], execOpts)).rejects.toThrow(/Invalid --props JSON/),
+    ]);
     const html = readFileSync(absOut, 'utf8');
-
     expect(html).toContain('<main class="min-h-screen bg-canvas p-4 text-ink">');
     expect(html).toContain('From workspace');
   });
@@ -183,25 +197,11 @@ describe('render-preview.mjs', () => {
     const out = join(dir, 'out.html');
     const badgePath = join(WEB_ROOT, 'src', 'ui', 'Badge.tsx');
 
-    await expect(
-      execFileAsync(process.execPath, [SCRIPT, badgePath, out, '--export', 'Badge', '--props', '{invalid'], { cwd: dir }),
-    ).rejects.toThrow(/Invalid --props JSON/);
-
-    await expect(
-      execFileAsync(process.execPath, [SCRIPT, badgePath, out, '--export', 'Badge', '--props', '[1,2,3]'], { cwd: dir }),
-    ).rejects.toThrow(/--props must be a JSON object/);
-
-    await expect(
-      execFileAsync(process.execPath, [SCRIPT, badgePath, out, '--export', 'Badge', '--props', 'null'], { cwd: dir }),
-    ).rejects.toThrow(/--props must be a JSON object/);
-
-    await expect(
-      execFileAsync(process.execPath, [SCRIPT, badgePath, out, '--export', 'DoesNotExist'], { cwd: dir }),
-    ).rejects.toThrow(/DoesNotExist/);
-
-    await expect(
-      execFileAsync(process.execPath, [SCRIPT, badgePath, out, '--export', 'DoesNotExist', '--hydrate'], { cwd: dir }),
-    ).rejects.toThrow(/DoesNotExist/);
+    await expect(renderPreview({ entry: badgePath, out, cwd: dir, exportName: 'Badge', props: '{invalid' })).rejects.toThrow(/Invalid --props JSON/);
+    await expect(renderPreview({ entry: badgePath, out, cwd: dir, exportName: 'Badge', props: '[1,2,3]' })).rejects.toThrow(/--props must be a JSON object/);
+    await expect(renderPreview({ entry: badgePath, out, cwd: dir, exportName: 'Badge', props: 'null' })).rejects.toThrow(/--props must be a JSON object/);
+    await expect(renderPreview({ entry: badgePath, out, cwd: dir, exportName: 'DoesNotExist' })).rejects.toThrow(/DoesNotExist/);
+    await expect(renderPreview({ entry: badgePath, out, cwd: dir, exportName: 'DoesNotExist', hydrate: true })).rejects.toThrow(/DoesNotExist/);
   });
 
   it('supports React.memo, React.forwardRef, and --export default in SSR and --hydrate modes', async () => {
@@ -232,25 +232,23 @@ describe('render-preview.mjs', () => {
     ];
 
     await Promise.all(
-      cases.flatMap(({ exportName, label, out }) => {
-        const props = JSON.stringify({ label });
+      cases.map(async ({ exportName, label, out }) => {
         const ssrOut = join(dir, 'artifacts', `${out}-ssr.html`);
-        const hydrateOut = join(dir, 'artifacts', `${out}-hydrate.html`);
-        return [
-          execFileAsync(process.execPath, [SCRIPT, entry, ssrOut, '--export', exportName, '--props', props], { cwd: dir }).then(() => {
-            const html = readFileSync(ssrOut, 'utf8');
-            expect(html).toContain(label);
-            expect(html).not.toContain('<script');
-            expect(Buffer.byteLength(html, 'utf8')).toBeLessThan(MAX_BROWSER_HTML_BYTES);
-          }),
-          execFileAsync(process.execPath, [SCRIPT, entry, hydrateOut, '--export', exportName, '--props', props, '--hydrate'], { cwd: dir }).then(() => {
-            const html = readFileSync(hydrateOut, 'utf8');
-            expect(html).toContain(label);
-            expect(html).toContain('<script>');
-            expect(Buffer.byteLength(html, 'utf8')).toBeLessThan(MAX_BROWSER_HTML_BYTES);
-          }),
-        ];
+        await renderPreview({ entry, out: ssrOut, cwd: dir, exportName, props: JSON.stringify({ label }) });
+        const html = readFileSync(ssrOut, 'utf8');
+        expect(html).toContain(label);
+        expect(html).not.toContain('<script');
+        expect(Buffer.byteLength(html, 'utf8')).toBeLessThan(MAX_BROWSER_HTML_BYTES);
       }),
     );
+
+    for (const { exportName, label, out } of cases) {
+      const hydrateOut = join(dir, 'artifacts', `${out}-hydrate.html`);
+      await renderPreview({ entry, out: hydrateOut, cwd: dir, exportName, props: JSON.stringify({ label }), hydrate: true });
+      const html = readFileSync(hydrateOut, 'utf8');
+      expect(html).toContain(label);
+      expect(html).toContain('<script>');
+      expect(Buffer.byteLength(html, 'utf8')).toBeLessThan(MAX_BROWSER_HTML_BYTES);
+    }
   });
 });

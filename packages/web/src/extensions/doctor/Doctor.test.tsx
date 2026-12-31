@@ -5,7 +5,9 @@ import type { CleanupPreview, DoctorReportData, HealthSnapshot, Signal } from '.
 import { DoctorCard } from './DoctorCard.tsx';
 import { DoctorPage } from './DoctorPage.tsx';
 
-afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); vi.clearAllTimers(); vi.useRealTimers(); vi.restoreAllMocks(); });
+
+const tick = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 
 const nowIso = (deltaMs = 0) => new Date(Date.now() + deltaMs).toISOString();
 
@@ -119,24 +121,31 @@ describe('DoctorPage', () => {
   });
 
   it('supports single-check retest, signal dismissal, and 2-step storage cleanup modal', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     mockDoctorApi();
     render(<DoctorPage />);
-    await waitFor(() => expect(screen.getByText('GitHub deliveries are being rejected')).toBeInTheDocument());
+    await tick();
+    expect(screen.getByText('GitHub deliveries are being rejected')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Retest GitHub App' }));
-    await waitFor(() => expect(screen.queryByText('GitHub deliveries are being rejected')).not.toBeInTheDocument());
+    await tick();
+    expect(screen.queryByText('GitHub deliveries are being rejected')).not.toBeInTheDocument();
 
     const attention = screen.getByRole('region', { name: 'Needs attention' });
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss signal: Model provider "local" rejected credentials' }));
-    await waitFor(() => expect(within(attention).queryByText('Model provider "local" rejected credentials')).not.toBeInTheDocument());
+    await tick();
+    expect(within(attention).queryByText('Model provider "local" rejected credentials')).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Clean up' }));
-    const modal = await screen.findByRole('dialog', { name: 'Clean up storage' });
-    await waitFor(() => expect(within(modal).getByText('run-1')).toHaveAttribute('title', 'eval-sessions/run-1'));
+    await tick();
+    const modal = screen.getByRole('dialog', { name: 'Clean up storage' });
+    expect(within(modal).getByText('run-1')).toHaveAttribute('title', 'eval-sessions/run-1');
     fireEvent.click(within(modal).getByRole('button', { name: 'Continue' }));
     expect(within(modal).getByText('Delete 2 items?')).toBeInTheDocument();
     fireEvent.click(within(modal).getByRole('button', { name: /Delete selected/ }));
-    await waitFor(() => expect(screen.queryByText('Local storage is filling up')).not.toBeInTheDocument());
+    await tick();
+    await tick(400);
+    expect(screen.queryByText('Local storage is filling up')).not.toBeInTheDocument();
   });
 
   it('renders clean All healthy empty state when no checks or signals need attention', async () => {
@@ -152,6 +161,7 @@ describe('DoctorPage', () => {
   });
 
   it('recovers cleanly when Run checks polling fails and re-enables button', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     stubDoctor((url, method) => {
       if (url.includes('apps/doctor/status')) return jsonRes(SAMPLE_SNAPSHOT);
       if (url.includes('apps/doctor/runs') && method === 'POST') return jsonRes({ id: 'run_err', status: 'running', trigger: 'manual', startedAt: nowIso() }, 202);
@@ -159,14 +169,18 @@ describe('DoctorPage', () => {
       return jsonRes({}, 404);
     });
     render(<DoctorPage />);
-    await waitFor(() => expect(screen.getByText('Unhealthy')).toBeInTheDocument());
+    await tick();
+    expect(screen.getByText('Unhealthy')).toBeInTheDocument();
     const runBtn = screen.getByRole('button', { name: 'Run checks' });
     fireEvent.click(runBtn);
-    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('network drop'));
+    await tick();
+    await tick(400);
+    expect(screen.getByRole('alert')).toHaveTextContent('network drop');
     expect(runBtn).not.toBeDisabled();
   });
 
   it('lets users cancel while cleanup preview is scanning and groups large target lists by category', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     let resolvePreview!: (res: Response) => void;
     const confirmedTargetIds: string[][] = [];
     const manyTargets = [
@@ -187,18 +201,20 @@ describe('DoctorPage', () => {
     });
 
     render(<DoctorPage />);
-    await waitFor(() => expect(screen.getByText('Local storage is filling up')).toBeInTheDocument());
+    await tick();
+    expect(screen.getByText('Local storage is filling up')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Clean up' }));
-    const scanningModal = await screen.findByRole('dialog', { name: 'Clean up storage' });
+    const scanningModal = screen.getByRole('dialog', { name: 'Clean up storage' });
     fireEvent.click(within(scanningModal).getByRole('button', { name: 'Cancel' }));
     expect(screen.queryByRole('dialog', { name: 'Clean up storage' })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Clean up' }));
-    const modal = await screen.findByRole('dialog', { name: 'Clean up storage' });
+    const modal = screen.getByRole('dialog', { name: 'Clean up storage' });
     resolvePreview(jsonRes({ id: 'cln_big', checkId: 'runtime.disk', expiresAt: nowIso(600_000), totalBytes: 12_000_000_000, targets: manyTargets }));
+    await tick();
 
-    await waitFor(() => expect(within(modal).getByText(/Completed eval sessions/)).toBeInTheDocument());
+    expect(within(modal).getByText(/Completed eval sessions/)).toBeInTheDocument();
     expect(within(modal).getByText('Old files safe to remove — active sessions are untouched.')).toBeInTheDocument();
     expect(within(modal).getByText(/Stale session workspaces/)).toBeInTheDocument();
     fireEvent.click(within(modal).getByRole('checkbox', { name: /Stale session workspaces/ }));
@@ -206,7 +222,10 @@ describe('DoctorPage', () => {
     fireEvent.click(within(modal).getByRole('button', { name: 'Continue' }));
     expect(within(modal).getByText('Delete 10 items?')).toBeInTheDocument();
     fireEvent.click(within(modal).getByRole('button', { name: /Delete selected/ }));
-    await waitFor(() => expect(confirmedTargetIds).toEqual([manyTargets.slice(0, 10).map((t) => t.id)]));
+    await tick();
+    await tick(400);
+    expect(confirmedTargetIds).toEqual([manyTargets.slice(0, 10).map((t) => t.id)]);
+    expect(screen.queryByText('Local storage is filling up')).not.toBeInTheDocument();
   });
 
   it('retries multiple startup 503 responses with backoff and surfaces an error after exhausting retries', async () => {

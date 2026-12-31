@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { App } from './App.tsx';
 import { goTo, mountAt, openSession, phoneAt, useAppHarness } from './app-test-helpers.tsx';
-import { entry, FakeSocket, fetchMock, live, routes, sess, snapshot, stubViewport } from './test-harness.ts';
+import { entry, FakeSocket, fetchMock, live, routes, sess, snapshot, stubProp, stubViewport } from './test-harness.ts';
 
 useAppHarness();
 
@@ -208,11 +208,18 @@ describe('the session context rail', () => {
   const sealed = (version: number, over: object = {}) => ({ kind: 'github.review', version, hash: `h${version}`, content: '## Takeaway\nx\n\n## Verdict\napprove', sealedAt: Date.parse('2026-11-01T14:00:00Z') + version, verdict: { passed: true, gatesFailed: [], score: 1, checks: [] }, ...over });
   const check = (name: string, status: string, conclusion: string | null) => ({ name, status, conclusion });
   let scrollSpy = vi.fn();
+  let restoreScroll: (() => void) | undefined;
+
+  afterEach(() => {
+    restoreScroll?.();
+    restoreScroll = undefined;
+  });
 
   async function openReview(wide: boolean, over: { checks?: object[]; files?: object[]; artifacts?: object[]; approvals?: object[] } = {}) {
     stubViewport(true, wide);
     scrollSpy = vi.fn();
-    Element.prototype.scrollIntoView = scrollSpy;
+    restoreScroll?.();
+    restoreScroll = stubProp(Element.prototype, 'scrollIntoView', scrollSpy);
     routes['GET /sessions'] = { sessions: [sess('github:o/r#1', { agent: 'reviewer', createdAt: '2026-11-01T13:00:00Z', lastActivity: '2026-11-01T15:00:00Z' })] };
     routes['GET /agents'] = { agents: [{ name: 'reviewer', version: 3, status: 'promoted', model: 'qwen3.8-27b' }] };
     live[key] = {

@@ -72,7 +72,8 @@ test('a schedule is titled by its session, falls back to the agent for a new ses
   expect(await screen.findByRole('link', { name: 'Week 11 recap' })).toHaveAttribute('href', '#/s/sleeper%3AL1%3A11%3Adigest');
   expect(screen.queryByText('sleeper/digest/recap')).toBeNull();
   expect(screen.getByRole('link', { name: 'Weekly plan' })).toHaveAttribute('href', '#/s/weekly');
-  expect(screen.getByText('Every Monday').parentElement).toHaveAttribute('title', expect.stringMatching(/last ran Nov 2/));
+  const expectedLastRun = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date('2026-11-02T14:00:00Z'));
+  expect(screen.getByText('Every Monday').parentElement).toHaveAttribute('title', expect.stringContaining(`last ran ${expectedLastRun}`));
   expect(screen.getByText('2 missed')).toBeInTheDocument();
   expect(screen.getByText('morning-note')).toBeInTheDocument();
   expect(screen.getByText('Every day').parentElement).toHaveAttribute('title', expect.stringMatching(/New session each run/));
@@ -251,6 +252,7 @@ test('a cron schedule says its cadence in a word or two; the time and zone are i
   expect(reveal).toHaveAttribute('aria-expanded', 'true');
   expect(reveal).toHaveAccessibleName('Hide cron expression */15 * * * * (UTC)');
   expect(reveal).toHaveTextContent('*/15 * * * * (UTC)');
+  expect(location.hash).not.toBe('#/s/odd');
 });
 
 test('a DELETE that fails during the tab-close flush is named on the next visit', async () => {
@@ -296,16 +298,6 @@ test('a failure the page showed before a back-forward cache restore is not named
   render(<Automations rows={undefined} />);
   await screen.findByRole('link', { name: 'weekly' });
   expect(screen.queryByRole('alert')).toBeNull();
-});
-
-test('a cron shape with no words opens its expression on a tap, since a tooltip needs a hover', async () => {
-  server([s('odd', { cron: '*/15 * * * *', times: undefined })]);
-  render(<Automations rows={undefined} />);
-  const word = within((await screen.findByRole('link', { name: 'odd' })).closest('li')!).getByText('Repeats');
-  expect(word.tagName).toBe('BUTTON');
-  fireEvent.click(word);
-  expect(word).toHaveTextContent('*/15 * * * * (UTC)');
-  expect(location.hash).not.toBe('#/s/odd');
 });
 
 test('New schedule modal lets the user pick a workflow or agent target and PUTs the matching payload', async () => {
@@ -738,23 +730,26 @@ test('paused banner shows queued count toggle, loads GET /pending on expand, and
 
 test('agenda keeps Paused and No upcoming run items grouped cleanly without interleaving duplicate sections', async () => {
   const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-  stub(() => jsonRes({
-    automations: [
-      s('p1', { cron: '0 8 * * *', times: undefined, enabled: false, nextRun: null }),
-      s('n1', { nextRun: null, enabled: true }),
-      s('p2', { cron: '0 22 * * *', times: undefined, enabled: false, nextRun: null }),
-      s('n2', { nextRun: null, enabled: true }),
-    ],
-  }));
-  render(<Automations rows={undefined} />);
-  const pausedRegions = await screen.findAllByRole('region', { name: 'Paused' });
-  const noRunRegions = screen.getAllByRole('region', { name: 'No upcoming run' });
-  expect(pausedRegions).toHaveLength(1);
-  expect(noRunRegions).toHaveLength(1);
-  expect(within(pausedRegions[0]!).getAllByRole('link').map((l) => l.textContent)).toEqual(['p1', 'p2']);
-  expect(within(noRunRegions[0]!).getAllByRole('link').map((l) => l.textContent)).toEqual(['n1', 'n2']);
-  expect(errSpy).not.toHaveBeenCalled();
-  errSpy.mockRestore();
+  try {
+    stub(() => jsonRes({
+      automations: [
+        s('p1', { cron: '0 8 * * *', times: undefined, enabled: false, nextRun: null }),
+        s('n1', { nextRun: null, enabled: true }),
+        s('p2', { cron: '0 22 * * *', times: undefined, enabled: false, nextRun: null }),
+        s('n2', { nextRun: null, enabled: true }),
+      ],
+    }));
+    render(<Automations rows={undefined} />);
+    const pausedRegions = await screen.findAllByRole('region', { name: 'Paused' });
+    const noRunRegions = screen.getAllByRole('region', { name: 'No upcoming run' });
+    expect(pausedRegions).toHaveLength(1);
+    expect(noRunRegions).toHaveLength(1);
+    expect(within(pausedRegions[0]!).getAllByRole('link').map((l) => l.textContent)).toEqual(['p1', 'p2']);
+    expect(within(noRunRegions[0]!).getAllByRole('link').map((l) => l.textContent)).toEqual(['n1', 'n2']);
+    expect(errSpy).not.toHaveBeenCalled();
+  } finally {
+    errSpy.mockRestore();
+  }
 });
 
 test('RunHistory clears nextPageToken immediately when status filter changes so Load more cannot reuse the old cursor', async () => {

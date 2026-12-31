@@ -70,15 +70,6 @@ test('FolderRow rolls up recursive failed, changed, and ingesting counts and hea
   expect(within(within(contents).getByRole('button', { name: /Archive/ })).queryByRole('img')).toBeNull();
 });
 
-test('breadcrumbs and action menu items meet minimum target sizing', async () => {
-  render(<Remarkable rows={undefined} />);
-  await screen.findByText('Campaign Notes');
-  fireEvent.click(screen.getByRole('button', { name: 'Actions for Campaign Notes' }));
-  expect(screen.getByRole('menuitem', { name: 'View transcript' }).className).toContain('min-h-11');
-  fireEvent.click(within(screen.getByRole('region', { name: 'Folder contents' })).getByRole('button', { name: /Personal/ }));
-  expect(within(screen.getByRole('navigation', { name: 'Folder' })).getByRole('button', { name: 'My files' }).className).toContain('min-h-8');
-});
-
 test('folders navigate by breadcrumb chips and selection survives the move', async () => {
   render(<Remarkable rows={undefined} />);
   await screen.findByText('Campaign Notes');

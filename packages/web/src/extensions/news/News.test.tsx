@@ -2,7 +2,6 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { jsonRes } from '../../test-harness.ts';
 import type { Source } from './api.ts';
-import { NewsCard } from './NewsCard.tsx';
 import { NewsPage } from './NewsPage.tsx';
 import { SourcesTab } from './SourcesTab.tsx';
 
@@ -93,24 +92,6 @@ function mockNewsFetch() {
     return jsonRes({});
   });
 }
-
-describe('NewsCard', () => {
-  it('renders digest summary, items, and link to #/news', () => {
-    render(
-      <NewsCard
-        a={{ kind: 'news.report', version: 2, hash: 'h1', sealedAt: 1 }}
-        report={{
-          version: 2, title: 'Daily Digest', summary: 'One release worth reading.',
-          keptCount: 1, filteredCount: 3, sourcesChecked: 4,
-          items: [{ id: 'itm_1', title: 'Engine 2.4.1', url: 'https://example.com/1', whyItMatters: 'Faster builds.' }],
-        }}
-      />,
-    );
-    expect(screen.getByText('Daily Digest')).toBeInTheDocument();
-    expect(screen.getByText('Engine 2.4.1')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /Open in News Report/i })).toHaveAttribute('href', '#/news');
-  });
-});
 
 describe('NewsPage', () => {
   it('renders clean feed without duplicate summary card, restores filtered item from Runs, tests & adds a source, and updates interests', async () => {

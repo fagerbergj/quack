@@ -60,16 +60,19 @@ test('coming back to a clean page after a deploy reloads it at once', async () =
 
 test('a dirty draft defers the reload to the next time the page is hidden and clean', async () => {
   const draft = document.body.appendChild(Object.assign(document.createElement('textarea'), { value: 'not sent yet' }));
-  const { reload, hello } = await mount();
-  await hello('new');
-  await turn('visible');
-  expect(reload).not.toHaveBeenCalled();
-  await turn('hidden');
-  expect(reload).not.toHaveBeenCalled();
-  draft.value = '';
-  await turn('hidden');
-  expect(reload).toHaveBeenCalledOnce();
-  draft.remove();
+  try {
+    const { reload, hello } = await mount();
+    await hello('new');
+    await turn('visible');
+    expect(reload).not.toHaveBeenCalled();
+    await turn('hidden');
+    expect(reload).not.toHaveBeenCalled();
+    draft.value = '';
+    await turn('hidden');
+    expect(reload).toHaveBeenCalledOnce();
+  } finally {
+    draft.remove();
+  }
 });
 
 test('a visible clean page reloads as the hello names a new build, and never for the same build', async () => {

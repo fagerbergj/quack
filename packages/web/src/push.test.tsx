@@ -7,7 +7,7 @@ import { answerQuestion, decideApproval } from './api.ts';
 import { navigation, signInStuck } from './auth.ts';
 import { askTag, syncNotifications } from './notifications.ts';
 import { NotificationsSetting } from './NotificationsSetting.tsx';
-import { jsonRes } from './test-harness.ts';
+import { jsonRes, stubProp } from './test-harness.ts';
 
 const source = readFileSync(resolve(__dirname, '../public/sw.js'), 'utf8');
 type ShownNote = [string, { body: string; tag?: string; actions?: Array<{ action: string; title: string }>; data: { url: string; tag?: string; session?: string; ask?: { id: string; type: string } } }];
@@ -115,8 +115,14 @@ test('a click opens the session when no window is open or the window cannot navi
   expect([none.opened, stuck.opened]).toEqual([['https://q.example/v1/#/s/x'], ['https://q.example/v1/#/s/x']]);
 });
 
+let restoreServiceWorker: (() => void) | undefined;
+const stubServiceWorker = (value: object) => {
+  restoreServiceWorker?.();
+  restoreServiceWorker = stubProp(navigator, 'serviceWorker', value);
+};
+
 beforeEach(() => { sessionStorage.clear(); signInStuck.forget(); vi.spyOn(navigation, 'reload').mockImplementation(() => {}); });
-afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+afterEach(() => { restoreServiceWorker?.(); restoreServiceWorker = undefined; vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 test('Settings tells a Safari tab on iPhone to install instead of offering a toggle', async () => {
   vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)');
@@ -138,7 +144,7 @@ function settings(server: Fetch, browser: Browser = {}) {
   vi.stubGlobal('PushManager', class {});
   vi.stubGlobal('Notification', { permission: browser.subscribed ? 'granted' : 'default', requestPermission: async () => 'granted' });
   const reg = { pushManager };
-  Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: { getRegistration: async () => (browser.register ? undefined : reg), register: browser.register, ready: Promise.resolve(reg) } });
+  stubServiceWorker({ getRegistration: async () => (browser.register ? undefined : reg), register: browser.register, ready: Promise.resolve(reg) });
   const calls: Array<[string, RequestInit | undefined]> = [];
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => (url.startsWith('push/') ? (calls.push([url, init]), server(url, init)) : jsonRes({ models: [] })));
   render(<NotificationsSetting />);
@@ -227,7 +233,7 @@ test('approving or answering in the app dismisses the matching OS notification, 
     { tag: askTag('s2', 'a2'), data: { session: 's2', ask: { id: 'a2', type: 'approval' } }, close: vi.fn() },
     { tag: 'report:s1:review:1', data: { session: 's1' }, close: vi.fn() },
   ];
-  Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: { getRegistration: async () => ({ getNotifications: async () => notes }) } });
+  stubServiceWorker({ getRegistration: async () => ({ getNotifications: async () => notes }) });
   vi.stubGlobal('fetch', ok);
 
   await decideApproval('s1', 'a1', 'approve');

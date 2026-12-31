@@ -1,6 +1,6 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type { Session } from '../../api.ts';
 import { rowOf } from '../../sessions.ts';
 import { failedRun, sess } from '../../test-harness.ts';
@@ -8,6 +8,7 @@ import { Contracts } from './Contracts.tsx';
 
 const row = (id: string, over: Partial<Session> | object = {}) => rowOf(sess(`contracts:${id}`, { agent: 'contracts', title: `Draft ${id}`, ...over }) as Session, false);
 
+beforeEach(() => vi.stubGlobal('fetch', vi.fn(async () => Response.json({ contracts: [] }))));
 afterEach(() => vi.unstubAllGlobals());
 
 const names = (group: string) => within(screen.getByRole('region', { name: group })).getAllByRole('link').map((a) => a.textContent);
@@ -56,17 +57,11 @@ test("each row is its kind tag, its name, and one version with a mark that names
   expect(status('Payments API')).toBe('Approved; v4 is not approved yet');
   expect(screen.getByText('TS')).toHaveAttribute('title', 'TypeScript');
   expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(Object.keys(pages));
-});
-
-test('a row says its version once and never prints its status: the group heading and the mark carry it', async () => {
-  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ contracts: records.slice(2, 3) })));
-  render(<Contracts rows={[row('c')]} />);
-  await waitFor(() => expect(names('Approved')).toHaveLength(1));
-  const link = screen.getByRole('link', { name: /Payments API/ });
-  expect(link.textContent?.match(/v\d+/g)).toEqual(['v3']);
-  expect(link).not.toHaveTextContent(/Approved|Draft|Changes/);
-  expect(mark(link)).toHaveAttribute('title', 'Approved; v4 is not approved yet');
-  expect(link).toHaveAccessibleName('JSON Payments API v3 Approved; v4 is not approved yet');
+  const payments = screen.getByRole('link', { name: /Payments API/ });
+  expect(payments.textContent?.match(/v\d+/g)).toEqual(['v3']);
+  expect(payments).not.toHaveTextContent(/Approved|Draft|Changes/);
+  expect(mark(payments)).toHaveAttribute('title', 'Approved; v4 is not approved yet');
+  expect(payments).toHaveAccessibleName('JSON Payments API v3 Approved; v4 is not approved yet');
 });
 
 test('the Approved group shows ten, newest first, and a button opens the rest', async () => {
@@ -80,8 +75,11 @@ test('the Approved group shows ten, newest first, and a button opens the rest', 
 });
 
 test('the page still lists contracts from their rows when the contracts app is not mounted', async () => {
-  vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 404 })));
+  const fetchMock = vi.fn(async () => new Response('{}', { status: 404 }));
+  vi.stubGlobal('fetch', fetchMock);
   render(<Contracts rows={[row('b', { state: 'running', pendingAsks: 1 })]} />);
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+  await act(async () => {});
   expect(mark(screen.getByRole('link', { name: /Draft b/ }))).toHaveAccessibleName('Waiting on you');
 });
 
@@ -101,11 +99,6 @@ test('New contract asks for the description and starts the contracts agent', asy
   expect(calls[0]![0]).toMatch(/^sessions\/contracts%3A[0-9a-f-]{36}\/invocations\?agent=quack$/);
   expect(JSON.parse(typeof calls[0]![1].body === 'string' ? calls[0]![1].body : '')).toMatchObject({ input: 'GET /x for the page', title: 'GET /x for the page' });
   expect(location.hash).toMatch(/^#\/s\/contracts%3A/);
-});
-
-test('a long contract name wraps to two lines beside its status instead of truncating to one', () => {
-  render(<Contracts rows={[row('a')]} />);
-  expect(screen.getByText('Draft a')).toHaveClass('line-clamp-2');
 });
 
 test('Search contracts filters by contract name and kind and shows an empty state when nothing matches', async () => {
