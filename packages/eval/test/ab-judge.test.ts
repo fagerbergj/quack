@@ -614,19 +614,31 @@ test('createVisualRenderer caches PNGs on disk, deduplicates in-flight renders, 
     await peerRenderer({ html: rawPeerHtml, viewports: ['desktop'], colorSchemes: ['dark'] });
     assert.equal(peerCalls, 1, 'second identical peer render should hit disk cache');
 
-    // createEvalApp only selects browser peerFetch when deployment.extensions.browser.settings.url is configured.
-    let unconfiguredPeerHits = 0;
-    const appUnconfigured = h.app({
-      deployment: { providers: {}, extensions: { browser: {} } } as never,
-      peerFetch: () => async () => { unconfiguredPeerHits++; return new Response('down', { status: 503 }); },
-    }, { models, readAbOutput: async (k) => `<!doctype html><html><body><div>${k}</div></body></html>` });
-    const { runs: [u1, u2] } = seedStoreRuns(appUnconfigured.store);
-    const unconfRes = await evalReq<{ errors?: number }>(appUnconfigured, 'POST', '/ab', {
-      leftRunId: u1!.id, rightRunId: u2!.id, caseId: 'case-1',
-      judgeModel: { provider: jm.provider, modelId: jm.id }, evaluationMode: 'visual', positionSwap: false,
-    });
-    assert.equal(unconfRes.status, 201);
-    assert.equal(unconfiguredPeerHits, 0, 'unconfigured browser extension must not hijack local Chromium fallback');
+    // resolveVisualRenderer only selects browser peerFetch when deployment.extensions.browser.settings.url is configured
+    // (tested directly so CI runners with google-chrome installed never spawn real headless Chromium during unit tests).
+    const { resolveVisualRenderer } = await import('../src/app.ts');
+    let peerFactoryCalls = 0;
+    let peerFetchHits = 0;
+    const stubCtx = (browserExt: Record<string, unknown>) => ({
+      dbPath: ':memory:',
+      env: {},
+      deployment: { providers: {}, extensions: { browser: browserExt } },
+      peerFetch: () => {
+        peerFactoryCalls++;
+        return async () => {
+          peerFetchHits++;
+          return new Response(JSON.stringify({ captures: [{ data: Buffer.concat([PNG_HDR, Buffer.from('peer2')]).toString('base64') }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+        };
+      },
+    }) as never;
+    assert.equal(resolveVisualRenderer({}, stubCtx({})), undefined, 'unconfigured browser extension must not hijack local Chromium fallback');
+    assert.equal(resolveVisualRenderer({}, stubCtx({ settings: { url: '   ' } })), undefined, 'blank browser url must not select peer renderer');
+    assert.equal(peerFactoryCalls, 0);
+    const configuredPeer = resolveVisualRenderer({}, stubCtx({ settings: { url: 'http://crawl4ai:11235' } }));
+    assert.ok(configuredPeer, 'configured browser.settings.url should select peer renderer');
+    assert.equal(peerFactoryCalls, 1);
+    await configuredPeer!({ html: '<!doctype html><html><body>peer-cfg</body></html>', viewports: ['desktop'], colorSchemes: ['light'] });
+    assert.equal(peerFetchHits, 1);
   } finally {
     rmSync(cacheDir, { recursive: true, force: true });
   }

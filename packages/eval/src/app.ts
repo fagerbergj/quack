@@ -120,7 +120,8 @@ function resolveSessionsDir(settings: EvalSettings, dbPath: string): string | un
   return settings.sessionsDir ?? (dbPath === ':memory:' ? undefined : join(blobDirFor(dbPath)!, '..', 'eval-sessions'));
 }
 
-function resolveVisualRenderer(settings: EvalSettings, ctx: AppContext, deps: EvalAppDeps): VisualRenderer | undefined {
+/** Selects the configured visual screenshot renderer (explicit dep, direct Crawl4AI URL, or sibling browser peer), else undefined for local fallback. */
+export function resolveVisualRenderer(settings: EvalSettings, ctx: AppContext, deps: EvalAppDeps = {}): VisualRenderer | undefined {
   if (deps.renderVisual) return deps.renderVisual;
   const cacheDir = ctx.dbPath === ':memory:' ? undefined : join(blobDirFor(ctx.dbPath)!, '..', 'eval-visual-cache');
   if (settings.visualRendererUrl) {
