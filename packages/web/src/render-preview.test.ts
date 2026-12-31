@@ -197,4 +197,54 @@ describe('render-preview.mjs', () => {
       execFileAsync(process.execPath, [SCRIPT, badgePath, out, '--export', 'DoesNotExist', '--hydrate'], { cwd: dir }),
     ).rejects.toThrow(/DoesNotExist/);
   });
+
+  it('supports React.memo, React.forwardRef, and --export default in SSR and --hydrate modes', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'quack-preview-exotic-'));
+    tempDirs.push(dir);
+    const entry = join(dir, 'exotic.tsx');
+    writeFileSync(
+      entry,
+      [
+        `import { forwardRef, memo } from 'react';`,
+        `import { Badge } from ${JSON.stringify(UI_INDEX)};`,
+        `export const MemoBadge = memo(function MemoBadge({ label = 'Memoized' }: { label?: string }) {`,
+        `  return <Badge tone="info">{label}</Badge>;`,
+        `});`,
+        `export const ForwardBadge = forwardRef<HTMLDivElement, { label?: string }>(function ForwardBadge({ label = 'Forwarded' }, ref) {`,
+        `  return <div ref={ref}><Badge tone="success">{label}</Badge></div>;`,
+        `});`,
+        `export default function DefaultBadge({ label = 'Default Export' }: { label?: string }) {`,
+        `  return <Badge tone="warning">{label}</Badge>;`,
+        `}`,
+      ].join('\n'),
+    );
+
+    const cases = [
+      { exportName: 'MemoBadge', label: 'Memo Props', out: 'memo' },
+      { exportName: 'ForwardBadge', label: 'Forward Props', out: 'forward' },
+      { exportName: 'default', label: 'Default Props', out: 'default' },
+    ];
+
+    await Promise.all(
+      cases.flatMap(({ exportName, label, out }) => {
+        const props = JSON.stringify({ label });
+        const ssrOut = join(dir, 'artifacts', `${out}-ssr.html`);
+        const hydrateOut = join(dir, 'artifacts', `${out}-hydrate.html`);
+        return [
+          execFileAsync(process.execPath, [SCRIPT, entry, ssrOut, '--export', exportName, '--props', props], { cwd: dir }).then(() => {
+            const html = readFileSync(ssrOut, 'utf8');
+            expect(html).toContain(label);
+            expect(html).not.toContain('<script');
+            expect(Buffer.byteLength(html, 'utf8')).toBeLessThan(MAX_BROWSER_HTML_BYTES);
+          }),
+          execFileAsync(process.execPath, [SCRIPT, entry, hydrateOut, '--export', exportName, '--props', props, '--hydrate'], { cwd: dir }).then(() => {
+            const html = readFileSync(hydrateOut, 'utf8');
+            expect(html).toContain(label);
+            expect(html).toContain('<script>');
+            expect(Buffer.byteLength(html, 'utf8')).toBeLessThan(MAX_BROWSER_HTML_BYTES);
+          }),
+        ];
+      }),
+    );
+  });
 });

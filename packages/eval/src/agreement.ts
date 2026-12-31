@@ -260,17 +260,24 @@ function resolvedHumanCount(
   filterMod: Modality | undefined,
 ): number {
   if (!filterMod) return humanByKey.size;
-  const resolved = new Map<string, Modality>();
-  for (const [k, h] of humanByKey) resolved.set(k, h.modality);
+  const llmModsByKey = new Map<string, Set<Modality>>();
   for (const { entries } of llmByJudge.values()) {
     for (const [subKey, entry] of entries) {
       const baseKey = subKey.slice(0, subKey.lastIndexOf('\0'));
-      const cur = resolved.get(baseKey);
-      if (cur === 'prose' && entry.modality !== 'prose') resolved.set(baseKey, entry.modality);
+      let mods = llmModsByKey.get(baseKey);
+      if (!mods) { mods = new Set(); llmModsByKey.set(baseKey, mods); }
+      mods.add(entry.modality);
     }
   }
   let count = 0;
-  for (const mod of resolved.values()) if (mod === filterMod) count++;
+  for (const [k, h] of humanByKey) {
+    if (h.modality !== 'prose') {
+      if (h.modality === filterMod) count++;
+    } else {
+      const mods = llmModsByKey.get(k);
+      if (mods ? mods.has(filterMod) : filterMod === 'prose') count++;
+    }
+  }
   return count;
 }
 

@@ -242,7 +242,7 @@ async function spawnAndDrive(body: AgentCaseBody, env: Record<string, string>, s
   const deadline = started + (environment.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   const child = spawn(process.execPath, [deps.runtimePath ?? DEFAULT_RUNTIME], { env: fullEnv, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
   const onAbort = () => void stopChild(child, ABORT_STOP_GRACE_MS);
-  if (signal?.aborted) onAbort(); else signal?.addEventListener('abort', onAbort, { once: true });
+  signal?.addEventListener('abort', onAbort, { once: true });
   let stderr = '';
   child.stderr?.on('data', (d) => (stderr = (stderr + d).slice(-2000)));
   const answered: Answered[] = [];
