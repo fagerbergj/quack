@@ -3,12 +3,15 @@ import { num as schemaNum, obj, oneOf, opt, str } from '@earendil-works/pi-schem
 import { HttpError, mapLimit, parseModelRef, unprocessable, withGenerationGate } from '@quack/sdk';
 import { resolveEvalSessionDir } from './agent-runner.ts';
 import { extractDeliveredArtifact, selectSessionArtifact } from './trial-artifact.ts';
-import { abWinnerToArena, arenaWinnerToAb, deriveArenaWinner, TIE_DEAD_ZONE } from './bradley-terry.ts';
+import { abWinnerToArena, arenaWinnerToAb, deriveArenaWinner, scoreFromPreference, TIE_DEAD_ZONE } from './bradley-terry.ts';
 import { inferModality } from './modality.ts';
 import { abWinRateOf, modelKey, round } from './rates.ts';
 import { readSession } from './record.ts';
 import type { EvalStore } from './store.ts';
-import { compileTasteGuidance, filterTasteForModality, type CompiledTasteGuidance } from './taste-profile.ts';
+import {
+  buildLlmModalityMap, compileTasteGuidance, FEW_SHOT_INTRO, FEW_SHOT_MAX_CHARS, FEW_SHOT_MAX_EXEMPLARS,
+  filterTasteForModality, formatFewShotEntry, rankFewShotCandidates, type CompiledTasteGuidance,
+} from './taste-profile.ts';
 import type {
   AbAgreement,
   AbJobProgress,
@@ -27,6 +30,7 @@ import type {
   ArenaWinner,
   ArtifactKind,
   EvalCase,
+  EvalRun,
   EvalTrial,
   EvaluationMode,
   JudgeKind,
@@ -311,11 +315,14 @@ async function classifyPairPass(models: MutableModels, classifier: ResolvedClass
   }
 }
 
-function buildSystemPrompt(taste?: CompiledTasteGuidance, visualMode = false): string {
+function buildSystemPrompt(taste?: CompiledTasteGuidance, visualMode = false, fewShotText?: string): string {
   const parts = [BASE_SYSTEM_PROMPT];
   if (visualMode) parts.push('Evaluate the rendered UI screenshots (desktop/mobile, light/dark) as a user sees them — do not assume raw HTML.');
   if (taste?.guidanceText) {
     parts.push(`Apply the user's Taste Constitution (v${taste.version}, ${taste.scope}) as the primary rubric; do not reward extra verbosity, filler, or nitpick breadth that violates it:\n${taste.guidanceText}`);
+  }
+  if (fewShotText?.trim()) {
+    parts.push(`${FEW_SHOT_INTRO}\n${fewShotText.trim()}`);
   }
   return parts.join('\n\n');
 }
@@ -353,14 +360,14 @@ function buildVisualPromptParts(
 
 async function judgeLlmPass(
   models: MutableModels, judge: ResolvedLlm, taskPrompt: string, outA: string, outB: string,
-  reasoning: ThinkingLevel | 'off', taste: CompiledTasteGuidance | undefined,
+  reasoning: ThinkingLevel | 'off', taste: CompiledTasteGuidance | undefined, fewShotText: string | undefined,
   visual?: { capturesA: VisualCapture[]; capturesB: VisualCapture[] }, signal?: AbortSignal,
 ) {
   const content: string | Array<TextContent | ImageContent> = visual
     ? buildVisualPromptParts(taskPrompt, visual.capturesA, visual.capturesB)
     : [taskPrompt, '', '=== CANDIDATE A ===', truncate(outA, outputCapFor(judge.model)), '', '=== CANDIDATE B ===', truncate(outB, outputCapFor(judge.model)), '', 'Call record_verdict with winner ("A", "B", or "TIE"), optional score in [-1, 1], and a concise reason.'].join('\n');
   const reply = await withGenerationGate(judge.ref.provider, judge.ref.modelId, signal, () => models.completeSimple(judge.model, {
-    systemPrompt: buildSystemPrompt(taste, Boolean(visual)),
+    systemPrompt: buildSystemPrompt(taste, Boolean(visual), fewShotText),
     messages: [{ role: 'user', content, timestamp: Date.now() }],
     tools: [VERDICT_TOOL],
   }, { signal, ...(reasoning !== 'off' && { reasoning }) }));
@@ -370,14 +377,135 @@ async function judgeLlmPass(
   return verdict;
 }
 
+type LoadedOutput = { text?: string; artifactKey?: string; missingSession?: boolean };
+type CachedOutput = { ok: true; value: LoadedOutput } | { ok: false; error: unknown };
+
+function createOutputCache(rawLoad: (trial: EvalTrial | undefined, evalCase: EvalCase | undefined) => Promise<LoadedOutput>) {
+  const outputCache = new Map<string, Promise<CachedOutput>>();
+  const loadCached = (trial: EvalTrial | undefined, evalCase: EvalCase | undefined): Promise<CachedOutput> => {
+    if (!trial) return Promise.resolve({ ok: true, value: {} });
+    const existing = outputCache.get(trial.id);
+    if (existing) return existing;
+    const pending = rawLoad(trial, evalCase).then(
+      (value): CachedOutput => ({ ok: true, value }),
+      (error): CachedOutput => ({ ok: false, error }),
+    );
+    outputCache.set(trial.id, pending);
+    return pending;
+  };
+  return {
+    loadOrThrow: async (trial: EvalTrial | undefined, evalCase: EvalCase | undefined): Promise<LoadedOutput> => {
+      const res = await loadCached(trial, evalCase);
+      if (!res.ok) throw res.error;
+      return res.value;
+    },
+    loadSafe: async (trial: EvalTrial | undefined, evalCase: EvalCase | undefined): Promise<LoadedOutput | undefined> => {
+      const res = await loadCached(trial, evalCase);
+      return res.ok ? res.value : undefined;
+    },
+  };
+}
+
+function exemplarTaskLabel(evalCase: EvalCase | undefined, fallbackId: string): string {
+  const title = evalCase?.title?.trim();
+  const inputs = evalCase?.track === 'agent' ? (evalCase.body as AgentCaseBody).inputs?.filter((s) => s.trim()) : undefined;
+  const firstPrompt = inputs?.[0]?.trim();
+  if (title && firstPrompt && title !== firstPrompt) return `${title} — ${firstPrompt}`;
+  return title || firstPrompt || fallbackId;
+}
+
+function preferredDatasetForTaste(store: EvalStore, taste: CompiledTasteGuidance, defaultDatasetId: string): string | undefined {
+  if (taste.scope !== 'suite') return undefined;
+  const suite = taste.suiteId ? (store.getSuite(taste.suiteId) ?? store.getSuiteByName(taste.suiteId)) : undefined;
+  return suite?.datasetId ?? defaultDatasetId;
+}
+
+function createFewShotLoader(
+  store: EvalStore,
+  initialRuns: EvalRun[],
+  initialTrials: Map<string, Map<string, EvalTrial>>,
+  initialCases: Map<string, Map<string, EvalCase>>,
+  loadSafe: (trial: EvalTrial | undefined, evalCase: EvalCase | undefined) => Promise<LoadedOutput | undefined>,
+  defaultDatasetId: string,
+) {
+  const runCache = new Map<string, EvalRun | undefined>(initialRuns.map((r) => [r.id, r]));
+  const trialsCache = new Map<string, Map<string, EvalTrial>>(initialTrials);
+  const casesCache = new Map<string, Map<string, EvalCase>>(initialCases);
+  let humanVotes: AbPreference[] | undefined;
+  let llmModalities: Map<string, Modality> | undefined;
+
+  const getRunCached = (runId: string): EvalRun | undefined => {
+    if (!runCache.has(runId)) runCache.set(runId, store.getRun(runId));
+    return runCache.get(runId);
+  };
+  const getTrialCached = (runId: string, caseId: string): EvalTrial | undefined => {
+    let byCase = trialsCache.get(runId);
+    if (!byCase) {
+      byCase = new Map<string, EvalTrial>();
+      for (const t of store.listTrials(runId)) if (t.repeatIndex === 0 || !byCase.has(t.caseId)) byCase.set(t.caseId, t);
+      trialsCache.set(runId, byCase);
+    }
+    return byCase.get(caseId);
+  };
+  const getCaseCached = (run: EvalRun, caseId: string): EvalCase | undefined => {
+    const key = `${run.datasetId}:${run.datasetVersion}`;
+    let byId = casesCache.get(key);
+    if (!byId) {
+      byId = new Map(store.getVersionCases(run.datasetId, run.datasetVersion).map((c) => [c.id, c]));
+      casesCache.set(key, byId);
+    }
+    return byId.get(caseId);
+  };
+  const loadExemplar = async (pref: AbPreference): Promise<{ task: string; winText: string; loseText: string } | undefined> => {
+    const [winRunId, loseRunId] = scoreFromPreference(pref) < 0 ? [pref.leftRunId, pref.rightRunId] : [pref.rightRunId, pref.leftRunId];
+    const [winRun, loseRun] = [getRunCached(winRunId), getRunCached(loseRunId)];
+    if (!winRun || !loseRun) return undefined;
+    const evalCase = getCaseCached(winRun, pref.caseId) ?? getCaseCached(loseRun, pref.caseId);
+    const [winOut, loseOut] = await Promise.all([
+      loadSafe(getTrialCached(winRunId, pref.caseId), evalCase),
+      loadSafe(getTrialCached(loseRunId, pref.caseId), evalCase),
+    ]);
+    if (!winOut?.text?.trim() || !loseOut?.text?.trim()) return undefined;
+    return { task: exemplarTaskLabel(evalCase, pref.caseId), winText: winOut.text, loseText: loseOut.text };
+  };
+
+  return async (excludeCaseId: string, modality: Modality, taste: CompiledTasteGuidance): Promise<string | undefined> => {
+    if (!humanVotes) {
+      humanVotes = store.listPreferences({ source: 'human' });
+      llmModalities = buildLlmModalityMap(store.listPreferences({ source: 'llm' }));
+    }
+    const ranked = rankFewShotCandidates(humanVotes, llmModalities!, {
+      excludeCaseId, modality, preferredDatasetId: preferredDatasetForTaste(store, taste, defaultDatasetId),
+    });
+    const budget = FEW_SHOT_MAX_CHARS - FEW_SHOT_INTRO.length - 1;
+    const blocks: string[] = [];
+    const seenCases = new Set<string>();
+    let total = 0;
+    for (const pref of ranked) {
+      if (blocks.length >= FEW_SHOT_MAX_EXEMPLARS) break;
+      if (seenCases.has(pref.caseId)) continue;
+      const loaded = await loadExemplar(pref);
+      if (!loaded) continue;
+      const entry = formatFewShotEntry(blocks.length + 1, loaded.task, pref, loaded.winText, loaded.loseText);
+      const sep = blocks.length > 0 ? 2 : 0;
+      if (total + sep + entry.length > budget) break;
+      blocks.push(entry);
+      total += sep + entry.length;
+      seenCases.add(pref.caseId);
+    }
+    return blocks.length ? blocks.join('\n\n') : undefined;
+  };
+}
+
 type CaseJudgePlan = {
   caseId: string; title: string; taskPrompt: string; evalCase?: EvalCase;
   datasetId: string; leftRunId: string; rightRunId: string;
   leftTrial?: EvalTrial; rightTrial?: EvalTrial;
   requestedJudge: JudgeRef; primaryLlm?: ResolvedLlm; primaryClassifier?: ResolvedClassifier; decisionClassifier?: ResolvedClassifier;
   positionSwap: boolean; evaluationMode: EvaluationMode; visualReq?: VisualEvaluationRequest;
-  taste?: CompiledTasteGuidance; jmKey: string; reasoning: ThinkingLevel | 'off';
-  loadOutput: (trial: EvalTrial | undefined, evalCase: EvalCase | undefined) => Promise<{ text?: string; artifactKey?: string; missingSession?: boolean }>;
+  taste?: CompiledTasteGuidance; fewShotText?: string; jmKey: string; reasoning: ThinkingLevel | 'off';
+  loadOutput: (trial: EvalTrial | undefined, evalCase: EvalCase | undefined) => Promise<LoadedOutput>;
+  loadFewShot?: (caseId: string, modality: Modality, taste: CompiledTasteGuidance) => Promise<string | undefined>;
   deps: BlindAbDeps;
 };
 
@@ -457,7 +585,7 @@ async function runLlmEvaluation(
 ): Promise<EvalOutcome> {
   const vis = mode === 'visual' ? await captureVisualPair(plan, outL, outR) : { effectiveMode: mode, visualMeta: null };
   const pass = (a: string, b: string, swap: boolean) => judgeLlmPass(
-    plan.deps.models, llm, plan.taskPrompt, a, b, plan.reasoning, plan.taste,
+    plan.deps.models, llm, plan.taskPrompt, a, b, plan.reasoning, plan.taste, plan.fewShotText,
     vis.caps ? { capturesA: swap ? vis.caps.capturesR : vis.caps.capturesL, capturesB: swap ? vis.caps.capturesL : vis.caps.capturesR } : undefined,
     plan.deps.signal,
   );
@@ -557,7 +685,13 @@ async function evaluateCasePlan(plan: CaseJudgePlan): Promise<AbJudgeCaseResult>
   }
   const { isUi, modality, artifactKind } = resolveCaseOutputsModality(plan.evalCase, loadedL, loadedR);
   if (!outL || !outR) return persistOneSided(plan, outL, modality, artifactKind);
-  const casePlan = plan.taste ? { ...plan, taste: filterTasteForModality(plan.taste, modality) } : plan;
+  const casePlan = plan.taste
+    ? {
+      ...plan,
+      taste: filterTasteForModality(plan.taste, modality),
+      fewShotText: plan.loadFewShot ? await plan.loadFewShot(plan.caseId, modality, plan.taste) : undefined,
+    }
+    : plan;
   return persistVerdict(casePlan, await runActiveJudge(casePlan, outL, outR, isUi), modality, artifactKind);
 }
 
@@ -616,7 +750,7 @@ export async function runBlindAbJudge(req: BlindAbRequest, deps: BlindAbDeps): P
     ? requestedIds.filter((id) => leftByCase.has(id) && rightByCase.has(id))
     : [...leftByCase.keys()].filter((id) => rightByCase.has(id)).sort();
   const shared = req.maxCases && req.maxCases > 0 ? sharedBase.slice(0, req.maxCases) : sharedBase;
-  const loadOutput = async (trial: EvalTrial | undefined, evalCase: EvalCase | undefined): Promise<{ text?: string; artifactKey?: string; missingSession?: boolean }> => {
+  const rawLoadOutput = async (trial: EvalTrial | undefined, evalCase: EvalCase | undefined): Promise<LoadedOutput> => {
     if (deps.readOutput) {
       if (trial?.sessionKey) {
         const text = await deps.readOutput(trial.sessionKey);
@@ -629,6 +763,17 @@ export async function runBlindAbJudge(req: BlindAbRequest, deps: BlindAbDeps): P
     }
     return readSessionOutput(deps.sessionsDir, trial, evalCase);
   };
+  const outputCache = createOutputCache(rawLoadOutput);
+  const loadFewShot = taste
+    ? createFewShotLoader(
+      deps.store,
+      [setup.leftRun, setup.rightRun],
+      new Map([[setup.leftRun.id, leftByCase], [setup.rightRun.id, rightByCase]]),
+      new Map([[`${setup.leftRun.datasetId}:${setup.leftRun.datasetVersion}`, caseById]]),
+      outputCache.loadSafe,
+      setup.leftRun.datasetId,
+    )
+    : undefined;
   const progress: AbJobProgress = { total: shared.length, completed: 0, evaluated: 0, skipped: 0, errors: 0 };
   deps.onProgress?.({ ...progress });
 
@@ -643,7 +788,8 @@ export async function runBlindAbJudge(req: BlindAbRequest, deps: BlindAbDeps): P
         leftTrial: leftByCase.get(caseId), rightTrial: rightByCase.get(caseId),
         requestedJudge: setup.requestedJudge, primaryLlm: setup.primaryLlm, primaryClassifier: setup.primaryClassifier,
         decisionClassifier: setup.decisionClassifier, positionSwap: req.positionSwap ?? true, evaluationMode,
-        visualReq: req.visual, taste, jmKey: setup.jmKey, reasoning: req.reasoning ?? DEFAULT_REASONING, loadOutput, deps,
+        visualReq: req.visual, taste, jmKey: setup.jmKey, reasoning: req.reasoning ?? DEFAULT_REASONING,
+        loadOutput: outputCache.loadOrThrow, loadFewShot, deps,
       });
     } catch (err) {
       if (err instanceof HttpError) throw err;

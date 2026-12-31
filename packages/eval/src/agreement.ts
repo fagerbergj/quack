@@ -187,6 +187,12 @@ function buildTasteComparison(samples: PairedSample[], humanCount: number): Tast
   };
 }
 
+function formatPreferenceWhy(p: Pick<AbPreference, 'why' | 'note' | 'tags'>): string | null {
+  const text = (p.why ?? p.note ?? '').trim();
+  const tags = p.tags?.length ? p.tags.join(', ') : '';
+  return [text, tags].filter(Boolean).join(' — ') || null;
+}
+
 function bucketPreferences(
   preferences: PreferenceInput[],
   fixed?: { leftRunId: string; rightRunId: string },
@@ -203,7 +209,7 @@ function bucketPreferences(
       modality: p.modality ?? 'prose',
       judgeKind: role.kind === 'llm' ? role.judgeKind : 'llm',
       tasteProfileVersion: p.tasteProfileVersion ?? null,
-      why: p.why ?? p.note ?? null,
+      why: formatPreferenceWhy(p),
     };
     if (role.kind === 'human') {
       keepNewest(humanByKey, norm.key, entry);
