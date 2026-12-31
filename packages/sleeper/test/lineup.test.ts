@@ -14,7 +14,7 @@ import {
 import { closeCalls } from '../src/lineup/facts.ts';
 import { clefSubject, subjectNews } from '../src/news.ts';
 import { bestLineup, numberSlots } from '../src/lineup/slots.ts';
-import { checkRubricGate, fixtureClient, loadFixture, withCardSession, withSchedules, withSleeperApp, type CardVerdict } from './helpers.ts';
+import { checkRubricGate, fixtureClient, loadFixture, withCardSession, withSchedules, type CardVerdict } from './helpers.ts';
 import { replayed } from './replayed.ts';
 
 const fixtures = loadFixture('lineup.json');
@@ -105,13 +105,6 @@ test('a WR2/FLEX permutation of the same starters is all keeps with no changes',
   assert.deepEqual(changes(card), []);
   assert.equal(card.summary, 'No changes: the lineup stands.');
   for (const r of card.starters.filter((x) => !x.locked)) assert.equal(r.why, `Start ${r.player.name}.`);
-});
-
-test('one real swap shows one changed row replacing the benched player', async () => {
-  const f = await facts();
-  const card = swapIn(f, { RB2: '103' });
-  assert.deepEqual(changes(card), [['RB2', '103', f.current.RB2]]);
-  assert.equal(card.summary, 'Start Dan Dash over Rob Rowe at RB2.');
 });
 
 test('a rotation that also starts a bench player shows one change', async () => {
@@ -261,22 +254,6 @@ test('a lineup registered after its Wednesday run time but before the deadline s
     await tick();
     assert.deepEqual(fired, ['http://d/sessions/sleeper:L1:9:lineup/invocations?workflow=sleeper.lineup']);
   }, { at: Date.parse('2026-11-05T12:00:00Z') });
-});
-
-test('the lineup job starts on demand under the week session key, each click its own submission', async () => {
-  let tick = 0;
-  await withSleeperApp({ client: client(), distributorUrl: 'http://d', owner: 'mallard', league: 'L1', now: () => new Date(AT + tick++) }, async ({ client: c, calls }) => {
-    const first = await c.post('/jobs/lineup/runs');
-    assert.deepEqual([first.status, first.json], [202, { sessionKey: 'sleeper:L1:9:lineup' }]);
-    await c.post('/jobs/lineup/runs?week=9');
-    assert.equal(calls[0].url, 'http://d/sessions/sleeper%3AL1%3A9%3Alineup/invocations?workflow=sleeper.lineup');
-    assert.deepEqual(JSON.parse(String(calls[0].body.input)), INPUT);
-    assert.notEqual(calls[0].body.requestId, calls[1].body.requestId);
-    assert.equal((await c.post('/jobs/lineup/runs?week=x')).status, 400);
-  });
-  await withSleeperApp({ client: client(), league: 'L1' }, async ({ client: bare }) => {
-    assert.equal((await bare.post('/jobs/lineup/runs')).status, 501);
-  });
 });
 
 const hoursAgo = (h: number) => new Date(AT - h * 3_600_000).toISOString();

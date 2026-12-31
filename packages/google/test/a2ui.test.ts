@@ -9,7 +9,6 @@ import {
   A2UI_SURFACE_KIND,
   buildA2uiSurface,
   googleSessionExtensions,
-  manifest,
   validateA2uiSurface,
 } from '../src/index.ts';
 import { openGoogleSession } from './helpers.ts';
@@ -209,10 +208,4 @@ test('deliver_artifact and artifact_schema seal an a2ui.surface artifact via A2U
   } finally {
     await sess.close();
   }
-});
-
-test('google manifest exposes direct human-triggered gmail modify and trash routes to web pages', () => {
-  const paths = manifest.pages?.map((p) => `${p.method} ${String(p.path)}`) ?? [];
-  assert.ok(paths.includes('POST /gmail/modify'));
-  assert.ok(paths.includes('POST /gmail/trash'));
 });

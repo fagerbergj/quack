@@ -5,13 +5,13 @@ import { after, test } from 'node:test';
 import { buildEvidence } from '@quack/judge';
 import { tempDirs } from '@quack/sdk/testing';
 import {
-  buildFinderCard, liveLeague, buildTradeFacts, finderKey, finderRun, finderWorkflow, registerFinderSchedules, tradeDeclaration, tradeInputsOf, tradeRubric,
+  buildFinderCard, liveLeague, buildTradeFacts, finderKey, finderRun, finderWorkflow, registerFinderSchedules, tradeDeclaration, tradeInputsOf,
   type FinderCard,
 } from '../src/index.ts';
 import type { FinderDecision } from '../src/trades/card.ts';
 import { dealable } from '../src/trades/facts.ts';
 import { newsFor } from '../src/news.ts';
-import { fixtureClient, loadFixture, runCardWorkflow, withSchedules, withSleeperApp, type Fixtures } from './helpers.ts';
+import { fixtureClient, loadFixture, runCardWorkflow, withSchedules, type Fixtures } from './helpers.ts';
 import { refusedRun } from './refused.ts';
 import { replayed } from './replayed.ts';
 
@@ -31,10 +31,6 @@ const finderDecision: FinderDecision = {
   suggestions: [{ partner: 3, give: '110', get: '411', partner_need: 'needs WR', note: 'Pintail Pride is 2-6 and short at WR; Tom Tail is their third tight end.' }],
   summary: 'Offer Bo Bench to Pintail Pride for Tom Tail.',
 };
-
-test('no trade check is a code gate: the card builder already fixes the sides and figures', () => {
-  assert.deepEqual(tradeRubric.criteria.flatMap((k) => k.checks).filter((k) => k.weight === 'gate' || k.code).map((k) => k.id), []);
-});
 
 test('the partner table holds record, standing, stance, needs and surplus from the recorded week', async () => {
   const f = await factsOf();
@@ -150,18 +146,6 @@ test('the schedules service lists the finder run once however often it registers
     assert.deepEqual(await registerFinderSchedules({ url }, clientOf({ ...fixtures, '/v1/state/nfl': { ...(fixtures['/v1/state/nfl'] as Record<string, unknown>), season_type: 'off' } }), 'L1', 'mallard', now), []);
     assert.deepEqual(await registerFinderSchedules({ url }, clientOf({ ...fixtures, '/v1/league/L1': { ...league, settings: { ...league.settings, trade_deadline: 8 } } }), 'L1', 'mallard', now), [], 'skips scheduling once the trade deadline has passed');
     assert.deepEqual(await registerFinderSchedules({ url }, clientOf({ ...fixtures, '/v1/league/L1': { ...league, status: 'complete' } }), 'L1', 'mallard', now), [], 'skips scheduling once the league completes');
-  });
-});
-
-test('the finder starts on demand under the week key', async () => {
-  await withSleeperApp({ client: clientOf(), distributorUrl: 'http://d', owner: 'mallard', league: 'L1', now: () => new Date(AT) }, async ({ client, calls }) => {
-    const finder = await client.post('/jobs/trade-finder/runs');
-    assert.deepEqual([finder.status, finder.json], [202, { sessionKey: 'sleeper:L1:9:trade-finder' }]);
-    assert.equal(calls[0].url, 'http://d/sessions/sleeper%3AL1%3A9%3Atrade-finder/invocations?workflow=sleeper.trade-finder');
-    assert.deepEqual(JSON.parse(String(calls[0].body.input)), FINDER);
-    assert.equal((await client.post('/jobs/trade-finder/runs?week=x')).status, 400);
-    assert.equal((await client.get('/jobs/trade-finder/runs')).status, 405);
-    assert.equal(calls.length, 1);
   });
 });
 

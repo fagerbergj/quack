@@ -47,7 +47,7 @@ async function isRetryableConflict(res: Response): Promise<boolean> {
   return !text || /\b(busy|mid-run)\b/i.test(text);
 }
 
-export function createAutomationsService(config: ServiceConfig): App & { tick(): Promise<void>; dispatchEvent(session: string, event: LoopEvent): Promise<EventDispatchResult>; stop(): Promise<void> } {
+export function createAutomationsService(config: ServiceConfig): App & { tick(): Promise<void>; dispatchEvent(session: string, event: LoopEvent): Promise<EventDispatchResult>; whenIdle(): Promise<void>; stop(): Promise<void> } {
   const now = config.now ?? (() => new Date());
   const doFetch = config.fetch ?? fetch;
   const store = openAutomationsStore(config.dbPath);
@@ -386,14 +386,18 @@ export function createAutomationsService(config: ServiceConfig): App & { tick():
       if (!stopped) { timer = setTimeout(() => void loop(), config.tickMs ?? 10_000); timer.unref(); }
     });
 
+  const whenIdle = async (): Promise<void> => {
+    while (inflight.size) await Promise.allSettled(inflight);
+  };
+
   return {
-    handle, tick, dispatchEvent, start: loop,
+    handle, tick, dispatchEvent, whenIdle, start: loop,
     stop() {
       stopped = true;
       clearTimeout(timer);
       unsubscribe?.();
       if (!inflight.size) { store.close(); return Promise.resolve(); }
-      return (async () => { while (inflight.size) await Promise.allSettled(inflight); store.close(); })();
+      return whenIdle().then(() => store.close());
     },
   };
 }

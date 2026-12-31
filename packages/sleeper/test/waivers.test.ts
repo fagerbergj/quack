@@ -8,7 +8,7 @@ import {
 } from '../src/index.ts';
 import { closeCalls, teamNeeds, wideOwned, worth } from '../src/waivers/facts.ts';
 import type { WaiverDecision } from '../src/waivers/card.ts';
-import { checkRubricGate, fixtureClient, loadFixture, runCardWorkflow, withSchedules, withSleeperApp, type Fixtures } from './helpers.ts';
+import { checkRubricGate, fixtureClient, loadFixture, runCardWorkflow, withSchedules, type Fixtures } from './helpers.ts';
 import { replayed } from './replayed.ts';
 
 const base = loadFixture('waivers.json');
@@ -344,7 +344,7 @@ const runWaivers = (fixtures: Fixtures, d: WaiverDecision, news?: Parameters<typ
     pitfall: /trending or ownership number given/,
   });
 
-test('the workflow seals a rolling-league card and the judge passes it, with no news to score close calls on', async () => {
+test('the workflow seals a rolling-league card, passes the judge, and scores through the eval adapter (failing a gate when a marked player is skipped)', async () => {
   const { sealed, judged, verdict, record } = await runWaivers(base, rollingDecision);
   assert.deepEqual(await replayed(record, sealed), waiversInputsOf(await factsOf(), sealed.content), 'the recording rebuilds the inputs the judge read');
   const c = JSON.parse(sealed.content) as WaiversCard;
@@ -352,6 +352,12 @@ test('the workflow seals a rolling-league card and the judge passes it, with no 
   assert.deepEqual([verdict.rubric, verdict.gatesFailed, verdict.passed], ['sleeper.waivers@11', [], true]);
   assert.deepEqual(verdict.checks.filter((k) => k.id === 'close_call_news').map((k) => [k.units, k.met]), [[0, null]]);
   assert.ok(judged.some((q) => /role and usage/.test(q)) && !judged.some((q) => /close top claim or drop/.test(q)));
+
+  assert.ok(record.docs['sleeper.waivers.facts'], 'the facts are recorded beside the card');
+  const skips = await runWaivers(base, forgetsWire);
+  const [a, b] = await Promise.all([record, skips.record].map((r) => adapterScores(manifest.evalAdapters!, r)));
+  assert.equal(a['sleeper.cards.code_gates_failed'], 0);
+  assert.equal(b['sleeper.cards.code_gates_failed'], 1, JSON.stringify(b));
 });
 
 test('the workflow seals a FAAB card with its bids, and with a news source the close calls are scored', async () => {
@@ -361,15 +367,6 @@ test('the workflow seals a FAAB card with its bids, and with a news source the c
   assert.deepEqual([verdict.rubric, verdict.gatesFailed, verdict.passed], ['sleeper.waivers@11', [], true]);
   assert.ok(verdict.checks.some((k) => k.id === 'close_call_news'));
   assert.ok(judged.some((q) => /close top claim or drop/.test(q)));
-});
-
-test('a recorded waivers session scores through the eval adapter from its recorded facts, and a card that skips a marked player fails a gate', async () => {
-  const good = await runWaivers(base, rollingDecision);
-  assert.ok(good.record.docs['sleeper.waivers.facts'], 'the facts are recorded beside the card');
-  const skips = await runWaivers(base, forgetsWire);
-  const [a, b] = await Promise.all([good, skips].map((r) => adapterScores(manifest.evalAdapters!, r.record)));
-  assert.equal(a['sleeper.cards.code_gates_failed'], 0);
-  assert.equal(b['sleeper.cards.code_gates_failed'], 1, JSON.stringify(b));
 });
 
 test('the job decides from the live rosters, not a snapshot taken earlier in the day', async () => {
@@ -430,20 +427,6 @@ test('the schedules service lists the waivers run with its session key and deadl
     assert.match(String(logged[0]), /league L1 has daily waivers/);
     assert.deepEqual(await registerWaiversSchedules({ url }, clientOf({ ...base, '/v1/league/L1': { ...baseLeague, status: 'complete' } }), 'L1', 'mallard', now), []);
     assert.deepEqual(await list(), [], 'removes pending waivers schedule once the league completes');
-  });
-});
-
-test('the waivers job starts on demand under the week session key, beside the lineup route', async () => {
-  let tick = 0;
-  await withSleeperApp({ client: clientOf(base), distributorUrl: 'http://d', owner: 'mallard', league: 'L1', now: () => new Date(AT + tick++) }, async ({ client, calls }) => {
-    const first = await client.post('/jobs/waivers/runs');
-    assert.deepEqual([first.status, first.json], [202, { sessionKey: 'sleeper:L1:9:waivers' }]);
-    await client.post('/jobs/waivers/runs?week=9');
-    assert.equal(calls[0].url, 'http://d/sessions/sleeper%3AL1%3A9%3Awaivers/invocations?workflow=sleeper.waivers');
-    assert.deepEqual(JSON.parse(String(calls[0].body.input)), INPUT);
-    assert.notEqual(calls[0].body.requestId, calls[1].body.requestId);
-    assert.equal((await client.post('/jobs/waivers/runs?week=x')).status, 400);
-    assert.equal((await client.get('/jobs/waivers/runs')).status, 405);
   });
 });
 

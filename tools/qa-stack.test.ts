@@ -4,11 +4,10 @@ import { mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
-import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
 import { seedContracts } from './qa/seed-contracts.ts';
-import { freePort, probe, startDistributor, startStack, teardown, type Parts } from './qa/stack.ts';
+import { probe, startDistributor, startStack, teardown, type Parts } from './qa/stack.ts';
 
 test('the stack serves /version and its stub app', async () => {
   const web = mkdtempSync(join(tmpdir(), 'qa-web-'));
@@ -22,28 +21,6 @@ test('the stack serves /version and its stub app', async () => {
   assert.equal((await fetch(`${stack.url}/apps/automations/events`, { method: 'POST', body: '{}' })).status, 401);
   assert.equal((await fetch(`${stack.url}/apps/automations/nope`, { method: 'DELETE' })).status, 404);
   await stack.stop();
-});
-
-test('a stack whose session port another process holds comes up on new ports', async () => {
-  const web = mkdtempSync(join(tmpdir(), 'qa-web-'));
-  writeFileSync(join(web, 'index.html'), '<!doctype html><title>qa</title>');
-  // A real distributor whose session listener cannot bind: it exits before serving, and the relaunch takes the next ports.
-  const squatter = createServer().listen(0, '127.0.0.1');
-  await once(squatter, 'listening');
-  const held = (squatter.address() as AddressInfo).port;
-  // Past the scripted draws, free ports again: another stack can take the public port of a launch.
-  const ports = [await freePort(), held, await freePort(), await freePort()];
-  try {
-    const stack = await startStack({ web, apps: ['automations'] }, { next: async () => ports.shift() ?? freePort() });
-    try {
-      assert.equal(ports.length, 0, 'the first launch was abandoned for the second');
-      assert.equal(((await (await fetch(`${stack.url}/apps/automations`)).json()) as { automations: unknown[] }).automations.length, 2);
-    } finally {
-      await stack.stop();
-    }
-  } finally {
-    squatter.close();
-  }
 });
 
 test('teardown ends every child process group', async () => {

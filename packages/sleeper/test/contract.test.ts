@@ -1,18 +1,24 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
-import { appClient, type JsonReply } from '@quack/sdk/testing';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
+import { openSqlite } from '@quack/sdk';
+import { appClient, tempDirs, type JsonReply } from '@quack/sdk/testing';
 import { snapshotHistory } from '../src/trends/index.ts';
-import { createSleeperClient, createSleeperService } from '../src/index.ts';
+import { createSleeperClient, createSleeperService, openStore } from '../src/index.ts';
+
+const dirs = tempDirs();
+after(() => dirs.cleanup());
 
 // The "Sleeper app routes" v5 contract (contracts:6fe21e34-ebc4-41a7-8de5-63a38c0d8749), asserted route by route.
 const DAY = 86_400_000;
 const START = Date.parse('2026-01-01T15:00:00Z');
 
-function setup(opts: { configured?: boolean; refuse?: number } = {}) {
-  const submitted: Array<{ url: string; requestId: string }> = [];
+function setup(opts: { configured?: boolean; refuse?: number; dbPath?: string } = {}) {
+  const submitted: Array<{ url: string; requestId: string; input: string }> = [];
   const doFetch = (async (u: string, init?: { body?: string }) => {
     if (u.startsWith('http://d/')) {
-      submitted.push({ url: u, requestId: JSON.parse(init!.body!).requestId });
+      const body = JSON.parse(init!.body!) as { requestId: string; input: string };
+      submitted.push({ url: u, requestId: body.requestId, input: body.input });
       return new Response('{}', { status: opts.refuse ?? 202 });
     }
     const path = new URL(u).pathname;
@@ -21,7 +27,7 @@ function setup(opts: { configured?: boolean; refuse?: number } = {}) {
   const clock = { at: new Date(START) };
   const client = createSleeperClient({ fetch: doFetch, now: () => +clock.at });
   const configured = opts.configured ?? true;
-  const service = createSleeperService({ dbPath: ':memory:', client, fetch: doFetch, now: () => clock.at, ...(configured && { distributorUrl: 'http://d', owner: 'mallard', league: 'L1' }) });
+  const service = createSleeperService({ dbPath: opts.dbPath ?? ':memory:', client, fetch: doFetch, now: () => clock.at, ...(configured && { distributorUrl: 'http://d', owner: 'mallard', league: 'L1' }) });
   const http = appClient(service);
   const call = (method: string, path: string) => http.req<Record<string, unknown>>(method, path);
   const seed = async (n: number) => {
@@ -40,6 +46,24 @@ function problem(res: JsonReply<unknown>, status: number, match?: RegExp) {
   assert.deepEqual([body.type, body.status, typeof body.title, body.error], ['about:blank', status, 'string', body.detail]);
   if (match) assert.match(body.detail, match);
 }
+
+test('GET / returns the configured league and every on-demand job starts its workflow under its week session key', async () => {
+  const { service, call, submitted } = setup();
+  try {
+    assert.deepEqual((await call('GET', '/')).json, { league: 'L1' });
+    const jobs = ['lineup', 'waivers', 'trends', 'digest', 'trade-finder', 'history'] as const;
+    for (const [i, job] of jobs.entries()) {
+      const sessionKey = `sleeper:L1:9:${job}`;
+      const res = await call('POST', `/jobs/${job}/runs`);
+      assert.deepEqual([res.status, res.json], [202, { sessionKey }], job);
+      assert.equal(submitted[i]!.url, `http://d/sessions/${encodeURIComponent(sessionKey)}/invocations?workflow=sleeper.${job}`);
+      assert.deepEqual(JSON.parse(submitted[i]!.input), { league: 'L1', week: 9, owner: 'mallard' });
+    }
+    problem(await call('POST', '/jobs/retro/runs'), 404, /retro/);
+  } finally {
+    await service.stop();
+  }
+});
 
 test('a start answers 202 with only the session key, and the old flat path is gone', async () => {
   const { service, call, submitted } = setup();
@@ -182,9 +206,19 @@ test('an upstream fault while taking a snapshot is a 502 problem', async () => {
 });
 
 test('a pre-v24 bare-date pageToken is a 400, and the trends history walks every page of the new tokens', async () => {
-  const { service, call, seed } = setup();
+  const dbPath = join(dirs.make('sleeper-contract-'), 'sleeper.db');
+  openStore(dbPath).close();
+  const db = openSqlite(dbPath, '');
+  db.exec('BEGIN');
+  const insert = db.prepare('INSERT INTO snapshots (league, date, taken_at, data) VALUES (?, ?, ?, ?)');
+  for (let i = 0; i < 1001; i++) {
+    const iso = new Date(START + i * DAY).toISOString();
+    insert.run('L1', iso.slice(0, 10), iso, '{}');
+  }
+  db.exec('COMMIT');
+  db.close();
+  const { service, call } = setup({ dbPath });
   try {
-    await seed(1001);
     problem(await call('GET', `/leagues/L1/snapshots?pageToken=${Buffer.from('2026-01-01').toString('base64url')}`), 400, /pageToken/);
     const get = async (path: string) => (await call('GET', path)).json;
     const all = await snapshotHistory(get, '/leagues/L1/snapshots');

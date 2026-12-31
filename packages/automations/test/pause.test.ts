@@ -8,8 +8,6 @@ type ListJson = PauseStateJson & { automations: Array<{ id: string; enabled?: bo
 type RunJson = { automationId: string; occurrence: string; status: string; detail?: string; sessionKey?: string };
 type RunsJson = { runs: RunJson[] };
 
-const flush = () => new Promise<void>((r) => setImmediate(r));
-
 const h = createAutomationsHarness();
 afterEach(() => h.cleanup());
 
@@ -120,7 +118,7 @@ test('queued session and action triggers survive restart while paused and fire i
 
   // Resuming drains queued triggers immediately without needing a tick.
   await second.api('POST', '/resume');
-  await flush();
+  await second.svc.whenIdle();
   assert.deepEqual(submitted, ['trigger:ev-session:e-sess']);
   assert.deepEqual(actions, [{ action: 'github.merge_pull_request', params: { pr: '7' }, trust: 'public' }]);
 
@@ -152,7 +150,7 @@ test('queued triggers for automations disabled or deleted while paused are dropp
 
   clock = new Date('2026-01-01T09:00:00Z');
   await api('POST', '/resume');
-  await flush();
+  await svc.whenIdle();
   assert.deepEqual([submitted, actions], [[], []]);
 
   const { json } = await api<RunsJson>('GET', '/runs?status=dropped');
@@ -190,7 +188,7 @@ test('queued triggers older than PENDING_TTL_MS expire on resume and action 5xx 
   await svc.dispatchEvent('src', ev('demo.drop', {}, { seq: 3, id: 'e-drop', at: +clock }));
 
   await api('POST', '/resume');
-  await flush();
+  await svc.whenIdle();
   assert.deepEqual(submitted, []);
   const { json: expired } = await api<RunsJson>('GET', '/runs?status=expired');
   assert.deepEqual(expired.runs.map((r) => r.automationId).sort(), ['stale-act', 'stale-sess']);
@@ -209,7 +207,7 @@ test('queued triggers older than PENDING_TTL_MS expire on resume and action 5xx 
   await svc.dispatchEvent('src', ev('demo.drop', {}, { seq: 4, id: 'e-drop-400', at: +clock }));
   actionMode = 'fail400';
   await api('POST', '/resume');
-  await flush();
+  await svc.whenIdle();
   const { json: dropped400 } = await api<RunsJson>('GET', '/runs?automationId=drop-act&status=dropped');
   assert.ok(dropped400.runs.some((r) => r.occurrence === 'e-drop-400' && r.detail === 'bad params'));
 });
@@ -319,7 +317,7 @@ test('resume drain enforces maxRounds across queued events and caps excess deliv
 
   clock = new Date('2026-01-01T09:00:00Z');
   await api('POST', '/resume');
-  await flush();
+  await svc.whenIdle();
 
   assert.deepEqual(submitted, ['trigger:capped:r1', 'trigger:capped:r2']);
   const { json: fired } = await api<RunsJson>('GET', '/runs?status=fired');
@@ -364,7 +362,7 @@ test('sessionExists gate is deferred while paused, fires if session exists on re
   existing.add('s:ready');
   clock = new Date('2026-01-01T09:00:00Z');
   await api('POST', '/resume');
-  await flush();
+  await svc.whenIdle();
 
   assert.deepEqual(submitted, ['trigger:sync:e-ready']);
   const { json: dropped } = await api<RunsJson>('GET', '/runs?status=dropped');
@@ -383,11 +381,13 @@ test('overlapping resume drain and tick deduplicate delivery via the in-flight m
   let fetchCalls = 0;
   let releaseFetch!: () => void;
   const gate = new Promise<void>((resolve) => { releaseFetch = resolve; });
+  const fetchStarted = Promise.withResolvers<void>();
 
   const { svc, api } = h.start({
     now: () => clock,
     fetch: (async () => {
       fetchCalls++;
+      fetchStarted.resolve();
       await gate;
       return jsonRes({}, 202);
     }) as typeof fetch,
@@ -400,16 +400,13 @@ test('overlapping resume drain and tick deduplicate delivery via the in-flight m
 
   clock = new Date('2026-01-01T09:00:00Z');
   await api('POST', '/resume');
-  await flush();
+  await fetchStarted.promise;
   assert.equal(fetchCalls, 1);
 
   const tickPromise = svc.tick();
-  await flush();
-  assert.equal(fetchCalls, 1);
-
   releaseFetch();
   await tickPromise;
-  await flush();
+  await svc.whenIdle();
   assert.equal(fetchCalls, 1);
   const { json: fired } = await api<RunsJson>('GET', '/runs?status=fired');
   assert.deepEqual(fired.runs.map((r) => r.occurrence), ['e-once']);
