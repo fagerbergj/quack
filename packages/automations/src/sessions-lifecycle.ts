@@ -203,8 +203,28 @@ async function collectIssueCandidates(opts: SessionClientOpts, fullRepo: string,
   return [...byKey.values()];
 }
 
-/** Syncs issue-linked sessions on `github.issue.closed` (archive) and `github.issue.reopened` (unarchive). Never acts on PR close. */
+async function syncPrReviewLifecycle(opts: SessionClientOpts, event: LoopEvent): Promise<void> {
+  const info = issueRefOf(event.data);
+  if (!info) return;
+  const key = `github:${info.fullRepo}#${info.number}`;
+  const found = await fetchSession(opts, key).catch(() => null);
+  const s = found?.session;
+  if (!s) return;
+  if (event.type === 'github.pr.reopened') {
+    if (s.state === 'archived') await patchSession(opts, key, { state: 'stopped' }).catch(() => {});
+    return;
+  }
+  if (s.state === 'running' || s.state === 'archived' || s.pinned === true || (s.pendingAsks ?? 0) > 0) return;
+  if (s.group || s.ticket || hasIncompleteDeliverables(s)) return;
+  await patchSession(opts, key, { state: 'archived' }).catch(() => {});
+}
+
+/** Syncs issue-linked sessions on `github.issue.closed`/`reopened` and 1:1 PR review sessions (`github:<repo>#<num>`) on `github.pr.closed`/`reopened`. */
 export async function syncIssueTicketLifecycle(opts: SessionClientOpts, event: LoopEvent): Promise<void> {
+  if (event.type === 'github.pr.closed' || event.type === 'github.pr.reopened') {
+    await syncPrReviewLifecycle(opts, event);
+    return;
+  }
   if (event.type !== 'github.issue.closed' && event.type !== 'github.issue.reopened') return;
   const info = issueRefOf(event.data);
   if (!info) return;

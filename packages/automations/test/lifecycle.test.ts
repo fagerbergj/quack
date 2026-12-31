@@ -91,8 +91,11 @@ test('automations.archive_session action archives eligible sessions and refuses 
   assert.equal((await svc.invokeAction!('no_such_action', {}, { trust: 'private' })).status, 404);
 });
 
-test('github.issue.closed archives ticket-linked and legacy impl sessions (respecting guards), reopened unarchives, and github.pr.closed NEVER archives', async () => {
+test('github.issue.closed archives ticket-linked and legacy impl sessions, and github.pr.closed archives ONLY the 1:1 github: review session', async () => {
   const mock = makeMockDistributor([
+    { key: 'github:acme/app#42', state: 'idle', pinned: false, pendingAsks: 0, lastActivity: '2026-12-10T00:00:00Z' },
+    { key: 'github:acme/app#43', state: 'idle', pinned: true, pendingAsks: 0, lastActivity: '2026-12-10T00:00:00Z' },
+    { key: 'github:acme/app#44', state: 'idle', pinned: false, group: 'Release', pendingAsks: 0, lastActivity: '2026-12-10T00:00:00Z' },
     { key: 'work:42', state: 'idle', pinned: false, pendingAsks: 0, lastActivity: '2026-12-10T00:00:00Z', ticket: { ref: 'github.issue:acme/app#42' } },
     { key: 'impl:acme/app#42', state: 'stopped', pinned: false, pendingAsks: 0, lastActivity: '2026-12-10T00:00:00Z' },
     { key: 'pinned:42', state: 'idle', pinned: true, pendingAsks: 0, lastActivity: '2026-12-10T00:00:00Z', ticket: { ref: 'github.issue:acme/app#42' } },
@@ -102,9 +105,20 @@ test('github.issue.closed archives ticket-linked and legacy impl sessions (respe
   ]);
   const { svc } = h.start({ fetch: mock.doFetch });
 
-  // PR closed must NEVER auto-archive any session (sessions are 1:N with PRs).
-  await svc.dispatchEvent('', ev('github.pr.closed', { owner: 'acme', repo: 'app', fullRepo: 'acme/app', number: 42, merged: true }, { id: 'pr-close-1' }));
-  assert.equal(mock.patches.length, 0);
+  // PR closed archives the 1:1 github: PR review session, but NEVER touches 1:N impl/work/maintenance sessions, pinned, or grouped reviews.
+  await svc.dispatchEvent('', ev('github.pr.closed', { owner: 'acme', repo: 'app', fullRepo: 'acme/app', number: 42, merged: true }, { id: 'pr-close-42' }));
+  await svc.dispatchEvent('', ev('github.pr.closed', { owner: 'acme', repo: 'app', fullRepo: 'acme/app', number: 43, merged: true }, { id: 'pr-close-43' }));
+  await svc.dispatchEvent('', ev('github.pr.closed', { owner: 'acme', repo: 'app', fullRepo: 'acme/app', number: 44, merged: true }, { id: 'pr-close-44' }));
+  assert.equal(mock.map.get('github:acme/app#42')?.state, 'archived');
+  assert.equal(mock.map.get('github:acme/app#43')?.state, 'idle', 'pinned review spared');
+  assert.equal(mock.map.get('github:acme/app#44')?.state, 'idle', 'grouped review spared');
+  assert.equal(mock.map.get('work:42')?.state, 'idle', '1:N ticket session spared on PR close');
+  assert.equal(mock.map.get('impl:acme/app#42')?.state, 'stopped', '1:N impl session spared on PR close');
+  assert.equal(mock.map.get('test-audit:acme/app')?.state, 'idle', 'standing maintenance session spared on PR close');
+
+  // PR reopened unarchives the 1:1 PR review session.
+  await svc.dispatchEvent('', ev('github.pr.reopened', { owner: 'acme', repo: 'app', fullRepo: 'acme/app', number: 42 }, { id: 'pr-reopen-42' }));
+  assert.equal(mock.map.get('github:acme/app#42')?.state, 'stopped');
 
   // Issue closed archives work:42 and legacy impl:acme/app#42, skipping pinned, running, and pending-ask sessions.
   await svc.dispatchEvent('', ev('github.issue.closed', { owner: 'acme', repo: 'app', fullRepo: 'acme/app', number: 42 }, { id: 'iss-close-1' }));
