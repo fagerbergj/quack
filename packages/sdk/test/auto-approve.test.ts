@@ -54,7 +54,7 @@ test('auto-permissions auto-approves high-confidence requests matching user mess
   let ran = 0;
   const resolver: Resolver = {
     id: 'clef/clef',
-    async resolve(point) { seen.push(point); return { choice: 'approve', confidence: 0.94, reason: 'User asked to trash promo email m-1.' }; },
+    async resolve(point) { seen.push(point); return { choice: 'approve', confidence: AUTO_APPROVE_MIN_CONFIDENCE, reason: 'User asked to trash promo email m-1.' }; },
   };
   const unregister = registerAutoApprover(createAutoApprover({ resolver, isEnabled: () => true }));
   const { harness, root } = await openHarness([gatedTool('gmail_trash', () => { ran++; })], [

@@ -60,6 +60,7 @@ test('an invocation racing a delete waits for it and then starts a fresh session
   await inRemove;
   const invoked = fetch(`${url}/invocations`, { method: 'POST', body: '{}' });
   await seen;
+  await new Promise((r) => setImmediate(r));
   release();
   assert.equal((await deleted).status, 200);
   assert.equal((await invoked).status, 200);

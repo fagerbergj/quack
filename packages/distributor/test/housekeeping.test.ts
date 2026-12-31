@@ -127,7 +127,9 @@ test('delete removes the directory and the catalog rows, and is refused while ru
   const { call, catalog, dataDir } = await start({ busy: 'busy', sleeping: ['asleep'], waiting: ['asking'] });
   assert.equal((await call('DELETE', '/sessions/busy')).status, 409);
   assert.equal((await call('DELETE', '/sessions/asleep')).status, 409);
-  assert.match(String((await call('DELETE', '/sessions/asking')).body.detail), /waiting on a person/);
+  const askingRes = await call('DELETE', '/sessions/asking');
+  assert.equal(askingRes.status, 409);
+  assert.match(String(askingRes.body.detail), /waiting on a person/);
   assert.ok(await catalog.getSession('asking'), 'a refused delete keeps the catalog rows');
   assert.equal((await call('DELETE', '/sessions/idle')).status, 200);
   assert.deepEqual([await catalog.getSession('idle'), await readdir(dataDir).then((d) => d.includes(sessionDirName('idle')))], [undefined, false]);
