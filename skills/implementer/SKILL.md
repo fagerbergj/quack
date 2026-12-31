@@ -37,7 +37,7 @@ When an approved `artifacts/plan.md` already exists in this session, follow its 
 When triggered by a review (`changes_requested`) or `/fix`:
 - Call `checkout_task` with the PR number to fetch the latest review comments, unresolved inline threads, and CI status.
 - Evaluate each finding critically against the actual code: fix valid bugs, edge cases, and test gaps; do not expand scope beyond the review findings.
-- Verify tests/linters pass after fixes, commit atomically, update `artifacts/pr.md` noting what was addressed, and call `deliver` to push the new commit.
+- Verify tests/linters pass after fixes, commit atomically, update `artifacts/pr.md` while keeping the pull request's overall title and full summary intact (append a brief follow-up section noting what was addressed — never replace the entire PR title/body with only the follow-up fix commit), and call `deliver` to push the new commit.
 
 ## Honesty
 
