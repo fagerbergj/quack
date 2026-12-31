@@ -17,7 +17,7 @@ const RUNS_FILTER_KEYS = ['track', 'scope', 'status'] as const;
 export function RunsTab({ runs, datasets, models, reload, setError, onBack }: {
   runs: EvalRun[]; datasets: Dataset[]; models: DeploymentModelRow[]; reload: () => void; setError: (m: string) => void; onBack: () => void;
 }) {
-  const { text, setText, values: filters, setValues: setFilters } = useUrlFilters('eval', RUNS_FILTER_KEYS);
+  const { text, setText, values: filters, setValues: setFilters } = useUrlFilters('evals', RUNS_FILTER_KEYS);
   const [launching, setLaunching] = useState(false);
   const [now] = useState(Date.now);
   const actions = useRunActions(runs, reload, setError);

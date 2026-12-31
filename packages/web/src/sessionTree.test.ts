@@ -59,6 +59,12 @@ test('buildSessionTree separates priority buckets and orders custom, repo, stand
     ['standing', 'Routines', 3],
     ['chats', 'Chats', 1],
   ]);
+  const quackBranch = tree.branches.find((b) => b.name === 'quack');
+  expect(quackBranch?.rows.map((r) => r.key)).toEqual([
+    'code-hygiene:fagerbergj/quack',
+    'github:fagerbergj/quack#2841',
+    'impl:fagerbergj/quack#2842',
+  ]);
 });
 
 test('repo branches disambiguate owner/repo when two owners share a repo name', () => {
@@ -69,10 +75,11 @@ test('repo branches disambiguate owner/repo when two owners share a repo name', 
   ]);
   expect(tree.branches.map((b) => b.name)).toEqual(['alice/quack', 'bob/quack', 'unique']);
   expect(repoScopeOf('dependabot-alert:org/repo#9')).toBe('org/repo');
+  expect(repoScopeOf('maint:fagerbergj/lintdec')).toBe('fagerbergj/lintdec');
   expect(repoScopeOf('ui:plain')).toBeUndefined();
 });
 
-test('archivableInBranch excludes running, archived, pinned, and pending-ask sessions', () => {
+test('archivableInBranch excludes running, archived, pinned, pending-ask, and routine sessions', () => {
   const rows = [
     row('ui:ok', { state: 'stopped' }),
     row('ui:idle', { state: 'idle' }),
@@ -80,6 +87,8 @@ test('archivableInBranch excludes running, archived, pinned, and pending-ask ses
     row('ui:arch', { state: 'archived' }),
     row('ui:pin', { pinned: true }),
     row('ui:ask', { pendingAsks: 1 }),
+    row('test-audit:fagerbergj/quack', { state: 'idle' }),
+    row('maint:fagerbergj/lintdec', { state: 'stopped' }),
   ];
   expect(archivableInBranch(rows).map((r) => r.key)).toEqual(['ui:ok', 'ui:idle']);
 });

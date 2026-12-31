@@ -357,7 +357,8 @@ async function archiveBlockReason(opts: SessionClientOpts, key: string, patch: R
   if (patch.state !== 'archived') return undefined;
   if (isStandingSession(key)) return 'protected standing session';
   const found = await fetchSession(opts, key).catch(() => null);
-  const s = found?.session;
+  if (!found || (found.status !== 200 && found.status !== 404)) return 'unable to verify session state';
+  const s = found.session;
   if (!s) return undefined;
   if (s.pinned === true && patch.pinned !== false) return 'pinned session';
   if (s.state === 'running') return 'running session';

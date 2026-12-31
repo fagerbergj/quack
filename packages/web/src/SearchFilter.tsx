@@ -42,6 +42,12 @@ type Props = { label: string; text: string; onText: (text: string) => void; fiel
 export function SearchFilter({ label, text, onText, fields, values, onValues }: Props) {
   const menu = useMenu();
   const [draft, setDraft] = useState(text);
+  const [prevText, setPrevText] = useState(text);
+  // Sync external text changes (e.g. URL edits or browser back/forward) before the debounce effect runs.
+  if (prevText !== text) {
+    setPrevText(text);
+    setDraft(text);
+  }
   // Typing waits for a pause; clearing the box applies at once.
   useEffect(() => {
     if (draft === text) return;

@@ -10,6 +10,7 @@ import {
   archivableInBranch,
   buildSessionTree,
   customGroupsOf,
+  isRepoRoutineKey,
   staleOrganizableRows,
   type BranchKind,
   type TreeBranch,
@@ -120,9 +121,39 @@ type RowActions = {
   onArchive: (r: Row) => void;
 };
 
-function RowLink({ r, kind, current, now, actions }: { r: Row; kind: Kind; current: boolean; now: number; actions: RowActions }) {
+function RowSubtitle({ l, dot }: { l: Look; dot?: string }) {
+  return (
+    <span className={`flex min-w-0 items-center gap-1.5 truncate text-[13px] lg:text-xs ${TONE[l.tone]}`}>
+      {dot && <span aria-hidden="true" className={`h-1.5 w-1.5 flex-none rounded-full ${dot}`} />}
+      <span className="min-w-0 truncate">
+        {l.wait ? <Waiting w={l.wait} /> : l.why ? <span title={l.why}><span aria-hidden="true">{l.line}</span><span className="sr-only">{l.why}</span></span> : l.line}
+      </span>
+    </span>
+  );
+}
+
+function RowMenu({ r, title, current, actions }: { r: Row; title: string; current: boolean; actions: RowActions }) {
+  return (
+    <ActionMenu
+      label={`Actions for ${title}`}
+      buttonSize="xs"
+      buttonClassName={`h-9 w-9 lg:h-7 lg:w-7 ${current ? 'opacity-100' : 'opacity-100 lg:opacity-0 lg:group-hover/row:opacity-100 lg:group-focus-within/row:opacity-100'}`}
+    >
+      <MenuItem onSelect={() => actions.onPin(r)}>{r.pinned ? 'Unpin' : 'Pin'}</MenuItem>
+      <MenuItem onSelect={() => actions.onGroup(r)}>Move to group…</MenuItem>
+      <MenuItem onSelect={() => actions.onTicket(r)}>Ticket & deliverables…</MenuItem>
+      <MenuDivider />
+      <MenuItem disabled={r.state === 'running'} onSelect={() => actions.onArchive(r)}>
+        {r.state === 'archived' ? 'Unarchive' : 'Archive'}
+      </MenuItem>
+    </ActionMenu>
+  );
+}
+
+function RowLink({ r, kind, current, now, actions, folderPinned = false }: {
+  r: Row; kind: Kind; current: boolean; now: number; actions: RowActions; folderPinned?: boolean;
+}) {
   const l = look(r);
-  const archived = r.state === 'archived';
   const rowBg = kind === 'failed' ? 'bg-danger-bg/90' : kind === 'needs' ? 'bg-warm' : '';
   const dot = subtitleDot(kind, Boolean(r.waiting), l.line);
   return (
@@ -136,43 +167,33 @@ function RowLink({ r, kind, current, now, actions }: { r: Row; kind: Kind; curre
         aria-description={`${l.full} (${r.key})`}
         className="col-span-3 col-start-1 row-span-2 row-start-1 grid grid-cols-subgrid grid-rows-subgrid text-ink no-underline before:absolute before:inset-0"
       >
-        <span className="row-span-2 self-start"><Tile l={l} kind={kind} queued={Boolean(r.waiting)} /></span>
-        <span className="col-span-2 flex gap-2">
-          <span className={`min-w-0 flex-1 truncate text-[15px] lg:text-[13.5px] ${kind === 'recent' ? 'font-medium' : 'font-semibold'}`}>
+        <span className="row-span-2 self-start"><Tile l={l} kind={folderPinned ? 'pinned' : kind} queued={Boolean(r.waiting)} /></span>
+        <span className="col-span-2 flex items-center gap-1.5">
+          <span className={`min-w-0 flex-1 truncate text-[15px] lg:text-[13.5px] ${kind === 'recent' && !folderPinned ? 'font-medium' : 'font-semibold'}`}>
             {l.repo && <><span className="text-[11px] font-normal text-muted">{l.repo}</span>{' '}</>}
             {l.num && <><span className="sr-only">{l.num}</span>{' '}</>}
             {l.title}
           </span>
+          {folderPinned && (
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-label="Pinned routine" className="flex-none text-accent-ink">
+              <path d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" />
+            </svg>
+          )}
           <time dateTime={r.lastActivity} title="Last activity" className="whitespace-nowrap text-xs tabular-nums text-muted">{age(r.lastActivity, now)}</time>
         </span>
-        <span className={`flex min-w-0 items-center gap-1.5 truncate text-[13px] lg:text-xs ${TONE[l.tone]}`}>
-          {dot && <span aria-hidden="true" className={`h-1.5 w-1.5 flex-none rounded-full ${dot}`} />}
-          <span className="min-w-0 truncate">{l.wait ? <Waiting w={l.wait} /> : l.why ? <span title={l.why}><span aria-hidden="true">{l.line}</span><span className="sr-only">{l.why}</span></span> : l.line}</span>
-        </span>
+        <RowSubtitle l={l} dot={dot} />
       </a>
       <span className="col-start-3 row-start-2 flex items-center gap-1.5">
         <SessionChips sessionKey={r.key} />
         <SpendChip spend={r.spend} className="text-xs text-muted" />
-        <ActionMenu
-          label={`Actions for ${l.title}`}
-          buttonSize="xs"
-          buttonClassName={`h-9 w-9 lg:h-7 lg:w-7 ${current ? 'opacity-100' : 'opacity-100 lg:opacity-0 lg:group-hover/row:opacity-100 lg:group-focus-within/row:opacity-100'}`}
-        >
-          <MenuItem onSelect={() => actions.onPin(r)}>{r.pinned ? 'Unpin' : 'Pin'}</MenuItem>
-          <MenuItem onSelect={() => actions.onGroup(r)}>Move to group…</MenuItem>
-          <MenuItem onSelect={() => actions.onTicket(r)}>Ticket & deliverables…</MenuItem>
-          <MenuDivider />
-          <MenuItem disabled={r.state === 'running'} onSelect={() => actions.onArchive(r)}>
-            {archived ? 'Unarchive' : 'Archive'}
-          </MenuItem>
-        </ActionMenu>
+        <RowMenu r={r} title={l.title} current={current} actions={actions} />
       </span>
     </div>
   );
 }
 
-function CappedRows({ rows, kind, selected, now, cap, actions }: {
-  rows: Row[]; kind: Kind; selected?: string; now: number; cap?: number; actions: RowActions;
+function CappedRows({ rows, kind, selected, now, cap, actions, repoBranch = false }: {
+  rows: Row[]; kind: Kind; selected?: string; now: number; cap?: number; actions: RowActions; repoBranch?: boolean;
 }) {
   const [all, setAll] = useState(false);
   const hidden = cap !== undefined && !all ? Math.max(0, rows.length - cap) : 0;
@@ -181,7 +202,7 @@ function CappedRows({ rows, kind, selected, now, cap, actions }: {
     <>
       <div className="flex flex-col gap-px">
         {visible.map((r) => (
-          <RowLink key={r.key} r={r} kind={rowKindFor(r, kind)} current={r.key === selected} now={now} actions={actions} />
+          <RowLink key={r.key} r={r} kind={rowKindFor(r, kind)} current={r.key === selected} now={now} actions={actions} folderPinned={repoBranch && isRepoRoutineKey(r.key)} />
         ))}
       </div>
       {cap !== undefined && rows.length > cap && (
@@ -256,7 +277,7 @@ function BranchSection({ branch, open, onToggle, selected, now, cap, actions, on
       </div>
       {open && (
         <div className="ml-[18px] border-l border-line pl-0.5">
-          <CappedRows rows={branch.rows} kind="recent" selected={selected} now={now} cap={cap} actions={actions} />
+          <CappedRows rows={branch.rows} kind="recent" selected={selected} now={now} cap={cap} actions={actions} repoBranch={branch.kind === 'repo'} />
         </div>
       )}
     </section>

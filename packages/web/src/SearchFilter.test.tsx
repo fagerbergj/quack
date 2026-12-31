@@ -99,16 +99,33 @@ test('Sessions build their q from the search and every filter', () => {
   expect(sessionQuery('# -', {}), 'a word with no letter or digit adds no term').toBe('NOT state:archived');
 });
 
-test('urlFilters parses owned route params and merges updates without clobbering unrelated params like tab', () => {
-  expect(parseRouteParams('#/eval?tab=runs&track=agent&q=review', 'eval', ['track', 'scope'])).toEqual({
+test('urlFilters parses owned route params and merges updates without clobbering unrelated params like view', () => {
+  expect(parseRouteParams('#/evals?view=runs&track=agent&q=review', 'evals', ['track', 'scope'])).toEqual({
     onRoute: true,
     hasAnyOwned: true,
     values: { track: 'agent' },
     text: 'review',
   });
-  expect(mergeRouteHash('#/eval?tab=runs&track=agent', 'eval', ['track', 'scope'], { scope: 'baselines' }, 'bug')).toBe('#/eval?tab=runs&scope=baselines&q=bug');
-  expect(mergeRouteHash('#/eval?tab=runs&track=agent', 'eval', ['track', 'scope'], {}, '')).toBe('#/eval?tab=runs');
+  expect(mergeRouteHash('#/evals?view=runs&track=agent', 'evals', ['track', 'scope'], { scope: 'baselines' }, 'bug')).toBe('#/evals?view=runs&scope=baselines&q=bug');
+  expect(mergeRouteHash('#/evals?view=runs&track=agent', 'evals', ['track', 'scope'], {}, '')).toBe('#/evals?view=runs');
   expect(mergeRouteHash('#/artifacts?kind=review', 'artifacts', ['kind', 'sealed'], {}, '')).toBe('#/artifacts');
+});
+
+test('SearchFilter syncs external text updates (e.g. URL/hashchange) into the search input without reverting', async () => {
+  function ExternalTextHarness() {
+    const [text, setText] = useState('initial');
+    const [values, setValues] = useState<FilterValues>({});
+    return (
+      <main>
+        <SearchFilter label="Search things" text={text} onText={setText} fields={FIELDS} values={values} onValues={setValues} />
+        <button type="button" onClick={() => setText('from-url')}>Sync URL</button>
+      </main>
+    );
+  }
+  render(<ExternalTextHarness />);
+  expect(screen.getByRole('searchbox', { name: 'Search things' })).toHaveValue('initial');
+  await userEvent.click(screen.getByRole('button', { name: 'Sync URL' }));
+  expect(screen.getByRole('searchbox', { name: 'Search things' })).toHaveValue('from-url');
 });
 
 test('Artifacts build their q from kind, sealed and a search over the summary or session', () => {
