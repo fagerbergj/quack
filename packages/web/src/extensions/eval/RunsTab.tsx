@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { SearchFilter, type FilterField, type FilterValues } from '../../SearchFilter.tsx';
+import { SearchFilter, type FilterField } from '../../SearchFilter.tsx';
+import { useUrlFilters } from '../../urlFilters.ts';
 import { Button, EmptyState, PageHeader, Section } from '../../ui/index.ts';
 import type { Dataset, DeploymentModelRow, EvalRun } from './api.ts';
 import { runDayLabel } from './format.ts';
@@ -11,11 +12,12 @@ const FIELDS: FilterField[] = [
   { id: 'status', label: 'Status', any: 'Hide cancelled', options: [{ value: 'all', label: 'Include cancelled' }] },
 ];
 
+const RUNS_FILTER_KEYS = ['track', 'scope', 'status'] as const;
+
 export function RunsTab({ runs, datasets, models, reload, setError, onBack }: {
   runs: EvalRun[]; datasets: Dataset[]; models: DeploymentModelRow[]; reload: () => void; setError: (m: string) => void; onBack: () => void;
 }) {
-  const [text, setText] = useState('');
-  const [filters, setFilters] = useState<FilterValues>({});
+  const { text, setText, values: filters, setValues: setFilters } = useUrlFilters('evals', RUNS_FILTER_KEYS);
   const [launching, setLaunching] = useState(false);
   const [now] = useState(Date.now);
   const actions = useRunActions(runs, reload, setError);

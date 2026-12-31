@@ -42,6 +42,12 @@ type Props = { label: string; text: string; onText: (text: string) => void; fiel
 export function SearchFilter({ label, text, onText, fields, values, onValues }: Props) {
   const menu = useMenu();
   const [draft, setDraft] = useState(text);
+  const [prevText, setPrevText] = useState(text);
+  // Sync external text changes (e.g. URL edits or browser back/forward) before the debounce effect runs.
+  if (prevText !== text) {
+    setPrevText(text);
+    setDraft(text);
+  }
   // Typing waits for a pause; clearing the box applies at once.
   useEffect(() => {
     if (draft === text) return;
@@ -54,6 +60,7 @@ export function SearchFilter({ label, text, onText, fields, values, onValues }: 
   useSlash(search);
   const active = fields.flatMap((f) => (values[f.id] ? [{ f, label: f.options.find((o) => o.value === values[f.id])?.label ?? values[f.id]! }] : []));
   const set = (id: string, v: string) => onValues({ ...values, [id]: v });
+  const clearAll = () => onValues({});
   const esc = (e: KeyboardEvent) => {
     if (e.key === 'Escape' && menu.open) {
       e.stopPropagation();
@@ -72,12 +79,30 @@ export function SearchFilter({ label, text, onText, fields, values, onValues }: 
           <Funnel />
           {active.length > 0 && <span aria-hidden="true" className="absolute -top-0.5 -right-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-link px-1 text-[10px] font-semibold text-surface">{active.length}</span>}
         </IconButton>
+        {/* Inside menu.root so pointerdown does not unmount the scrim before click, swallowing outside clicks on both mobile and desktop instead of clicking links underneath. */}
+        {menu.open && (
+          <div
+            data-testid="filter-backdrop"
+            aria-hidden="true"
+            className="fixed inset-0 z-40 bg-ink/25 lg:bg-transparent"
+            onPointerDown={(e) => { e.preventDefault(); e.stopPropagation(); }}
+            onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); }}
+            onClick={(e) => { e.preventDefault(); e.stopPropagation(); menu.close(false); }}
+          />
+        )}
         {/* On a phone the shell's column is a stacking context under the tab bar, so the sheet sits on the bar, not behind it. */}
         {menu.open && (
           <section id={panel} role="dialog" aria-label="Filters" className="fixed inset-x-0 bottom-[calc(48px+var(--safe-b))] z-50 flex flex-col gap-3 rounded-t-[20px] border-t border-line bg-canvas p-4 shadow-lift lg:absolute lg:inset-x-auto lg:top-full lg:right-0 lg:bottom-auto lg:mt-1 lg:w-72 lg:max-w-full lg:rounded-xl lg:border lg:border-line-strong lg:bg-surface lg:p-3 lg:shadow-float">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <h2 className="m-0 text-[15px] font-semibold lg:text-[13px]">Filters</h2>
-              <IconButton label="Close filters" title="Close" onClick={() => menu.close()} className={`${HEIGHT} w-10 text-ink-2 lg:w-[34px]`}><Cross size={18} /></IconButton>
+              <div className="flex items-center gap-1">
+                {active.length > 0 && (
+                  <button type="button" onClick={clearAll} className="focus-ring cursor-pointer rounded-md border-0 bg-transparent px-2 py-1 text-xs font-medium text-link hover:bg-soft">
+                    Clear all
+                  </button>
+                )}
+                <IconButton label="Close filters" title="Close" onClick={() => menu.close()} className={`${HEIGHT} w-10 text-ink-2 lg:w-[34px]`}><Cross size={18} /></IconButton>
+              </div>
             </div>
             {fields.map((f, i) => (
               <div key={f.id} className="flex flex-col gap-1">
@@ -91,7 +116,6 @@ export function SearchFilter({ label, text, onText, fields, values, onValues }: 
           </section>
         )}
       </div>
-      {menu.open && <div aria-hidden="true" className="fixed inset-0 z-40 bg-ink/25 lg:hidden" />}
       {active.length > 0 && (
         <ul aria-label="Set filters" className="m-0 flex list-none flex-wrap gap-1.5 p-0">
           {active.map(({ f, label: shown }) => (

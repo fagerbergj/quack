@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useState } from 'react';
-import { archiveSession, startSession, updateSessionMetadata } from './api.ts';
+import { archiveSession, updateSessionMetadata } from './api.ts';
 import { errMsg } from './format.ts';
 import { look, titleOf, type Look, type Tone } from './kinds.ts';
 import { SearchFilter, type FilterField, type FilterValues } from './SearchFilter.tsx';
-import { GroupDialog, TicketDeliverablesDialog } from './SessionOrgDialogs.tsx';
-import { age, group, sessionQuery, startOf, type Row } from './sessions.ts';
+import { GroupDialog, OrganizeDialog, TicketDeliverablesDialog } from './SessionOrgDialogs.tsx';
+import { age, group, SESSION_FILTER_KEYS, sessionQuery, startOf, type Row } from './sessions.ts';
+import { useUrlFilters } from './urlFilters.ts';
 import {
   archivableInBranch,
   buildSessionTree,
   customGroupsOf,
-  staleOrganizableCount,
+  isRepoRoutineKey,
+  staleOrganizableRows,
   type BranchKind,
   type TreeBranch,
 } from './sessionTree.ts';
@@ -23,12 +25,10 @@ import { loadRows } from './Workspace.tsx';
 const TONE: Record<Tone, string> = { muted: 'text-muted', warn: 'text-warning', bad: 'text-danger' };
 type Kind = 'pinned' | 'needs' | 'running' | 'recent' | 'failed';
 type UndoEntry = { id: number; message: string; revert: () => Promise<unknown> };
-type OrgDialog = { kind: 'group' | 'ticket'; row: Row } | null;
+type OrgDialog = { kind: 'group' | 'ticket'; row: Row } | { kind: 'organize' } | null;
 
 const DEFAULT_Q = sessionQuery('', {});
 const COLLAPSED_KEY = 'quack:session-tree-collapsed';
-const ORGANIZE_KEY = 'organize:threads';
-const ORGANIZE_PROMPT = 'Use the thread-organizer skill to inspect my active threads and propose a cleanup and grouping plan.';
 const ORGANIZE_THRESHOLD = 5;
 const UNDO_MS = 5_000;
 
@@ -65,8 +65,9 @@ const BRANCH_ICON: Record<BranchKind, string> = {
 };
 
 function BranchIcon({ kind }: { kind: BranchKind }) {
+  const tone = kind === 'custom' ? 'text-accent-ink' : 'text-muted';
   return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="flex-none text-muted">
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={`flex-none ${tone}`}>
       <path d={BRANCH_ICON[kind]} />
     </svg>
   );
@@ -94,15 +95,23 @@ function Tile({ l, kind, queued }: { l: Look; kind: Kind; queued: boolean }) {
     : kind === 'needs'
       ? 'bg-warning-bg text-warning'
       : kind === 'running' || kind === 'pinned'
-        ? l.tint
+        ? 'bg-accent-soft text-accent-ink'
         : 'bg-soft text-muted';
   return (
-    <span aria-hidden="true" className={`relative grid h-[34px] w-[34px] flex-none place-items-center rounded-[10px] lg:h-7 lg:w-7 lg:rounded-lg ${tint}`}>
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d={l.icon} /></svg>
+    <span aria-hidden="true" className={`relative grid h-[34px] w-[34px] flex-none place-items-center rounded-[10px] lg:h-8 lg:w-8 lg:rounded-[9px] ${tint}`}>
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d={l.icon} /></svg>
       {kind === 'running' && queued && <span className="absolute -right-0.5 -bottom-0.5 grid size-3 place-items-center rounded-full border-2 border-canvas bg-soft text-muted box-content"><svg width="8" height="8" viewBox="7 5 10 14" fill="none" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round"><path d="M9 6v12M15 6v12" /></svg></span>}
       {kind === 'running' && !queued && <span className="absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full border-2 border-canvas bg-accent-ink" />}
     </span>
   );
+}
+
+function subtitleDot(kind: Kind, queued: boolean, line: string): string | undefined {
+  if (kind === 'failed') return 'bg-danger';
+  if (kind === 'needs') return 'bg-warning';
+  if (kind === 'running' && !queued) return 'bg-accent-ink';
+  if (line === 'All delivered') return 'bg-success';
+  return undefined;
 }
 
 type RowActions = {
@@ -112,14 +121,45 @@ type RowActions = {
   onArchive: (r: Row) => void;
 };
 
-function RowLink({ r, kind, current, now, actions }: { r: Row; kind: Kind; current: boolean; now: number; actions: RowActions }) {
+function RowSubtitle({ l, dot }: { l: Look; dot?: string }) {
+  return (
+    <span className={`flex min-w-0 items-center gap-1.5 truncate text-[13px] lg:text-xs ${TONE[l.tone]}`}>
+      {dot && <span aria-hidden="true" className={`h-1.5 w-1.5 flex-none rounded-full ${dot}`} />}
+      <span className="min-w-0 truncate">
+        {l.wait ? <Waiting w={l.wait} /> : l.why ? <span title={l.why}><span aria-hidden="true">{l.line}</span><span className="sr-only">{l.why}</span></span> : l.line}
+      </span>
+    </span>
+  );
+}
+
+function RowMenu({ r, title, current, actions }: { r: Row; title: string; current: boolean; actions: RowActions }) {
+  return (
+    <ActionMenu
+      label={`Actions for ${title}`}
+      buttonSize="xs"
+      buttonClassName={`h-9 w-9 lg:h-7 lg:w-7 ${current ? 'opacity-100' : 'opacity-100 lg:opacity-0 lg:group-hover/row:opacity-100 lg:group-focus-within/row:opacity-100'}`}
+    >
+      <MenuItem onSelect={() => actions.onPin(r)}>{r.pinned ? 'Unpin' : 'Pin'}</MenuItem>
+      <MenuItem onSelect={() => actions.onGroup(r)}>Move to group…</MenuItem>
+      <MenuItem onSelect={() => actions.onTicket(r)}>Ticket & deliverables…</MenuItem>
+      <MenuDivider />
+      <MenuItem disabled={r.state === 'running'} onSelect={() => actions.onArchive(r)}>
+        {r.state === 'archived' ? 'Unarchive' : 'Archive'}
+      </MenuItem>
+    </ActionMenu>
+  );
+}
+
+function RowLink({ r, kind, current, now, actions, folderPinned = false }: {
+  r: Row; kind: Kind; current: boolean; now: number; actions: RowActions; folderPinned?: boolean;
+}) {
   const l = look(r);
-  const archived = r.state === 'archived';
-  const rowBg = kind === 'failed' ? 'bg-danger-bg' : kind === 'needs' ? 'bg-warm' : '';
+  const rowBg = kind === 'failed' ? 'bg-danger-bg/90' : kind === 'needs' ? 'bg-warm' : '';
+  const dot = subtitleDot(kind, Boolean(r.waiting), l.line);
   return (
     // The chips and row menu cannot nest in the row's link: a subgrid lays them beside it, both placed explicitly so they may overlap,
     // and its before: box stretches the row's target under them.
-    <div className={`row group/row relative mx-2 grid min-h-11 grid-cols-[auto_minmax(0,1fr)_auto] gap-x-3 gap-y-0.5 rounded-xl px-2 py-2.5 hover:bg-soft/70 has-[[aria-expanded="true"]]:z-30 lg:gap-x-2.5 lg:rounded-[10px] lg:py-2 ${rowBg}`}>
+    <div className={`row group/row relative mx-2 grid min-h-11 grid-cols-[auto_minmax(0,1fr)_auto] gap-x-3 gap-y-0.5 rounded-2xl px-2.5 py-2.5 transition-colors hover:bg-soft/80 has-[[aria-expanded="true"]]:z-30 lg:gap-x-2.5 lg:rounded-xl lg:py-2 ${rowBg}`}>
       <a
         href={`#/s/${encodeURIComponent(r.key)}`}
         aria-current={current ? 'true' : undefined}
@@ -127,40 +167,33 @@ function RowLink({ r, kind, current, now, actions }: { r: Row; kind: Kind; curre
         aria-description={`${l.full} (${r.key})`}
         className="col-span-3 col-start-1 row-span-2 row-start-1 grid grid-cols-subgrid grid-rows-subgrid text-ink no-underline before:absolute before:inset-0"
       >
-        <span className="row-span-2 self-start"><Tile l={l} kind={kind} queued={Boolean(r.waiting)} /></span>
-        <span className="col-span-2 flex gap-2">
-          <span className={`min-w-0 flex-1 truncate text-[15px] lg:text-[13.5px] ${kind === 'recent' ? 'font-medium' : 'font-semibold'}`}>
+        <span className="row-span-2 self-start"><Tile l={l} kind={folderPinned ? 'pinned' : kind} queued={Boolean(r.waiting)} /></span>
+        <span className="col-span-2 flex items-center gap-1.5">
+          <span className={`min-w-0 flex-1 truncate text-[15px] lg:text-[13.5px] ${kind === 'recent' && !folderPinned ? 'font-medium' : 'font-semibold'}`}>
             {l.repo && <><span className="text-[11px] font-normal text-muted">{l.repo}</span>{' '}</>}
             {l.num && <><span className="sr-only">{l.num}</span>{' '}</>}
             {l.title}
           </span>
+          {folderPinned && (
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-label="Pinned routine" className="flex-none text-accent-ink">
+              <path d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" />
+            </svg>
+          )}
           <time dateTime={r.lastActivity} title="Last activity" className="whitespace-nowrap text-xs tabular-nums text-muted">{age(r.lastActivity, now)}</time>
         </span>
-        <span className={`min-w-0 truncate text-[13px] lg:text-xs ${TONE[l.tone]}`}>{l.wait ? <Waiting w={l.wait} /> : l.why ? <span title={l.why}><span aria-hidden="true">{l.line}</span><span className="sr-only">{l.why}</span></span> : l.line}</span>
+        <RowSubtitle l={l} dot={dot} />
       </a>
       <span className="col-start-3 row-start-2 flex items-center gap-1.5">
         <SessionChips sessionKey={r.key} />
         <SpendChip spend={r.spend} className="text-xs text-muted" />
-        <ActionMenu
-          label={`Actions for ${l.title}`}
-          buttonSize="xs"
-          buttonClassName={current ? 'opacity-100' : 'opacity-100 lg:opacity-0 lg:group-hover/row:opacity-100 lg:group-focus-within/row:opacity-100'}
-        >
-          <MenuItem onSelect={() => actions.onPin(r)}>{r.pinned ? 'Unpin' : 'Pin'}</MenuItem>
-          <MenuItem onSelect={() => actions.onGroup(r)}>Move to group…</MenuItem>
-          <MenuItem onSelect={() => actions.onTicket(r)}>Ticket & deliverables…</MenuItem>
-          <MenuDivider />
-          <MenuItem disabled={r.state === 'running'} onSelect={() => actions.onArchive(r)}>
-            {archived ? 'Unarchive' : 'Archive'}
-          </MenuItem>
-        </ActionMenu>
+        <RowMenu r={r} title={l.title} current={current} actions={actions} />
       </span>
     </div>
   );
 }
 
-function CappedRows({ rows, kind, selected, now, cap, actions }: {
-  rows: Row[]; kind: Kind; selected?: string; now: number; cap?: number; actions: RowActions;
+function CappedRows({ rows, kind, selected, now, cap, actions, repoBranch = false }: {
+  rows: Row[]; kind: Kind; selected?: string; now: number; cap?: number; actions: RowActions; repoBranch?: boolean;
 }) {
   const [all, setAll] = useState(false);
   const hidden = cap !== undefined && !all ? Math.max(0, rows.length - cap) : 0;
@@ -169,7 +202,7 @@ function CappedRows({ rows, kind, selected, now, cap, actions }: {
     <>
       <div className="flex flex-col gap-px">
         {visible.map((r) => (
-          <RowLink key={r.key} r={r} kind={rowKindFor(r, kind)} current={r.key === selected} now={now} actions={actions} />
+          <RowLink key={r.key} r={r} kind={rowKindFor(r, kind)} current={r.key === selected} now={now} actions={actions} folderPinned={repoBranch && isRepoRoutineKey(r.key)} />
         ))}
       </div>
       {cap !== undefined && rows.length > cap && (
@@ -181,16 +214,26 @@ function CappedRows({ rows, kind, selected, now, cap, actions }: {
   );
 }
 
+const SECTION_DOT: Partial<Record<Kind, string>> = {
+  pinned: 'bg-accent-ink',
+  needs: 'bg-danger',
+  running: 'live-dot bg-accent-ink',
+};
+
 function Section({ name, rows, kind, selected, now, cap, actions }: {
   name: string; rows: Row[]; kind: Kind; selected?: string; now: number; cap?: number; actions: RowActions;
 }) {
   if (!rows.length) return null;
+  const dot = SECTION_DOT[kind];
   return (
     <section aria-label={name}>
-      <p className="m-0 flex items-baseline gap-1.5 px-4 pt-[18px] pb-1.5 text-xs font-semibold tracking-[.06em] text-muted uppercase lg:px-4 lg:pt-3 lg:pb-1 lg:text-[11px]">
+      <p className="m-0 flex items-center gap-1.5 px-4 pt-[18px] pb-1.5 text-xs font-semibold tracking-[.06em] text-muted uppercase lg:px-4 lg:pt-3.5 lg:pb-1 lg:text-[11px]">
+        {dot && <span aria-hidden="true" className={`h-1.5 w-1.5 flex-none rounded-full ${dot}`} />}
         <span>{name}</span>{' '}<span className="font-normal tabular-nums">{rows.length}</span>
       </p>
-      <CappedRows rows={rows} kind={kind} selected={selected} now={now} cap={cap} actions={actions} />
+      <div className="flex flex-col gap-1">
+        <CappedRows rows={rows} kind={kind} selected={selected} now={now} cap={cap} actions={actions} />
+      </div>
     </section>
   );
 }
@@ -224,7 +267,7 @@ function BranchSection({ branch, open, onToggle, selected, now, cap, actions, on
           <ActionMenu
             label={`Group actions for ${branch.name}`}
             buttonSize="xs"
-            buttonClassName="opacity-100 lg:opacity-0 lg:group-hover/branch:opacity-100 lg:group-focus-within/branch:opacity-100"
+            buttonClassName="h-9 w-9 lg:h-7 lg:w-7 opacity-100 lg:opacity-0 lg:group-hover/branch:opacity-100 lg:group-focus-within/branch:opacity-100"
           >
             <MenuItem onSelect={() => onArchiveBranch(branch, archivable)}>
               {`Archive finished (${archivable.length})`}
@@ -234,7 +277,7 @@ function BranchSection({ branch, open, onToggle, selected, now, cap, actions, on
       </div>
       {open && (
         <div className="ml-[18px] border-l border-line pl-0.5">
-          <CappedRows rows={branch.rows} kind="recent" selected={selected} now={now} cap={cap} actions={actions} />
+          <CappedRows rows={branch.rows} kind="recent" selected={selected} now={now} cap={cap} actions={actions} repoBranch={branch.kind === 'repo'} />
         </div>
       )}
     </section>
@@ -245,16 +288,18 @@ function OrganizeBanner({ count, busy, onReview, onDismiss }: {
   count: number; busy: boolean; onReview: () => void; onDismiss: () => void;
 }) {
   return (
-    <div className="mt-2 flex items-center gap-2 rounded-full border border-line bg-soft px-2.5 py-1 text-xs text-ink">
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="flex-none text-accent-ink">
-        <path d="M12 3l1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7z" />
-      </svg>
-      <span className="min-w-0 flex-1 truncate font-medium">{count} threads to organize</span>
+    <div className="mt-2.5 flex items-center gap-2 rounded-2xl border border-accent/20 bg-accent-soft px-2 py-1.5 text-xs text-ink">
+      <span aria-hidden="true" className="grid h-6 w-6 flex-none place-items-center rounded-lg bg-surface text-accent-ink shadow-card">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M12 3l1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7z" />
+        </svg>
+      </span>
+      <span className="min-w-0 flex-1 truncate font-semibold">{count} threads to organize</span>
       <button
         type="button"
         disabled={busy}
         onClick={onReview}
-        className="focus-ring cursor-pointer rounded-full border-0 bg-transparent px-2 py-0.5 text-xs font-semibold text-accent-ink hover:bg-surface disabled:opacity-50"
+        className="focus-ring cursor-pointer rounded-full border-0 bg-transparent px-2 py-0.5 text-xs font-semibold text-accent-ink hover:bg-surface/80 disabled:opacity-50"
       >
         Review
       </button>
@@ -262,7 +307,7 @@ function OrganizeBanner({ count, busy, onReview, onDismiss }: {
         type="button"
         aria-label="Dismiss organize suggestion"
         onClick={onDismiss}
-        className="focus-ring grid h-6 w-6 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-muted hover:bg-surface hover:text-ink"
+        className="focus-ring grid h-6 w-6 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-muted hover:bg-surface/80 hover:text-ink"
       >
         ×
       </button>
@@ -350,14 +395,20 @@ function TreeSections({ shown, collapsed, onToggle, selected, now, cap, actions,
   );
 }
 
-function OrgDialogs({ dialog, existingGroups, onClose, onGroupSave, onTicketSave }: {
+function OrgDialogs({ dialog, staleRows, now, existingGroups, onClose, onGroupSave, onTicketSave, onOrganizeApply }: {
   dialog: OrgDialog;
+  staleRows: Row[];
+  now: number;
   existingGroups: string[];
   onClose: () => void;
   onGroupSave: (row: Row, nextGroup: string | null) => Promise<void>;
   onTicketSave: (row: Row, patch: Parameters<typeof updateSessionMetadata>[1]) => Promise<void>;
+  onOrganizeApply: (keys: string[]) => Promise<void>;
 }) {
   if (!dialog) return null;
+  if (dialog.kind === 'organize') {
+    return <OrganizeDialog rows={staleRows} now={now} onApply={onOrganizeApply} onClose={onClose} />;
+  }
   if (dialog.kind === 'group') {
     return (
       <GroupDialog
@@ -379,7 +430,6 @@ function OrgDialogs({ dialog, existingGroups, onClose, onGroupSave, onTicketSave
 }
 
 function useSessionListActions(onChanged?: () => void) {
-  const [organizing, setOrganizing] = useState(false);
   const [actionError, setActionError] = useState('');
   const [dialog, setDialog] = useState<OrgDialog>(null);
   const [undo, setUndo] = useState<UndoEntry | null>(null);
@@ -419,14 +469,23 @@ function useSessionListActions(onChanged?: () => void) {
     );
   };
 
+  const archiveBatch = (keys: string[], label: (count: number) => string) =>
+    Promise.allSettled(keys.map((k) => archiveSession(k, true))).then((results) => {
+      const archived = keys.filter((_, i) => results[i]?.status === 'fulfilled');
+      const firstErr = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+      if (archived.length) {
+        onChanged?.();
+        pushUndo(label(archived.length), () => Promise.allSettled(archived.map((k) => archiveSession(k, false))));
+      }
+      setActionError(firstErr ? errMsg(firstErr.reason) : '');
+    });
+
   const handleArchiveBranch = (branch: TreeBranch, targets: Row[]) => {
-    const keys = targets.map((r) => r.key);
-    runMutation(
-      Promise.all(keys.map((k) => archiveSession(k, true))),
-      `Archived ${keys.length} in ${branch.name}`,
-      () => Promise.all(keys.map((k) => archiveSession(k, false))),
-    );
+    void archiveBatch(targets.map((r) => r.key), (n) => `Archived ${n} in ${branch.name}`);
   };
+
+  const handleOrganizeApply = (keys: string[]) =>
+    archiveBatch(keys, (n) => `Archived ${n} ${n === 1 ? 'thread' : 'threads'}`);
 
   const handleGroupSave = (row: Row, nextGroup: string | null) => {
     const prev = row.group ?? null;
@@ -441,18 +500,7 @@ function useSessionListActions(onChanged?: () => void) {
   const handleTicketSave = (row: Row, patch: Parameters<typeof updateSessionMetadata>[1]) =>
     updateSessionMetadata(row.key, patch).then(() => { setActionError(''); onChanged?.(); });
 
-  const handleOrganize = () => {
-    setOrganizing(true);
-    void startSession(ORGANIZE_KEY, 'quack', ORGANIZE_PROMPT).then(() => {
-      setActionError('');
-      setOrganizing(false);
-      onChanged?.();
-      location.hash = `#/s/${encodeURIComponent(ORGANIZE_KEY)}`;
-    }, (e) => {
-      setOrganizing(false);
-      setActionError(errMsg(e));
-    });
-  };
+  const handleOrganize = () => setDialog({ kind: 'organize' });
 
   const actions: RowActions = {
     onPin: handlePin,
@@ -461,7 +509,7 @@ function useSessionListActions(onChanged?: () => void) {
     onArchive: handleArchive,
   };
 
-  return { organizing, actionError, dialog, setDialog, undo, setUndo, runUndo, actions, handleArchiveBranch, handleGroupSave, handleTicketSave, handleOrganize };
+  return { actionError, dialog, setDialog, undo, setUndo, runUndo, actions, handleArchiveBranch, handleGroupSave, handleTicketSave, handleOrganize, handleOrganizeApply };
 }
 
 function EmptyHint({ rows, shown }: { rows: Row[] | undefined; shown: Row[] | undefined }) {
@@ -484,7 +532,7 @@ function useCollapsedBranches() {
   return { collapsed, toggleBranch };
 }
 
-function useSessionView(rows: Row[] | undefined, text: string, values: FilterValues) {
+function useSessionView(rows: Row[] | undefined, text: string, values: FilterValues, now: number, organizeDismissed: boolean) {
   const q = sessionQuery(text, values);
   // The default view is the workspace's own rows; a search or server filter asks the server again on each workspace refresh.
   const plain = q === DEFAULT_Q;
@@ -493,57 +541,84 @@ function useSessionView(rows: Row[] | undefined, text: string, values: FilterVal
   const shown = plain ? activeRows : found;
   const archivedView = values.view === 'archived';
   const treeMode = values.layout !== 'recent' && !archivedView && !text.trim() && !values.group;
-  return { plain, listError, activeRows, shown, archivedView, treeMode };
+  const staleRows = !archivedView && !organizeDismissed && activeRows ? staleOrganizableRows(activeRows, now) : [];
+  return { plain, listError, activeRows, shown, shownRows: shown ?? [], archivedView, treeMode, staleRows, listCap: plain ? RECENT_CAP : undefined };
 }
 
-export function SessionList({ rows, selected, error, now, onChanged }: {
-  rows: Row[] | undefined; selected?: string; error: string; now: number; onChanged?: () => void;
+function SessionsHeader({ activeCount, standalone }: { activeCount: number | undefined; standalone: boolean }) {
+  return (
+    <div className={`mb-2.5 items-center gap-2 ${standalone ? 'hidden pt-1 lg:flex lg:pt-3' : 'flex'}`}>
+      <p className={`wordmark m-0 leading-tight text-ink ${standalone ? 'text-[22px]' : 'text-[18px]'}`}>Sessions</p>
+      {activeCount !== undefined && (
+        <span className="mr-auto text-xs tabular-nums text-muted">{activeCount} active</span>
+      )}
+      <a
+        href="#/"
+        aria-label="New thread"
+        title="New thread"
+        className="focus-ring grid h-8 w-8 flex-none place-items-center rounded-full bg-soft text-ink-2 no-underline transition hover:bg-accent-soft hover:text-accent-ink"
+      >
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
+          <path d="M12 5v14M5 12h14" />
+        </svg>
+      </a>
+    </div>
+  );
+}
+
+export function SessionList({ rows, selected, error, now, onChanged, standalone = false }: {
+  rows: Row[] | undefined; selected?: string; error: string; now: number; onChanged?: () => void; standalone?: boolean;
 }) {
-  const [text, setText] = useState('');
-  const [values, setValues] = useState<FilterValues>({});
+  const { text, setText, values, setValues } = useUrlFilters('sessions', SESSION_FILTER_KEYS);
   const [organizeDismissed, setOrganizeDismissed] = useState(false);
   const { collapsed, toggleBranch } = useCollapsedBranches();
-  const view = useSessionView(rows, text, values);
+  const view = useSessionView(rows, text, values, now, organizeDismissed);
   const org = useSessionListActions(onChanged);
 
-  const staleCount = !view.archivedView && !organizeDismissed && view.activeRows ? staleOrganizableCount(view.activeRows, now) : 0;
   const alertText = error || view.listError || org.actionError;
-  const listCap = view.plain ? RECENT_CAP : undefined;
-  const shownRows = view.shown ?? [];
+  const container = standalone ? 'mx-auto w-full max-w-[760px]' : 'w-full';
 
   return (
     <section aria-label="Sessions" className="flex min-h-0 flex-1 flex-col">
-      <div className="px-4 pt-3 pb-2 lg:border-b lg:border-line lg:py-3">
-        <SearchFilter label="Search sessions" text={text} onText={setText} fields={fieldsOf(rows ?? [])} values={values} onValues={setValues} />
-        {staleCount >= ORGANIZE_THRESHOLD && (
-          <OrganizeBanner count={staleCount} busy={org.organizing} onReview={org.handleOrganize} onDismiss={() => setOrganizeDismissed(true)} />
-        )}
+      <div className={`px-4 pt-3 pb-2.5 lg:py-3 ${standalone ? '' : 'lg:border-b lg:border-line'}`}>
+        <div className={container}>
+          <SessionsHeader activeCount={view.activeRows?.length} standalone={standalone} />
+          <SearchFilter label="Search sessions" text={text} onText={setText} fields={fieldsOf(rows ?? [])} values={values} onValues={setValues} />
+          {view.staleRows.length >= ORGANIZE_THRESHOLD && (
+            <OrganizeBanner count={view.staleRows.length} busy={false} onReview={org.handleOrganize} onDismiss={() => setOrganizeDismissed(true)} />
+          )}
+        </div>
       </div>
-      <div className="flex-1 overflow-y-auto pb-4">
-        {alertText && <p role="alert" className="px-4 pt-3 text-[13px] text-danger">{alertText}</p>}
-        <ListNotices />
-        <EmptyHint rows={rows} shown={view.shown} />
-        {view.treeMode ? (
-          <TreeSections
-            shown={shownRows}
-            collapsed={collapsed}
-            onToggle={toggleBranch}
-            selected={selected}
-            now={now}
-            cap={listCap}
-            actions={org.actions}
-            onArchiveBranch={org.handleArchiveBranch}
-          />
-        ) : (
-          <FlatSections shown={shownRows} archivedView={view.archivedView} selected={selected} now={now} cap={listCap} actions={org.actions} />
-        )}
+      <div className="flex-1 overflow-y-auto pb-6">
+        <div className={container}>
+          {alertText && <p role="alert" className="px-4 pt-3 text-[13px] text-danger">{alertText}</p>}
+          <ListNotices />
+          <EmptyHint rows={rows} shown={view.shown} />
+          {view.treeMode ? (
+            <TreeSections
+              shown={view.shownRows}
+              collapsed={collapsed}
+              onToggle={toggleBranch}
+              selected={selected}
+              now={now}
+              cap={view.listCap}
+              actions={org.actions}
+              onArchiveBranch={org.handleArchiveBranch}
+            />
+          ) : (
+            <FlatSections shown={view.shownRows} archivedView={view.archivedView} selected={selected} now={now} cap={view.listCap} actions={org.actions} />
+          )}
+        </div>
       </div>
       <OrgDialogs
         dialog={org.dialog}
+        staleRows={view.staleRows}
+        now={now}
         existingGroups={customGroupsOf(rows ?? [])}
         onClose={() => org.setDialog(null)}
         onGroupSave={org.handleGroupSave}
         onTicketSave={org.handleTicketSave}
+        onOrganizeApply={org.handleOrganizeApply}
       />
       {org.undo && (
         <UndoBanner

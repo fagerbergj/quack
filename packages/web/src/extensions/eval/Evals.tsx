@@ -234,12 +234,35 @@ function EvalPage({ view, homeTab, onHomeTab, data, reload, setError, onNavigate
   return <EvalHome tab={homeTab} onTab={onHomeTab} data={data} reload={reload} setError={setError} onNavigate={onNavigate} />;
 }
 
+function initialEvalView(): View {
+  const qIdx = location.hash.indexOf('?');
+  if (qIdx === -1 || !location.hash.startsWith('#/evals')) return { kind: 'home' };
+  return new URLSearchParams(location.hash.slice(qIdx + 1)).get('view') === 'runs' ? { kind: 'runs' } : { kind: 'home' };
+}
+
+function syncEvalViewHash(next: View) {
+  if (!location.hash.startsWith('#/evals')) return;
+  const qIdx = location.hash.indexOf('?');
+  const params = new URLSearchParams(qIdx === -1 ? '' : location.hash.slice(qIdx + 1));
+  if (next.kind === 'runs') params.set('view', 'runs');
+  else params.delete('view');
+  const qs = params.toString();
+  const target = qs ? `#/evals?${qs}` : '#/evals';
+  if (location.hash !== target) history.replaceState(null, '', target);
+}
+
 export function Evals(_props: { rows: Row[] | undefined }) {
-  const [view, setView] = useState<View>({ kind: 'home' });
+  const [view, setView] = useState<View>(initialEvalView);
   const [homeTab, setHomeTab] = useState<TopTab>('leaderboard');
   const [actionError, setActionError] = useState('');
   const { data, error: loadError, reload } = useLoad<Loaded | undefined>(loadAll, [], undefined);
   useWatchActiveRun(data?.runs ?? [], reload);
+
+  const navigate = (next: View) => {
+    setActionError('');
+    syncEvalViewHash(next);
+    setView(next);
+  };
 
   const error = actionError || (loadError ? (isAppMissing(loadError) ? 'Eval extension is not mounted.' : `Eval is unavailable: ${loadError}`) : '');
   return (
@@ -250,7 +273,7 @@ export function Evals(_props: { rows: Row[] | undefined }) {
         <>
           <datalist id="eval-target-list">{data.targets.map((t) => <option key={t} value={t} />)}</datalist>
           <Suspense fallback={null}>
-            <EvalPage view={view} homeTab={homeTab} onHomeTab={(t) => (setActionError(''), setHomeTab(t))} data={data} reload={reload} setError={setActionError} onNavigate={(next) => (setActionError(''), setView(next))} />
+            <EvalPage view={view} homeTab={homeTab} onHomeTab={(t) => (setActionError(''), setHomeTab(t))} data={data} reload={reload} setError={setActionError} onNavigate={navigate} />
           </Suspense>
         </>
       )}

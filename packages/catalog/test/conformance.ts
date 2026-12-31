@@ -488,6 +488,15 @@ export function conformance(name: string, fresh: Fresh, skip?: string | false) {
       const live = await snapshot(store, 'meta:1');
       await catalog.rebuild('meta:1', s.events);
       assert.deepEqual(await snapshot(store, 'meta:1'), live);
+
+      // Standing home: sessions start pinned by default, and can still be explicitly unpinned.
+      const hs = stream('home:main');
+      await catalog.publish('home:main', hs.events);
+      assert.equal((await store.getSession('home:main'))?.pinned, true);
+      await catalog.updateMetadata('home:main', { pinned: false });
+      assert.equal((await store.getSession('home:main'))?.pinned, false);
+      await catalog.rebuild('home:main', hs.events);
+      assert.equal((await store.getSession('home:main'))?.pinned, false);
     });
 
     test("a default title set under each change's own id never covers a person's rename, live or rebuilt", async () => {

@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, test, vi } from 'vitest';
 import { App } from './App.tsx';
 import { RECENT_CAP } from './SessionList.tsx';
-import { fetchMock, routes, sess, stubViewport, useHarness } from './test-harness.ts';
+import { Fail, fetchMock, routes, sess, stubViewport, useHarness } from './test-harness.ts';
 
 useHarness(() => ({ 'GET /sessions': { sessions: [] }, 'GET /agents': { agents: [] }, 'GET /artifacts': { artifacts: [] } }));
 beforeEach(() => localStorage.clear());
@@ -96,7 +96,7 @@ test('Tree mode groups priority buckets and collapsible branches with localStora
   const webUi = screen.getByRole('region', { name: 'Web UI' });
   expect(within(webUi).getByText('1 of 2 delivered')).toBeInTheDocument();
   expect(screen.getByRole('region', { name: 'quack' })).toBeInTheDocument();
-  expect(screen.getByRole('region', { name: 'Standing' })).toBeInTheDocument();
+  expect(screen.getByRole('region', { name: 'Routines' })).toBeInTheDocument();
   expect(screen.getByRole('region', { name: 'Chats' })).toBeInTheDocument();
 
   // Hard product constraints: zero snooze UI, zero middots, zero Custom/Repo text labels.
@@ -180,12 +180,15 @@ test('row overflow actions and branch Archive finished support Undo toast and Cm
   });
 });
 
-test('organize banner appears for >= 5 stale ungrouped threads, supports dismiss and starting organize:threads', async () => {
+test('organize banner opens an in-place review modal without leaving #/sessions and archives only selected threads with Undo', async () => {
   const oldIso = new Date(Date.now() - 48 * 3_600_000).toISOString();
   routes['GET /sessions'] = {
-    sessions: Array.from({ length: 6 }, (_, i) => sess(`ui:stale${i}`, { title: `Stale ${i}`, lastActivity: oldIso })),
+    sessions: [
+      sess('home:main', { title: 'Home', pinned: true, lastActivity: oldIso }),
+      ...Array.from({ length: 6 }, (_, i) => sess(`ui:stale${i}`, { title: `Stale ${i}`, lastActivity: oldIso })),
+    ],
   };
-  routes['POST /sessions/organize%3Athreads/invocations?agent=quack'] = { ok: true };
+  for (let i = 0; i < 6; i++) routes[`PATCH /sessions/ui%3Astale${i}`] = { key: `ui:stale${i}`, state: 'archived' };
 
   stubViewport(false);
   location.hash = '#/sessions';
@@ -195,14 +198,29 @@ test('organize banner appears for >= 5 stale ungrouped threads, supports dismiss
   await userEvent.click(screen.getByRole('button', { name: 'Dismiss organize suggestion' }));
   expect(screen.queryByText('6 threads to organize')).toBeNull();
 
-  // Remount to verify Review starts organize:threads and navigates there.
+  // Remount to verify Review opens the in-place Organize dialog without leaving #/sessions.
   view.unmount();
   render(<App />);
   expect(await screen.findByText('6 threads to organize')).toBeInTheDocument();
   await userEvent.click(screen.getByRole('button', { name: 'Review' }));
-  await waitFor(() => expect(location.hash).toBe('#/s/organize%3Athreads'));
-  const postCall = fetchMock.mock.calls.find(([u, init]) => String(u) === 'sessions/organize%3Athreads/invocations?agent=quack' && init?.method === 'POST');
-  expect(postCall).toBeDefined();
+  expect(location.hash).toBe('#/sessions');
+
+  const dlg = screen.getByRole('dialog', { name: 'Organize threads' });
+  expect(within(dlg).queryByText('Home')).toBeNull();
+  // Uncheck Stale 0 so only 5 are archived.
+  await userEvent.click(within(dlg).getByLabelText(/Stale 0/));
+  await userEvent.click(within(dlg).getByRole('button', { name: 'Archive 5' }));
+
+  const status = await screen.findByRole('status');
+  expect(status).toHaveTextContent('Archived 5 threads');
+  expect(patchCalls('sessions/ui%3Astale0')).toHaveLength(0);
+  expect(patchCalls('sessions/ui%3Astale1').map(([, b]) => b)).toEqual([{ state: 'archived' }]);
+  expect(location.hash).toBe('#/sessions');
+
+  await userEvent.click(within(status).getByRole('button', { name: 'Undo' }));
+  await waitFor(() => {
+    expect(patchCalls('sessions/ui%3Astale1').map(([, b]) => b)).toEqual([{ state: 'archived' }, { state: 'stopped' }]);
+  });
 });
 
 test('row Move to group dialog picks existing groups and supports Undo', async () => {
@@ -229,5 +247,48 @@ test('row Move to group dialog picks existing groups and supports Undo', async (
   await userEvent.click(within(status).getByRole('button', { name: 'Undo' }));
   await waitFor(() => {
     expect(patchCalls('sessions/ui%3Ab').map(([, b]) => b)).toEqual([{ group: 'Web UI' }, { group: null }]);
+  });
+});
+
+test('session filters sync to the URL, persist across unmount/remount, and partial Archive finished offers Undo only for archived keys', async () => {
+  routes['GET /sessions'] = {
+    sessions: [
+      sess('ui:a', { title: 'Alpha', group: 'Web UI' }),
+      sess('ui:b', { title: 'Beta', group: 'Web UI' }),
+    ],
+  };
+  routes['PATCH /sessions/ui%3Aa'] = { key: 'ui:a', state: 'archived' };
+  routes['PATCH /sessions/ui%3Ab'] = new Fail(409, { detail: 'conflict' });
+  stubViewport(false);
+  location.hash = '#/sessions';
+  const view = render(<App />);
+  await screen.findByRole('region', { name: 'Web UI' });
+
+  // Set View = Recent in Filters: URL updates immediately and survives unmount/remount.
+  await userEvent.click(screen.getByRole('button', { name: 'Filter' }));
+  await userEvent.selectOptions(screen.getByRole('combobox', { name: 'View' }), 'recent');
+  expect(screen.getByRole('region', { name: 'Recent' })).toBeInTheDocument();
+  expect(location.hash).toBe('#/sessions?layout=recent');
+
+  view.unmount();
+  localStorage.clear();
+  render(<App />);
+  expect(await screen.findByRole('region', { name: 'Recent' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Filter, 1 set' })).toBeInTheDocument();
+
+  // Removing the filter clears the URL back to #/sessions, and Archive finished with a partial failure offers Undo only for ui:a.
+  await userEvent.click(screen.getByRole('button', { name: 'Remove View: Recent' }));
+  expect(location.hash).toBe('#/sessions');
+  await screen.findByRole('region', { name: 'Web UI' });
+  await userEvent.click(screen.getByRole('button', { name: 'Group actions for Web UI' }));
+  await userEvent.click(screen.getByRole('menuitem', { name: 'Archive finished (2)' }));
+
+  expect(await screen.findByText('Archived 1 in Web UI')).toBeInTheDocument();
+  expect(await screen.findByRole('alert')).toHaveTextContent('conflict');
+
+  const status = screen.getByRole('status');
+  await userEvent.click(within(status).getByRole('button', { name: 'Undo' }));
+  await waitFor(() => {
+    expect(patchCalls('sessions/ui%3Aa').map(([, b]) => b)).toEqual([{ state: 'archived' }, { state: 'stopped' }]);
   });
 });

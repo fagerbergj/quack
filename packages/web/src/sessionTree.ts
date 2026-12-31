@@ -17,12 +17,18 @@ export type SessionTree = {
   branches: TreeBranch[];
 };
 
-const STANDING_PREFIXES = ['home:', 'briefing:', 'inbox:', 'news:', 'homelab:updates', 'maint:'] as const;
-const REPO_KEY_RE = /^(?:github|impl|test-audit|doc-audit|code-hygiene|dependabot-alert):([^/\s#:]+\/[^/\s#:]+)(?:[#:]|$)/;
+const REPO_ROUTINE_PREFIXES = ['test-audit:', 'doc-audit:', 'code-hygiene:', 'maint:'] as const;
+const STANDING_PREFIXES = ['home:', 'briefing:', 'inbox:', 'news:', 'homelab:updates', ...REPO_ROUTINE_PREFIXES] as const;
+const REPO_KEY_RE = /^(?:github|impl|test-audit|doc-audit|code-hygiene|maint|dependabot-alert):([^/\s#:]+\/[^/\s#:]+)(?:[#:]|$)/;
 const STALE_IDLE_MS = 24 * 3_600_000;
 
 export function isStandingKey(key: string): boolean {
   return STANDING_PREFIXES.some((p) => (p.endsWith(':') ? key.startsWith(p) : key === p || key.startsWith(`${p}:`)));
+}
+
+/** True for recurring repo maintenance threads that pin to the top of their repo folder. */
+export function isRepoRoutineKey(key: string): boolean {
+  return REPO_ROUTINE_PREFIXES.some((p) => key.startsWith(p)) && Boolean(repoScopeOf(key));
 }
 
 /** Resolves a session key to its `owner/repo` scope when it belongs to a repository. */
@@ -66,20 +72,23 @@ export function deliverableLine(r: Pick<Row, 'expectedDeliverables'>): string | 
   return p.done >= p.total ? 'All delivered' : `${p.done} of ${p.total} delivered`;
 }
 
-/** Rows inside a branch that can safely be bulk-archived. */
+/** Rows inside a branch that can safely be bulk-archived (sparing pinned and routine threads). */
 export function archivableInBranch(rows: Row[]): Row[] {
-  return rows.filter((r) => r.state !== 'running' && r.state !== 'archived' && !r.pinned && r.pendingAsks === 0);
+  return rows.filter((r) => r.state !== 'running' && r.state !== 'archived' && !r.pinned && !isStandingKey(r.key) && r.pendingAsks === 0);
+}
+
+/** Ungrouped, unpinned, non-standing idle threads older than 24 hours that may need organizing. */
+export function staleOrganizableRows(rows: Row[], now: number): Row[] {
+  return rows.filter((r) => {
+    if (r.group?.trim() || r.pinned || isStandingKey(r.key)) return false;
+    if (r.state === 'running' || r.state === 'archived' || r.pendingAsks > 0) return false;
+    return now - activityMs(r) > STALE_IDLE_MS;
+  });
 }
 
 /** Counts ungrouped, unpinned, non-standing idle threads older than 24 hours that may need organizing. */
 export function staleOrganizableCount(rows: Row[], now: number): number {
-  let count = 0;
-  for (const r of rows) {
-    if (r.group?.trim() || r.pinned || isStandingKey(r.key)) continue;
-    if (r.state === 'running' || r.state === 'archived' || r.pendingAsks > 0) continue;
-    if (now - activityMs(r) > STALE_IDLE_MS) count++;
-  }
-  return count;
+  return staleOrganizableRows(rows, now).length;
 }
 
 /** Returns a sanitized http(s) URL string, or undefined for invalid or non-HTTP schemes. */
@@ -142,15 +151,16 @@ function bucketBranchRows(rows: Row[]): TreeBranch[] {
     .map(([name, items]) => ({ id: `custom:${name}`, name, kind: 'custom' as const, rows: items }))
     .sort(byBranchActivityDesc);
 
+  const byRepoOrder = (a: Row, b: Row) => Number(isRepoRoutineKey(b.key)) - Number(isRepoRoutineKey(a.key)) || byActivityDesc(a, b);
   const displayNames = repoDisplayNames([...repoMap.keys()]);
   const repoBranches: TreeBranch[] = [...repoMap.entries()]
-    .map(([full, items]) => ({ id: `repo:${full}`, name: displayNames.get(full) ?? full, kind: 'repo' as const, rows: items }))
+    .map(([full, items]) => ({ id: `repo:${full}`, name: displayNames.get(full) ?? full, kind: 'repo' as const, rows: [...items].sort(byRepoOrder) }))
     .sort(byBranchActivityDesc);
 
   return [
     ...customBranches,
     ...repoBranches,
-    ...(standing.length ? [{ id: 'standing', name: 'Standing', kind: 'standing' as const, rows: standing }] : []),
+    ...(standing.length ? [{ id: 'standing', name: 'Routines', kind: 'standing' as const, rows: standing }] : []),
     ...(chats.length ? [{ id: 'chats', name: 'Chats', kind: 'chats' as const, rows: chats }] : []),
   ];
 }

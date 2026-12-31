@@ -4,6 +4,7 @@ import { errMsg, isAppMissing } from '../../format.ts';
 import type { Row } from '../../sessions.ts';
 import { ActionMenu, Alert, Badge, Button, Card, EmptyState, FilterButton, FilterChip, IconButton, IconTile, ListCard, MenuItem, PageHeader, SearchBar, Section, TabBar, ToggleChip, UndoBanner } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
+import { useUrlFilters } from '../../urlFilters.ts';
 import { deleteAutomation, dropPendingTrigger, listPendingTriggers, loadAutomations, patchAutomation, pauseAutomations, resumeAutomations, runAutomationNow, upsertAutomation, type AutomationInput, type AutomationItem, type AutomationsSnapshot, type PendingTriggerItem } from './api.ts';
 import { EventTriggerList, groupTriggers } from './EventTriggers.tsx';
 import { RunHistory } from './RunHistory.tsx';
@@ -238,14 +239,19 @@ type ScheduleCallbacks = {
   onRemove: (e: Entry) => void;
 };
 
+const AUTOMATION_FILTER_KEYS = ['type', 'status', 'group'] as const;
+
 function AutomationsView({ timeItems, eventItems, rows, now, onRun, onEdit, onToggle, onSave, onRemove }: {
   timeItems: AutomationItem[]; eventItems: AutomationItem[]; rows: Row[] | undefined; now: Date;
 } & ScheduleCallbacks) {
   const naming = useContext(SessionNamingContext);
-  const [search, setSearch] = useState('');
-  const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
-  const [groupFilter, setGroupFilter] = useState('all');
+  const { text: search, setText: setSearch, values: urlFilters, setValues: setUrlFilters } = useUrlFilters('automations', AUTOMATION_FILTER_KEYS);
+  const typeFilter: TypeFilter = urlFilters.type === 'cron' || urlFilters.type === 'event' ? urlFilters.type : 'all';
+  const statusFilter: StatusFilter = urlFilters.status === 'active' || urlFilters.status === 'paused' ? urlFilters.status : 'all';
+  const groupFilter = urlFilters.group || 'all';
+  const setTypeFilter = (v: TypeFilter) => setUrlFilters({ ...urlFilters, type: v === 'all' ? '' : v });
+  const setStatusFilter = (v: StatusFilter) => setUrlFilters({ ...urlFilters, status: v === 'all' ? '' : v });
+  const setGroupFilter = (v: string) => setUrlFilters({ ...urlFilters, group: v === 'all' ? '' : v });
   const [filtersOpen, setFiltersOpen] = useState(false);
 
   const groups = useMemo(() => groupTriggers(eventItems), [eventItems]);
