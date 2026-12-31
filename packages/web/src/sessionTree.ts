@@ -34,12 +34,20 @@ export type SessionTree = {
 };
 
 const REPO_ROUTINE_PREFIXES = ['test-audit:', 'doc-audit:', 'code-hygiene:', 'maint:'] as const;
-const STANDING_PREFIXES = ['home:', 'briefing:', 'inbox:', 'news:', 'homelab:updates', ...REPO_ROUTINE_PREFIXES] as const;
+const ROUTINE_EXTENSION_PREFIXES = new Set(['briefing', 'inbox', 'news', 'watch']);
+const EXTENSION_NAMESPACES = new Set([
+  'automations', 'briefing', 'browser', 'contracts', 'doctor', 'eval',
+  'google', 'homelab', 'inbox', 'memory', 'mockups', 'news',
+  'remarkable', 'research', 'sleeper', 'watch',
+]);
+const STANDING_PREFIXES = ['home:', 'briefing:', 'inbox:', 'news:', 'watch:', 'homelab:updates', ...REPO_ROUTINE_PREFIXES] as const;
 const REPO_KEY_RE = /^(?:github|impl|test-audit|doc-audit|code-hygiene|maint|dependabot-alert):([^/\s#:]+\/[^/\s#:]+)(?:[#:]|$)/;
+const MOCKUP_REPO_RE = /^mockups:([^/\s:]+)\/([^/\s:]+)/;
 const LABEL_SEGMENT_RE = /^[a-z0-9._-]+(?:\/[a-z0-9._-]+)*$/;
 const LABEL_PATH_MAX = 80;
 const STALE_IDLE_MS = 24 * 3_600_000;
 const UNTAGGED_ID = 'untagged';
+const OTHER_LABEL = 'Other';
 
 const SUB_ORDER: Record<string, number> = {
   prs: 0,
@@ -174,17 +182,34 @@ function repoSegmentMap(rows: readonly Pick<Row, 'key' | 'labels'>[]): Map<strin
   return map;
 }
 
+function extensionFallbackLabels(key: string): string[] {
+  if (key.startsWith('mockups:')) {
+    const m = MOCKUP_REPO_RE.exec(key);
+    const repo = m?.[2] ? slugifyLabelSegment(m[2]) : undefined;
+    return [repo ? `${repo}/mockups` : 'mockups'];
+  }
+  if (key === 'homelab:updates' || key.startsWith('homelab:updates:')) return ['homelab/routines'];
+  const colon = key.indexOf(':');
+  if (colon <= 0) return [];
+  const ns = key.slice(0, colon).toLowerCase();
+  if (ROUTINE_EXTENSION_PREFIXES.has(ns)) return [`${ns}/routines`];
+  if (EXTENSION_NAMESPACES.has(ns)) return [ns];
+  return [];
+}
+
 function legacyFallbackLabels(row: Pick<Row, 'key' | 'group'>, repoMap?: ReadonlyMap<string, string>): string[] {
   const groupSlug = row.group?.trim() ? slugifyLabelSegment(row.group) : undefined;
   if (groupSlug) return [groupSlug];
   const repo = repoScopeOf(row.key);
-  if (!repo) return [];
-  const base = repoMap?.get(repo) ?? slugifyLabelSegment(shortRepoName(repo));
-  if (!base) return [];
-  if (isRepoRoutineKey(row.key)) return [`${base}/routines`];
-  if (row.key.startsWith('github:')) return [`${base}/reviews`];
-  if (row.key.startsWith('impl:')) return [`${base}/issues`];
-  return [base];
+  if (repo) {
+    const base = repoMap?.get(repo) ?? slugifyLabelSegment(shortRepoName(repo));
+    if (!base) return [];
+    if (isRepoRoutineKey(row.key)) return [`${base}/routines`];
+    if (row.key.startsWith('github:')) return [`${base}/reviews`];
+    if (row.key.startsWith('impl:') || row.key.startsWith('dependabot-alert:')) return [`${base}/issues`];
+    return [base];
+  }
+  return extensionFallbackLabels(row.key);
 }
 
 /** Effective normalized label paths for a row, falling back cleanly for legacy sessions without `labels`. */
@@ -404,7 +429,7 @@ function finalizeScope(id: string, draft: ScopeDraft, sortMode: SortMode, labelO
 
   return {
     id,
-    name: id,
+    name: isUntagged ? OTHER_LABEL : id,
     isUntagged,
     distinctCount: draft.allByKey.size,
     hasNeeds: allRows.some(needsAttention),

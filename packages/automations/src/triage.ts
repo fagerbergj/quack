@@ -15,6 +15,11 @@ const ALERT_KEY_RE = /^dependabot-alert:([^/\s#]+)\/([^/\s#]+)#(\d+)$/;
 const REPO_ROUTINE_RE = /^(?:test-audit|doc-audit|code-hygiene|maint):([^/\s:]+)\/([^/\s:]+)/;
 const MOCKUP_REPO_RE = /^mockups:([^/\s:]+)\/([^/\s:]+)/;
 const ROUTINE_PREFIX_RE = /^(briefing|inbox|news|watch):/;
+const EXTENSION_NAMESPACES = new Set([
+  'automations', 'briefing', 'browser', 'contracts', 'doctor', 'eval',
+  'google', 'homelab', 'inbox', 'memory', 'mockups', 'news',
+  'remarkable', 'research', 'sleeper', 'watch',
+]);
 const PR_URL_RE = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/i;
 
 const nonEmpty = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
@@ -66,9 +71,16 @@ function deriveFromKey(sessionKey: string, labels: TriageLabel[], deliverables: 
     const m = MOCKUP_REPO_RE.exec(sessionKey);
     return addLabel(m ? `${m[2]}/mockups` : 'mockups', 'session key (mockups)');
   }
-  if (sessionKey.startsWith('homelab:')) return addLabel('homelab', 'session key (homelab)');
+  if (sessionKey === 'homelab:updates' || sessionKey.startsWith('homelab:updates:')) {
+    return addLabel('homelab/routines', 'session key (routine)');
+  }
   const routine = ROUTINE_PREFIX_RE.exec(sessionKey);
-  if (routine) addLabel(`routines/${routine[1]}`, 'session key (routine)');
+  if (routine) return addLabel(`${routine[1]}/routines`, 'session key (routine)');
+  const colon = sessionKey.indexOf(':');
+  if (colon > 0) {
+    const ns = sessionKey.slice(0, colon).toLowerCase();
+    if (EXTENSION_NAMESPACES.has(ns)) addLabel(ns, 'session key (extension namespace)');
+  }
 }
 
 function deriveFromArtifactEvent(data: Record<string, unknown>, labels: TriageLabel[], deliverables: TriageDeliverable[]) {

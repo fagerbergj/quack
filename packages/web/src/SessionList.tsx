@@ -131,10 +131,14 @@ function FlatSections({ shown, archivedView, sortMode, ctx }: {
   );
 }
 
-function TreeSections({ tree, expanded, onToggle, ctx, onArchiveScope }: {
-  tree: SessionTree; expanded: ReadonlySet<string>; onToggle: (id: string) => void; ctx: RowListContext;
+function TreeSections({ tree, isOpen, onToggle, ctx, onArchiveScope }: {
+  tree: SessionTree;
+  isOpen: (id: string, defaultOpen?: boolean) => boolean;
+  onToggle: (id: string, currentlyOpen: boolean) => void;
+  ctx: RowListContext;
   onArchiveScope: (scope: ScopeFolder, targets: Row[]) => void;
 }) {
+  const soloScope = tree.scopes.length === 1;
   return (
     <>
       <PriorityBands pinned={tree.pinned} needs={tree.needs} running={tree.running} ctx={ctx} />
@@ -142,7 +146,8 @@ function TreeSections({ tree, expanded, onToggle, ctx, onArchiveScope }: {
         <ScopeSection
           key={scope.id}
           scope={scope}
-          expanded={expanded}
+          autoExpand={soloScope}
+          isOpen={isOpen}
           onToggle={onToggle}
           ctx={ctx}
           onArchiveScope={onArchiveScope}
@@ -288,12 +293,20 @@ function EmptyHint({ rows, shown }: { rows: Row[] | undefined; shown: Row[] | un
 
 function useExpandedScopes() {
   const [expanded, setExpanded] = useState<Set<string>>(readExpanded);
-  const toggle = useCallback((id: string) => {
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  const isOpen = useCallback((id: string, defaultOpen = false) => (defaultOpen ? !collapsed.has(id) : expanded.has(id)), [expanded, collapsed]);
+  const toggle = useCallback((id: string, currentlyOpen: boolean) => {
     setExpanded((prev) => {
       const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
+      if (currentlyOpen) next.delete(id);
       else next.add(id);
       writeExpanded(next);
+      return next;
+    });
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (currentlyOpen) next.add(id);
+      else next.delete(id);
       return next;
     });
   }, []);
@@ -301,13 +314,15 @@ function useExpandedScopes() {
     const next = new Set(ids);
     writeExpanded(next);
     setExpanded(next);
+    setCollapsed(new Set());
   }, []);
-  const collapseAll = useCallback(() => {
-    const next = new Set<string>();
-    writeExpanded(next);
-    setExpanded(next);
+  const collapseAll = useCallback((ids: string[]) => {
+    const empty = new Set<string>();
+    writeExpanded(empty);
+    setExpanded(empty);
+    setCollapsed(new Set(ids));
   }, []);
-  return { expanded, toggle, expandAll, collapseAll };
+  return { isOpen, toggle, expandAll, collapseAll };
 }
 
 function unionByKey(first: readonly Row[], second: readonly Row[]): Row[] {
@@ -407,7 +422,7 @@ export function SessionList({ rows, selected, error, now, onChanged, standalone 
   const { text, setText, values, setValues } = useUrlFilters('sessions', SESSION_FILTER_KEYS);
   const [organizeDismissed, setOrganizeDismissed] = useState(false);
   const [aiTriage, setAiTriage] = useState(false);
-  const { expanded, toggle, expandAll, collapseAll } = useExpandedScopes();
+  const { isOpen, toggle, expandAll, collapseAll } = useExpandedScopes();
   const view = useSessionView(rows, text, values, now);
   const org = useSessionListActions(onChanged);
 
@@ -432,7 +447,7 @@ export function SessionList({ rows, selected, error, now, onChanged, standalone 
             sort={view.sortMode}
             onSort={setSort}
             onExpandAll={() => expandAll(allScopeIdsOf(view.tree))}
-            onCollapseAll={collapseAll}
+            onCollapseAll={() => collapseAll(allScopeIdsOf(view.tree))}
             onOpenTriage={org.openTriage}
           />
           <SearchFilter label="Search sessions" text={text} onText={setText} fields={fieldsOf(rows ?? [], values.label)} values={values} onValues={setValues} />
@@ -449,7 +464,7 @@ export function SessionList({ rows, selected, error, now, onChanged, standalone 
           {view.treeMode ? (
             <TreeSections
               tree={view.tree}
-              expanded={expanded}
+              isOpen={isOpen}
               onToggle={toggle}
               ctx={{ selected, now, cap: view.listCap, actions: org.actions }}
               onArchiveScope={org.handleArchiveScope}

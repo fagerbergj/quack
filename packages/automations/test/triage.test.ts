@@ -32,8 +32,12 @@ test('deriveDeterministicTriage derives labels and deliverables from session key
   assert.deepEqual(deriveDeterministicTriage({ sessionKey: 'mockups:landing' }).labels.map((l) => l.path), ['mockups']);
   assert.deepEqual(deriveDeterministicTriage({ sessionKey: 'mockups:acme/quack:inbox' }).labels.map((l) => l.path), ['quack/mockups']);
   assert.deepEqual(deriveDeterministicTriage({ sessionKey: 'homelab:alerts:disk' }).labels.map((l) => l.path), ['homelab']);
+  assert.deepEqual(deriveDeterministicTriage({ sessionKey: 'homelab:updates' }).labels.map((l) => l.path), ['homelab/routines']);
   for (const prefix of ['briefing', 'inbox', 'news', 'watch']) {
-    assert.deepEqual(deriveDeterministicTriage({ sessionKey: `${prefix}:daily` }).labels.map((l) => l.path), [`routines/${prefix}`], prefix);
+    assert.deepEqual(deriveDeterministicTriage({ sessionKey: `${prefix}:daily` }).labels.map((l) => l.path), [`${prefix}/routines`], prefix);
+  }
+  for (const ns of ['research', 'sleeper', 'contracts', 'doctor', 'eval', 'memory', 'remarkable']) {
+    assert.deepEqual(deriveDeterministicTriage({ sessionKey: `${ns}:run-1` }).labels.map((l) => l.path), [ns], ns);
   }
 
   const prEv = deriveDeterministicTriage({

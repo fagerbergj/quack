@@ -19,7 +19,7 @@ async function openRecent() {
   stubViewport(false);
   location.hash = '#/sessions';
   render(<App />);
-  await screen.findByRole('region', { name: 'untagged' });
+  await screen.findByRole('region', { name: 'Other' });
   await userEvent.click(screen.getByRole('button', { name: 'Filter' }));
   await userEvent.selectOptions(screen.getByRole('combobox', { name: 'View' }), 'recent');
   return screen.findByRole('region', { name: 'Recent' });
@@ -61,16 +61,19 @@ test('search finds a session past the cap', async () => {
   expect(within(await screen.findByRole('region', { name: 'Recent' })).getAllByRole('link')).toHaveLength(1);
 });
 
-test('an interrupted row says why in its tooltip and to screen readers', async () => {
+test('an interrupted row says why in its tooltip and to screen readers, and a sole scope auto-expands', async () => {
   routes['GET /sessions'] = { sessions: [sess('ui:cut', { title: 'Cut off', lastActivity: '2026-11-02T01:00:00.000Z' })] };
   stubViewport(false);
   location.hash = '#/sessions';
   render(<App />);
-  const untagged = await screen.findByRole('region', { name: 'untagged' });
-  await userEvent.click(within(untagged).getByRole('button', { name: /^untagged\b/ }));
+  const other = await screen.findByRole('region', { name: 'Other' });
+  expect(within(other).getByRole('button', { name: /^Other\b/ })).toHaveAttribute('aria-expanded', 'true');
   const why = 'The last run stopped before it finished; it resumes on the next message';
-  expect(within(untagged).getByTitle(why)).toHaveTextContent('Interrupted');
-  expect(within(untagged).getByRole('link')).toHaveAccessibleName(expect.stringContaining(why));
+  expect(within(other).getByTitle(why)).toHaveTextContent('Interrupted');
+  expect(within(other).getByRole('link')).toHaveAccessibleName(expect.stringContaining(why));
+  // User can still collapse a sole auto-expanded section.
+  await userEvent.click(within(other).getByRole('button', { name: /^Other\b/ }));
+  expect(within(other).getByRole('button', { name: /^Other\b/ })).toHaveAttribute('aria-expanded', 'false');
 });
 
 test('Tree mode collapses scopes by default, persists expansion, duplicates multi-label sessions, sorts cleanly, and has zero snooze/middot UI', async () => {
@@ -112,7 +115,7 @@ test('Tree mode collapses scopes by default, persists expansion, duplicates mult
   expect(await screen.findByRole('region', { name: 'Pinned' })).toBeInTheDocument();
   expect(screen.getByRole('region', { name: 'Needs you' })).toBeInTheDocument();
   expect(screen.getByRole('region', { name: 'Running' })).toBeInTheDocument();
-  expect(screen.getByText('1 untagged to triage')).toBeInTheDocument();
+  expect(screen.getByText('1 session to organize')).toBeInTheDocument();
 
   // Layer 1 scopes start collapsed by default; lintdec shows an amber needs dot when collapsed.
   const quack = screen.getByRole('region', { name: 'quack' });
@@ -219,7 +222,8 @@ test('row overflow actions and scope Archive finished support Undo toast and Cmd
   location.hash = '#/sessions';
   render(<App />);
   const scope = await screen.findByRole('region', { name: 'web-ui' });
-  await userEvent.click(within(scope).getByRole('button', { name: /^web-ui\b/ }));
+  // Sole scope auto-expands so Alpha is immediately visible.
+  expect(within(scope).getByRole('button', { name: /^web-ui\b/ })).toHaveAttribute('aria-expanded', 'true');
 
   await userEvent.click(screen.getByRole('button', { name: 'Actions for Alpha' }));
   await userEvent.click(screen.getByRole('menuitem', { name: 'Pin' }));
@@ -263,7 +267,7 @@ test('triage banner opens the in-place Inbox Triage modal with deterministic rul
   location.hash = '#/sessions';
   render(<App />);
 
-  expect(await screen.findByText('2 untagged to triage')).toBeInTheDocument();
+  expect(await screen.findByText('2 sessions to organize')).toBeInTheDocument();
   await userEvent.click(screen.getByRole('button', { name: 'Review' }));
   expect(location.hash).toBe('#/sessions');
 
@@ -310,8 +314,8 @@ test('row Move to group dialog picks existing groups and supports Undo', async (
   stubViewport(false);
   location.hash = '#/sessions';
   render(<App />);
-  const untagged = await screen.findByRole('region', { name: 'untagged' });
-  await userEvent.click(within(untagged).getByRole('button', { name: /^untagged\b/ }));
+  const other = await screen.findByRole('region', { name: 'Other' });
+  await userEvent.click(within(other).getByRole('button', { name: /^Other\b/ }));
 
   await userEvent.click(screen.getByRole('button', { name: 'Actions for Beta' }));
   await userEvent.click(screen.getByRole('menuitem', { name: 'Move to group…' }));

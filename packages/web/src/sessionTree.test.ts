@@ -72,12 +72,12 @@ test('buildSessionTree enforces one-band precedence, multi-label duplication, fi
   expect(tree.running.map((r) => r.key)).toEqual(['ui:cross']);
   expect(tree.untaggedCount).toBe(1);
 
-  // Scopes are alphabetical with untagged always last.
-  expect(tree.scopes.map((s) => [s.id, s.distinctCount, s.hasNeeds])).toEqual([
-    ['home-server', 1, false],
-    ['lintdec', 1, true],
-    ['quack', 9, false],
-    ['untagged', 1, false],
+  // Scopes are alphabetical with Other (untagged) always last.
+  expect(tree.scopes.map((s) => [s.id, s.name, s.distinctCount, s.hasNeeds])).toEqual([
+    ['home-server', 'home-server', 1, false],
+    ['lintdec', 'lintdec', 1, true],
+    ['quack', 'quack', 9, false],
+    ['untagged', 'Other', 1, false],
   ]);
 
   // Multi-label duplication puts ui:cross in both home-server/prs and quack/prs.
@@ -126,22 +126,41 @@ test('sort modes order rows by activity, needs-first, and title while keeping pi
   expect(byTitle).toEqual(['ui:pin', 'ui:fail', 'ui:idle-new', 'ui:need', 'ui:run']);
 });
 
-test('legacy sessions without labels fall back to group, repo scope with sub-layer, or untagged', () => {
+test('legacy sessions without labels fall back to group, repo scope, extension namespace, or Other', () => {
   const rows = [
     row('github:alice/quack#1', { lastActivity: ago(1) }),
     row('impl:bob/quack#2', { lastActivity: ago(2) }),
     row('test-audit:alice/unique', { lastActivity: ago(3) }),
     row('ui:grouped', { group: 'Web UI', lastActivity: ago(4) }),
+    row('mockups:composer-redesign', { lastActivity: ago(4.5) }),
+    row('research:inbox-label-ux', { lastActivity: ago(4.6) }),
+    row('news:curator', { lastActivity: ago(4.7) }),
+    row('homelab:updates', { lastActivity: ago(4.8) }),
     row('ui:explicit-empty', { group: 'Web UI', labels: [], lastActivity: ago(5) }),
     row('ui:plain', { lastActivity: ago(6) }),
   ];
   const tree = buildSessionTree(rows);
-  expect(tree.scopes.map((s) => s.id)).toEqual(['alice.quack', 'bob.quack', 'unique', 'web-ui', 'untagged']);
+  expect(tree.scopes.map((s) => [s.id, s.name])).toEqual([
+    ['alice.quack', 'alice.quack'],
+    ['bob.quack', 'bob.quack'],
+    ['homelab', 'homelab'],
+    ['mockups', 'mockups'],
+    ['news', 'news'],
+    ['research', 'research'],
+    ['unique', 'unique'],
+    ['web-ui', 'web-ui'],
+    ['untagged', 'Other'],
+  ]);
   expect(tree.scopes.find((s) => s.id === 'alice.quack')?.subLayers[0]?.segment).toBe('reviews');
   expect(tree.scopes.find((s) => s.id === 'bob.quack')?.subLayers[0]?.segment).toBe('issues');
   expect(tree.scopes.find((s) => s.id === 'unique')?.pinnedRoutines.map((r) => r.key)).toEqual(['test-audit:alice/unique']);
+  expect(tree.scopes.find((s) => s.id === 'news')?.pinnedRoutines.map((r) => r.key)).toEqual(['news:curator']);
+  expect(tree.scopes.find((s) => s.id === 'homelab')?.pinnedRoutines.map((r) => r.key)).toEqual(['homelab:updates']);
+  expect(tree.scopes.find((s) => s.id === 'mockups')?.directRows.map((r) => r.key)).toEqual(['mockups:composer-redesign']);
+  expect(tree.scopes.find((s) => s.id === 'research')?.directRows.map((r) => r.key)).toEqual(['research:inbox-label-ux']);
   expect(tree.scopes.find((s) => s.id === 'untagged')?.directRows.map((r) => r.key)).toEqual(['ui:explicit-empty', 'ui:plain']);
   expect(effectiveLabelsOf(row('github:fagerbergj/quack#9'))).toEqual(['quack/reviews']);
+  expect(effectiveLabelsOf(row('mockups:acme/quack:inbox'))).toEqual(['quack/mockups']);
   expect(repoScopeOf('dependabot-alert:org/repo#9')).toBe('org/repo');
   expect(repoScopeOf('maint:fagerbergj/lintdec')).toBe('fagerbergj/lintdec');
   expect(repoScopeOf('ui:plain')).toBeUndefined();
