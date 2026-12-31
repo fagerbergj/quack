@@ -18,6 +18,7 @@ export type SessionRecord = {
   /** The last submission's outcome: its answer, or why it went unanswered. */
   outcome: { status: 'done'; answer: string } | { status: 'unanswered'; reason: string } | { status: 'pending' };
   turns: number;
+  toolCalls: number;
   usage: Usage;
   artifacts: Record<string, SealedArtifact[]>;
   docs: Record<string, JsonObject>;
@@ -53,6 +54,7 @@ async function readTranscript(storage: Storage, record: SessionRecord, last: Sub
   for await (const conv of pages((c) => storage.scanConversations({ order: 'ascending' }, 50, c as never, ctx))) {
     const isRoot = conv.id === ROOT;
     for await (const e of pages((c) => storage.scanEntries({ conversationId: conv.id, order: 'ascending' }, 200, c as never, ctx))) {
+      if (e.kind === 'pi.tool-result') { record.toolCalls++; continue; }
       const m = e.model?.[0] as { role?: string; content?: unknown; usage?: Usage } | undefined;
       if (isRoot && e.kind === 'pi.user') record.inputs.push(text(m?.content));
       if (e.kind !== 'pi.assistant') continue;
@@ -154,7 +156,7 @@ const workspaceReader = (dir: string) => async (path: string, at?: number): Prom
   }
 };
 
-const empty = (): SessionRecord => ({ inputs: [], outcome: { status: 'pending' }, turns: 0, usage: { input: 0, output: 0, cacheRead: 0 }, artifacts: {}, docs: {}, runs: [] });
+const empty = (): SessionRecord => ({ inputs: [], outcome: { status: 'pending' }, turns: 0, toolCalls: 0, usage: { input: 0, output: 0, cacheRead: 0 }, artifacts: {}, docs: {}, runs: [] });
 
 export async function readSession(dir: string): Promise<SessionRecord> {
   // A session whose runtime never started has no log; opening one would create an empty database instead.

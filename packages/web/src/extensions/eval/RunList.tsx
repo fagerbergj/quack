@@ -1,8 +1,9 @@
 import { useEffect, useState, type SubmitEvent } from 'react';
 import { probeSignIn } from '../../auth.ts';
+import { ConfirmDialog } from '../../Dialog.tsx';
 import { errMsg } from '../../format.ts';
-import { ActionMenu, Button, Card, Field, ListCard, MenuItem, StatusMark, Textarea, type Mark } from '../../ui/index.ts';
-import { cancelEvalRun, compareEvalRuns, regradeEvalRun, setRunBaseline, splitModel, startEvalRun, type ComparisonReport, type Dataset, type DeploymentModelRow, type EvalRun, type EvalTrack } from './api.ts';
+import { ActionMenu, Button, Card, Field, ListCard, MenuDivider, MenuItem, StatusMark, Textarea, type Mark } from '../../ui/index.ts';
+import { cancelEvalRun, compareEvalRuns, deleteEvalRun, regradeEvalRun, setRunBaseline, splitModel, startEvalRun, type ComparisonReport, type Dataset, type DeploymentModelRow, type EvalRun, type EvalTrack } from './api.ts';
 import { ComparisonView } from './ComparisonView.tsx';
 import { fmtCost, fmtDuration, fmtPct, passRateOf, plural, trackLabel } from './format.ts';
 import { RunDetail } from './RunDetail.tsx';
@@ -63,9 +64,28 @@ const baselineFor = (runs: EvalRun[], r: EvalRun) =>
 export function useRunActions(runs: EvalRun[], reload: () => void, setError: (m: string) => void) {
   const [report, setReport] = useState<ComparisonReport>();
   const [inspected, setInspected] = useState<EvalRun>();
+  const [pendingDelete, setPendingDelete] = useState<EvalRun>();
+  const [deleting, setDeleting] = useState(false);
 
   const runAction = async (fn: () => Promise<unknown>, refresh = true) => {
     try { await fn(); if (refresh) reload(); } catch (err) { setError(errMsg(err)); }
+  };
+
+  const confirmDelete = async () => {
+    if (!pendingDelete || deleting) return;
+    const target = pendingDelete;
+    setDeleting(true);
+    try {
+      await deleteEvalRun(target.id);
+      setPendingDelete(undefined);
+      setInspected((cur) => (cur?.id === target.id ? undefined : cur));
+      setReport((cur) => (cur && (cur.baselineRunId === target.id || cur.candidateRunId === target.id) ? undefined : cur));
+      reload();
+    } catch (err) {
+      setError(errMsg(err));
+    } finally {
+      setDeleting(false);
+    }
   };
 
   const reportCand = report ? runs.find((r) => r.id === report.candidateRunId) : undefined;
@@ -73,6 +93,10 @@ export function useRunActions(runs: EvalRun[], reload: () => void, setError: (m:
 
   return {
     report, setReport, inspected, setInspected, reportCand, reportBaselines,
+    pendingDelete, deleting,
+    requestDelete: (r: EvalRun) => setPendingDelete(r),
+    cancelDelete: () => { if (!deleting) setPendingDelete(undefined); },
+    confirmDelete,
     toggleBaseline: (r: EvalRun) => runAction(() => setRunBaseline(r.id, !r.isBaseline)),
     compare: (baseId: string, candId: string) => runAction(async () => { setInspected(undefined); setReport(await compareEvalRuns(baseId, candId)); }, false),
     inspect: (r: EvalRun) => { setReport(undefined); setInspected(r); },
@@ -239,8 +263,8 @@ function RunDetails({ run }: { run: EvalRun }) {
   );
 }
 
-function RunRow({ run, base, onCompare, onInspect, onRegrade, onToggleBaseline, onCancel }: {
-  run: EvalRun; base?: EvalRun; onCompare: () => void; onInspect: () => void; onRegrade: () => void; onToggleBaseline: () => void; onCancel: () => void;
+function RunRow({ run, base, onCompare, onInspect, onRegrade, onToggleBaseline, onCancel, onDelete }: {
+  run: EvalRun; base?: EvalRun; onCompare: () => void; onInspect: () => void; onRegrade: () => void; onToggleBaseline: () => void; onCancel: () => void; onDelete: () => void;
 }) {
   const active = run.status === 'queued' || run.status === 'running';
   const canCompare = Boolean(base && run.status === 'completed');
@@ -267,6 +291,8 @@ function RunRow({ run, base, onCompare, onInspect, onRegrade, onToggleBaseline, 
             <MenuItem onSelect={onInspect}>Inspect trials</MenuItem>
             {run.status === 'completed' && run.track === 'judge' && <MenuItem onSelect={onRegrade}>Regrade</MenuItem>}
             {run.status === 'completed' && <MenuItem onSelect={onToggleBaseline}>{run.isBaseline ? 'Unset baseline' : 'Set baseline'}</MenuItem>}
+            <MenuDivider />
+            <MenuItem tone="danger" onSelect={onDelete}>Delete</MenuItem>
           </ActionMenu>
         )}
       </div>
@@ -291,18 +317,33 @@ export function ActiveComparison({ actions, datasetId, models = [], onError }: {
 }
 
 export function RunListCard({ items, allRuns, actions }: { items: EvalRun[]; allRuns: EvalRun[]; actions: RunActions }) {
+  const deleteTarget = actions.pendingDelete && items.some((r) => r.id === actions.pendingDelete!.id) ? actions.pendingDelete : undefined;
   return (
-    <ListCard>
-      {items.map((r) => {
-        const base = baselineFor(allRuns, r);
-        return (
-          <RunRow
-            key={r.id} run={r} base={base}
-            onCompare={() => base && actions.compare(base.id, r.id)} onInspect={() => actions.inspect(r)}
-            onRegrade={() => actions.regrade(r)} onToggleBaseline={() => actions.toggleBaseline(r)} onCancel={() => actions.cancel(r)}
-          />
-        );
-      })}
-    </ListCard>
+    <>
+      <ListCard>
+        {items.map((r) => {
+          const base = baselineFor(allRuns, r);
+          return (
+            <RunRow
+              key={r.id} run={r} base={base}
+              onCompare={() => base && actions.compare(base.id, r.id)} onInspect={() => actions.inspect(r)}
+              onRegrade={() => actions.regrade(r)} onToggleBaseline={() => actions.toggleBaseline(r)} onCancel={() => actions.cancel(r)}
+              onDelete={() => actions.requestDelete(r)}
+            />
+          );
+        })}
+      </ListCard>
+      {deleteTarget && (
+        <ConfirmDialog
+          title="Delete run?"
+          message={<>Delete <strong>{deleteTarget.name}</strong> and its trials? This cannot be undone.</>}
+          confirmLabel="Delete"
+          danger
+          busy={actions.deleting}
+          onConfirm={() => void actions.confirmDelete()}
+          onCancel={actions.cancelDelete}
+        />
+      )}
+    </>
   );
 }

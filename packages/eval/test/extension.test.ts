@@ -271,7 +271,7 @@ test('watch SSE sends proxy-safe headers and manifest page allowlist covers ever
   for (const [method, path] of [
     ['GET', '/datasets'], ['POST', '/datasets'], ['GET', '/datasets/ds1/versions'], ['POST', '/datasets/ds1/versions'],
     ['POST', '/cases/capture'], ['PATCH', '/cases/h1'],
-    ['GET', '/runs'], ['POST', '/runs'], ['GET', '/runs/r1/watch'], ['POST', '/runs/r1/baseline'], ['POST', '/runs/r1/cancel'],
+    ['GET', '/runs'], ['POST', '/runs'], ['DELETE', '/runs/r1'], ['GET', '/runs/r1/watch'], ['POST', '/runs/r1/baseline'], ['POST', '/runs/r1/cancel'],
     ['GET', '/sessions/eval:r1:c1:0'],
     ['POST', '/comparisons'], ['GET', '/comparisons/c1/markdown'],
     ['GET', '/dashboard'], ['POST', '/matrix'], ['GET', '/preferences'], ['POST', '/preferences'],
@@ -593,6 +593,11 @@ test('eval CLI exposes cancel, regrade, matrix, suite-delete, --rubric, and --sl
   const c5 = await invoke(['suite-delete', 's1']);
   assert.equal(c5.code, 0);
   assert.match(c5.text, /deleted suite s1/);
+
+  const c6 = await invoke(['run-delete', 'r1']);
+  assert.equal(c6.code, 0);
+  assert.match(c6.text, /deleted run r1/);
+  assert.deepEqual(calls.at(-1), { method: 'DELETE', path: '/runs/r1', body: undefined });
 });
 
 test('runJudgeTrial inherits decisionModel maxInputTokens from registered classifier contextWindow', async () => {
@@ -622,4 +627,63 @@ test('runJudgeTrial inherits decisionModel maxInputTokens from registered classi
   assert.equal(await captureCap({ provider: 'clef', modelId: 'clef' }), 16384);
   assert.equal(await captureCap({ provider: 'clef', modelId: 'clef', maxInputTokens: 4096 }), 4096);
   assert.equal(await captureCap({ provider: 'clef', modelId: 'clef' }, createModels()), 8192);
+});
+
+test('DELETE /runs/:id rejects active runs with 409 and cascades terminal run deletion across tables and session dirs', async () => {
+  const sessionsDir = h.dir('quack-del-sess-');
+  let blockTrial = false;
+  let releaseTrial!: () => void;
+  const gate = new Promise<void>((r) => { releaseTrial = r; });
+
+  const app = h.app({ deployment: EXT_DEP, settings: { sessionsDir } }, {
+    adapters: [TEST_ADAPTER],
+    executeTrial: async (run, trial) => {
+      if (blockTrial) await gate;
+      const key = `eval:${run.id}:${trial.caseId}:${trial.repeatIndex}`;
+      const dir = join(sessionsDir, sessionDirName(key));
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'trace.txt'), 'ok');
+      return { sessionKey: key, passed: true, metrics: mkMetrics({ wallMs: 10, activeMs: 10 }) };
+    },
+  });
+
+  const ds = await seedAgentDataset(app, 'del-ds', ['c1']);
+  const suite = (await evalReq<{ id: string }>(app, 'POST', '/suites', { name: 'del-suite', track: 'agent', datasetId: ds.id })).data;
+  const mkArm = (modelId: string) => ({ label: modelId, subject: { track: 'agent', agent: 'reviewer', model: { provider: 'local', modelId } } });
+  const mat = (await evalReq<{ matrixId: string; runs: EvalRun[] }>(app, 'POST', '/matrix', { suiteId: suite.id, arms: [mkArm('m1'), mkArm('m2')] })).data;
+  await app.waitIdle();
+
+  const [r1, r2] = mat.runs;
+  await evalReq(app, 'POST', `/runs/${r1!.id}/baseline`, { isBaseline: true, tag: 'v1' });
+  const cmp = (await evalReq<{ id: string }>(app, 'POST', '/comparisons', { baselineRunId: r1!.id, candidateRunId: r2!.id })).data;
+  await evalReq(app, 'POST', '/preferences', { datasetId: ds.id, caseId: 'c1', leftRunId: r1!.id, rightRunId: r2!.id, winner: 'left', blind: true });
+  app.store.createBlindPair({ token: 'bp_1', datasetId: ds.id, caseId: 'c1', leftRunId: r1!.id, rightRunId: r2!.id, positionARunId: r1!.id, positionBRunId: r2!.id });
+
+  const sessPath1 = join(sessionsDir, sessionDirName(`eval:${r1!.id}:c1:0`));
+  assert.equal(existsSync(sessPath1), true);
+
+  // Active run returns 409 Conflict.
+  blockTrial = true;
+  const activeRun = (await evalReq<EvalRun>(app, 'POST', '/runs', { track: 'agent', datasetId: ds.id, name: 'active', subject: { track: 'agent', agent: 'reviewer' } })).data;
+  assert.equal((await evalReq(app, 'DELETE', `/runs/${activeRun.id}`)).status, 409);
+  await evalReq(app, 'POST', `/runs/${activeRun.id}/cancel`);
+  releaseTrial();
+  await app.waitIdle();
+  assert.equal((await evalReq(app, 'DELETE', `/runs/${activeRun.id}`)).status, 204);
+
+  // Terminal run deletes across trials, comparisons, preferences, blind pairs, suite baseline, matrix, and session dir.
+  assert.equal((await evalReq(app, 'DELETE', `/runs/${r1!.id}`)).status, 204);
+  assert.equal((await evalReq(app, 'DELETE', `/runs/${r1!.id}`)).status, 404);
+  assert.equal(app.store.getRun(r1!.id), undefined);
+  assert.deepEqual(app.store.listTrials(r1!.id), []);
+  assert.equal(app.store.getComparison(cmp.id), undefined);
+  assert.deepEqual(app.store.listPreferences({ datasetId: ds.id }), []);
+  assert.equal(app.store.getBlindPair('bp_1'), undefined);
+  assert.equal(app.store.getSuite(suite.id)?.baselineRunId, null);
+  assert.deepEqual(app.store.getMatrix(mat.matrixId)?.runs.map((r) => r.id), [r2!.id]);
+  assert.equal(existsSync(sessPath1), false);
+
+  // Deleting the final run in a matrix removes the empty matrix row too.
+  assert.equal((await evalReq(app, 'DELETE', `/runs/${r2!.id}`)).status, 204);
+  assert.equal(app.store.getMatrix(mat.matrixId), undefined);
 });

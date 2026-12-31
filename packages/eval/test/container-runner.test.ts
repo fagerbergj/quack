@@ -182,3 +182,64 @@ test('runContainerTrial measures activeMs strictly around drive() excluding cont
   assert.equal(out.activeMs, 1_500, 'activeMs excludes 5s boot and 10s stop teardown');
   assert.equal(out.wallMs, 16_500, 'wallMs preserves full boot + drive + teardown duration');
 });
+
+test('runContainerTrial force-deletes container on abort and bails before createAndStart when pre-aborted', async () => {
+  const dir = dirs.make('quack-eval-abort-');
+  const sessionKey = 'eval:run_abort:case_1:0';
+  const sessionDir = join(dir, 'eval-sessions', sessionDirName(sessionKey));
+  mkdirSync(sessionDir, { recursive: true });
+
+  const calls: Array<{ method: string; path: string }> = [];
+  const gate = await startGate({ image: 'quack:pinned', runtime: 'runsc', network: 'quack-sessions', data: { volume: 'quack-data' } });
+  const spyApi: typeof gate.api = async (method, path, body) => {
+    calls.push({ method, path });
+    return gate.api(method, path, body);
+  };
+
+  let onInvoke!: () => void;
+  const invoked = new Promise<void>((r) => { onInvoke = r; });
+  const runtime = await listenServer((req, res) => {
+    if (req.url === '/ping') return void res.writeHead(200).end('ok');
+    if (req.url === '/invocations') {
+      onInvoke();
+      return void res.writeHead(200, { 'content-type': 'application/json' }).end('{"status":"running"}');
+    }
+    res.writeHead(404).end();
+  });
+  cleanups.push(runtime.close);
+
+  const hostEnv: NodeJS.ProcessEnv = {
+    QUACK_SESSION_DRIVER: 'docker', QUACK_SESSION_IMAGE: 'quack:pinned', QUACK_SESSION_RUNTIME: 'runsc',
+    QUACK_SESSION_NETWORK: 'quack-sessions', QUACK_DATA_VOLUME: 'quack-data',
+    QUACK_SESSION_DISTRIBUTOR_URL: 'http://127.0.0.1:8081', QUACK_SESSION_EGRESS_PROXY: 'http://10.213.0.3:3128',
+  };
+  const baseOpts = {
+    sessionKey, sessionDir,
+    body: { agentKind: 'reviewer', inputs: ['Go'], fixture: { docs: {} } },
+    env: {},
+    deployment: { providers: { local: { baseUrl: 'http://127.0.0.1:1/v1' } } } as never,
+    environment: { networkMode: 'strict-offline' as const },
+    writeAgent: (outDir: string) => { mkdirSync(outDir, { recursive: true }); writeFileSync(join(outDir, 'agent.json'), '{}'); },
+    deadline: Date.now() + 60_000, now: () => Date.now(), hostEnv,
+    seams: { api: spyApi, bindHost: '127.0.0.1', urlFor: () => runtime.url, sleep: async () => {} },
+  };
+
+  // Pre-aborted signal bails before touching Docker API.
+  const preAc = new AbortController();
+  preAc.abort(new Error('already stopped'));
+  const preOut = await runContainerTrial({ ...baseOpts, signal: preAc.signal });
+  assert.match(preOut.error ?? '', /already stopped/);
+  assert.equal(calls.length, 0);
+
+  // Mid-flight abort tears down with DELETE ?force=1 instead of POST /stop?t=10.
+  const ac = new AbortController();
+  const running = runContainerTrial({ ...baseOpts, signal: ac.signal });
+  await invoked;
+  ac.abort(new Error('scheduler stopped'));
+  const aborted = await running;
+  assert.match(aborted.error ?? '', /scheduler stopped/);
+  const teardownCalls = calls.slice(calls.findIndex((c) => c.path.endsWith('/start')) + 1);
+  assert.ok(teardownCalls.some((c) => c.method === 'DELETE' && c.path.includes('?force=1')));
+  assert.equal(teardownCalls.some((c) => c.path.includes('/stop')), false);
+  assert.equal(gate.containers.size, 0);
+});

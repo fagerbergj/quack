@@ -26,6 +26,7 @@ export type BaselineRefreshDeps = {
   listCandidateModelKeys: (track?: EvalTrack) => Promise<string[]>;
   startSuiteRun: (suite: Suite, subject: EvalSubject, name: string, datasetVersion: number) => EvalRun;
   subscribeRun: (runId: string, listener: (ev: RunEvent) => void) => () => void;
+  cancelRun: (runId: string) => unknown;
 };
 
 export type ParsedBaselineRefresh = {
@@ -148,10 +149,13 @@ export function createBaselineRefreshManager(deps: BaselineRefreshDeps) {
   }
 
   async function runBaselineWorker(job: BaselineRefreshJob, suiteById: Map<string, Suite>, allRuns: EvalRun[], signal: AbortSignal): Promise<void> {
-    job.status = 'running';
-    job.updatedAt = now().toISOString();
+    const isCancelled = () => signal.aborted || cancelledJobs.has(job.jobId);
+    if (!isCancelled()) {
+      job.status = 'running';
+      job.updatedAt = now().toISOString();
+    }
     await mapLimit(job.planned, job.concurrency, async (cell) => {
-      if (signal.aborted || cancelledJobs.has(job.jobId)) return;
+      if (isCancelled()) return;
       const suite = suiteById.get(cell.suiteId)!;
       job.progress.pendingRuns = Math.max(0, job.progress.pendingRuns - 1);
       job.progress.runningRuns++;
@@ -159,19 +163,23 @@ export function createBaselineRefreshManager(deps: BaselineRefreshDeps) {
       try {
         const run = deps.startSuiteRun(suite, subjectForBaselineCell(suite, cell.modelKey, allRuns), `${suite.name} · ${cell.modelKey} (v${cell.latestDatasetVersion})`, cell.latestDatasetVersion);
         job.spawnedRunIds.push(run.id);
+        if (isCancelled()) { deps.cancelRun(run.id); return; }
         const terminal = await waitRunTerminal(run.id, signal);
+        if (isCancelled()) return;
         if (terminal === 'completed') job.progress.completedRuns++;
         else job.progress.failedRuns++;
       } catch (err) {
+        if (isCancelled()) return;
         job.progress.failedRuns++;
         job.error = err instanceof Error ? err.message : String(err);
       } finally {
         job.progress.runningRuns = Math.max(0, job.progress.runningRuns - 1);
-        job.updatedAt = now().toISOString();
+        if (!isCancelled()) job.updatedAt = now().toISOString();
       }
     });
+    if (cancelledJobs.has(job.jobId)) return;
     const end = now().toISOString();
-    job.status = signal.aborted || cancelledJobs.has(job.jobId) ? 'cancelled' : job.progress.failedRuns > 0 && job.progress.completedRuns === 0 ? 'failed' : 'completed';
+    job.status = signal.aborted ? 'cancelled' : job.progress.failedRuns > 0 && job.progress.completedRuns === 0 ? 'failed' : 'completed';
     job.completedAt = end;
     job.updatedAt = end;
   }
@@ -216,8 +224,10 @@ export function createBaselineRefreshManager(deps: BaselineRefreshDeps) {
       throw conflict(`baseline refresh job ${jobId} is already in terminal state "${job.status}"`);
     }
     cancelledJobs.add(jobId);
+    mgr.abort(jobId);
     const at = now().toISOString();
     Object.assign(job, { status: 'cancelled', completedAt: at, updatedAt: at });
+    for (const runId of job.spawnedRunIds) deps.cancelRun(runId);
     return cloneBaselineJob(job);
   }
 

@@ -423,7 +423,7 @@ test('selectSessionArtifact ignores secondary contract.changes audit JSON and Ta
   const changesJson = JSON.stringify({ entries: [{ changeHash: 'abc123', summary: 'internal audit' }] });
   const picked = selectSessionArtifact(
     {
-      inputs: [], outcome: { status: 'done', answer: '' }, turns: 2, usage: { input: 0, output: 0, cacheRead: 0 },
+      inputs: [], outcome: { status: 'done', answer: '' }, turns: 2, toolCalls: 0, usage: { input: 0, output: 0, cacheRead: 0 },
       artifacts: { 'contract.changes': [{ version: 1, content: changesJson } as never], 'contract.spec': [{ version: 1, content: specJson } as never] },
       docs: {}, runs: [],
     },
@@ -814,4 +814,39 @@ test('POST /baseline/refresh filters suites by track when suiteIds is omitted an
   // Verify manifest registers GET /baseline/refresh in EVAL_PAGES.
   const { manifest } = await import('../src/manifest.ts');
   assert.ok(manifest.pages?.some((p) => p.method === 'GET' && p.path === '/baseline/refresh'));
+});
+
+test('POST /baseline/refresh/:id/cancel cascades cancellation to all spawned runs and aborts in-flight trials', async () => {
+  let trialStarted!: () => void;
+  const started = new Promise<void>((r) => { trialStarted = r; });
+  let abortedSignals = 0;
+
+  const app = h.app({ settings: { maxConcurrency: 1 }, deployment: ARENA_DEPLOYMENT }, {
+    executeTrial: async (_run, _trial, _evalCase, signal) => {
+      trialStarted();
+      await new Promise<void>((resolve) => {
+        if (signal?.aborted) { abortedSignals++; return resolve(); }
+        signal?.addEventListener('abort', () => { abortedSignals++; resolve(); }, { once: true });
+      });
+      return { passed: false, error: 'cancelled', metrics: ARENA_METRICS };
+    },
+  });
+
+  const { suite } = await seedDatasetAndSuite(app, 'cascade-cancel-ds', ['c1']);
+  const startRes = await evalReq<BaselineRefreshJob>(app, 'POST', '/baseline/refresh', {
+    mode: 'force_all', suiteIds: [suite.id], modelKeys: ['local/qwen-a', 'local/qwen-b'], concurrency: 1,
+  });
+  assert.equal(startRes.status, 202);
+  await started;
+
+  const cancelRes = await evalReq<BaselineRefreshJob>(app, 'POST', `/baseline/refresh/${startRes.data.jobId}/cancel`, {});
+  assert.deepEqual([cancelRes.status, cancelRes.data.status], [200, 'cancelled']);
+  assert.equal(cancelRes.data.spawnedRunIds.length, 1);
+
+  await app.waitIdle();
+  const after = (await evalReq<BaselineRefreshJob>(app, 'GET', `/baseline/refresh/${startRes.data.jobId}`)).data;
+  assert.deepEqual([after.status, after.spawnedRunIds.length, abortedSignals], ['cancelled', 1, 1]);
+  for (const runId of after.spawnedRunIds) {
+    assert.equal((await evalReq<EvalRun>(app, 'GET', `/runs/${runId}`)).data.status, 'cancelled');
+  }
 });

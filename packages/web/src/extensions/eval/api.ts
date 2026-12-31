@@ -223,6 +223,7 @@ export const listRunTrials = (runId: string) => api.get<{ trials: EvalTrial[] }>
 export const regradeEvalRun = (runId: string, body: { subject?: Record<string, unknown> } = {}) => api.post<EvalRun>(`/runs/${enc(runId)}/regrade`, body);
 export const setRunBaseline = (runId: string, isBaseline: boolean) => api.post<EvalRun>(`/runs/${enc(runId)}/baseline`, { isBaseline });
 export const cancelEvalRun = (runId: string) => api.post<EvalRun>(`/runs/${enc(runId)}/cancel`, {});
+export const deleteEvalRun = (runId: string) => api.del(`/runs/${enc(runId)}`);
 export const compareEvalRuns = (baselineRunId: string, candidateRunId: string) => api.post<ComparisonReport>('/comparisons', { baselineRunId, candidateRunId });
 export const fetchComparisonMarkdown = async (id: string): Promise<string> => {
   const res = await api.raw(`/comparisons/${enc(id)}/markdown`);

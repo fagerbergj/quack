@@ -53,6 +53,7 @@ export function createScheduler(opts: SchedulerOptions) {
   }
 
   async function finalizeIfDone(runId: string) {
+    if (stopped) return;
     const run = opts.store.getRun(runId);
     if (!run || run.status === 'cancelled' || run.status === 'completed' || run.status === 'failed') return;
     const trials = opts.store.listTrials(runId);
@@ -87,7 +88,7 @@ export function createScheduler(opts: SchedulerOptions) {
     const evalCase = opts.store.getCaseByHash(trial.caseHash);
     if (!evalCase) throw new Error(`missing case ${trial.caseHash}`);
     const out = await opts.execute(run, trial, evalCase, signal);
-    if (opts.store.getRun(run.id)?.status === 'cancelled') return;
+    if (stopped || opts.store.getRun(run.id)?.status === 'cancelled') return;
     const doneAt = now().toISOString();
     const status = out.error ? 'failed' : 'completed';
     const metrics = queueWaitMs > 0 ? { ...out.metrics, queueWaitMs: (out.metrics.queueWaitMs ?? 0) + queueWaitMs } : out.metrics;
@@ -117,13 +118,13 @@ export function createScheduler(opts: SchedulerOptions) {
       emit({ type: 'trial.started', runId: run.id, trialId: trial.id, status: 'running', at });
       await executeStartedTrial(run, trial, queueWaitMs, ac.signal);
     } catch (err) {
-      if (opts.store.getRun(trial.runId)?.status === 'cancelled') return;
+      if (stopped || opts.store.getRun(trial.runId)?.status === 'cancelled') return;
       const doneAt = now().toISOString();
       opts.store.updateTrial(trial.id, { status: 'failed', passed: false, error: (err as Error).message, finishedAt: doneAt });
       emitTrialProgress(trial.runId, trial.id, 'failed', doneAt);
     } finally {
       await lease?.release();
-      if (startedRunId) await finalizeIfDone(startedRunId);
+      if (startedRunId && !stopped) await finalizeIfDone(startedRunId);
     }
   }
 
@@ -207,7 +208,10 @@ export function createScheduler(opts: SchedulerOptions) {
     },
     async stop() {
       stopped = true;
-      for (const entry of active.values()) entry.waitAc.abort();
+      for (const entry of active.values()) {
+        entry.waitAc.abort();
+        entry.ac.abort(new Error('scheduler stopped'));
+      }
       await pumpPromise;
       await drainPromise;
     },

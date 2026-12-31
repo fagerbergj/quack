@@ -261,3 +261,41 @@ test('createTrialCapacity clears heartbeat timer, marks lease lost, and invokes 
   await lease.release();
   assert.deepEqual([heartbeats, releases], [2, 0]);
 });
+
+test('scheduler.stop() aborts running trials promptly and leaves interrupted trials running for restart recovery', async () => {
+  const store = h.store();
+  const { runs: [run] } = seedStoreRuns(store, {
+    datasetName: 'stop-ds', caseIds: ['c1', 'c2'], complete: false,
+    runs: [{ name: 'stop-run', modelId: 'model-stop' }],
+  });
+
+  let entered!: () => void;
+  const trialRunning = new Promise<void>((r) => { entered = r; });
+  let seenAbort = false;
+  let completedHookCalled = false;
+
+  const scheduler = createScheduler({
+    store, maxConcurrency: 1,
+    onRunComplete: () => { completedHookCalled = true; },
+    execute: async (_run, _trial, _evalCase, signal) => {
+      entered();
+      await new Promise<void>((resolve, reject) => {
+        if (signal?.aborted) { seenAbort = true; return reject(signal.reason ?? new Error('aborted')); }
+        signal?.addEventListener('abort', () => { seenAbort = true; reject(signal.reason ?? new Error('aborted')); }, { once: true });
+      });
+      return { passed: true, metrics: mkMetrics({ wallMs: 5, activeMs: 5 }) };
+    },
+  });
+
+  scheduler.start();
+  await trialRunning;
+  await scheduler.stop();
+
+  assert.equal(seenAbort, true);
+  assert.equal(completedHookCalled, false);
+  assert.equal(store.getRun(run!.id)?.status, 'running');
+  const trials = store.listTrials(run!.id);
+  assert.deepEqual(trials.map((t) => t.status), ['running', 'queued']);
+  assert.equal(store.resetInterrupted(), 1);
+  assert.deepEqual(store.listTrials(run!.id).map((t) => t.status), ['queued', 'queued']);
+});

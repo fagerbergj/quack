@@ -366,6 +366,26 @@ export function openEvalStore(dbPath: string, now: () => Date = () => new Date()
       stmt("UPDATE trials SET status = 'cancelled', finished_at = ? WHERE run_id = ? AND status IN ('queued', 'running')").run(at, runId);
       return updateRun(runId, { status: 'cancelled', finishedAt: at });
     },
+    deleteRun(runId: string): { deleted: boolean; sessionKeys: string[] } {
+      return tx(() => {
+        if (!stmt('SELECT 1 FROM runs WHERE id = ?').get(runId)) return { deleted: false, sessionKeys: [] };
+        const sessionKeys = (stmt('SELECT DISTINCT session_key FROM trials WHERE run_id = ? AND session_key IS NOT NULL').all(runId) as DbRow[]).map((r) => str(r.session_key));
+        stmt('DELETE FROM trials WHERE run_id = ?').run(runId);
+        stmt('DELETE FROM comparisons WHERE baseline_run_id = ? OR candidate_run_id = ?').run(runId, runId);
+        stmt('DELETE FROM ab_preferences WHERE left_run_id = ? OR right_run_id = ?').run(runId, runId);
+        stmt('DELETE FROM ab_blind_pairs WHERE left_run_id = ? OR right_run_id = ? OR position_a_run_id = ? OR position_b_run_id = ?').run(runId, runId, runId, runId);
+        stmt('UPDATE suites SET baseline_run_id = NULL, updated_at = ? WHERE baseline_run_id = ?').run(iso(), runId);
+        for (const row of stmt('SELECT id, run_ids_json FROM matrices').all() as DbRow[]) {
+          const ids = JSON.parse(str(row.run_ids_json)) as string[];
+          if (!ids.includes(runId)) continue;
+          const next = ids.filter((id) => id !== runId);
+          if (next.length === 0) stmt('DELETE FROM matrices WHERE id = ?').run(str(row.id));
+          else stmt('UPDATE matrices SET run_ids_json = ? WHERE id = ?').run(JSON.stringify(next), str(row.id));
+        }
+        const deleted = stmt('DELETE FROM runs WHERE id = ?').run(runId).changes > 0;
+        return { deleted, sessionKeys };
+      });
+    },
     createMatrix(meta: { name: string; track: EvalTrack; suiteId?: string; datasetId: string; datasetVersion: number }, arms: Array<{ input: NewRunInput; cases: EvalCase[] }>): EvalMatrix {
       const [matrixId, at] = [`mat_${randomUUID().slice(0, 12)}`, iso()];
       tx(() => {

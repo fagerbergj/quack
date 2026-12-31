@@ -4,10 +4,12 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, test } from 'node:test';
-import { createModels } from '@earendil-works/pi-ai';
-import { evalNowMs, type EvalAdapter } from '@quack/sdk';
+import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
+import { defineExtension } from '@earendil-works/pi-durable';
+import { artifactsExtension, evalNowMs, seal, type ArtifactKind, type EvalAdapter } from '@quack/sdk';
 import { jsonRes } from '@quack/sdk/testing';
-import { mergeAgentBundle, shouldRegrade } from '../src/agent-runner.ts';
+import { openSession } from '@quack/session';
+import { evaluateAgentPass, mergeAgentBundle, scoreRecordedTrial, shouldRegrade } from '../src/agent-runner.ts';
 import { runEvalCli } from '../src/cli.ts';
 import { buildTrialEnv, bundleRepoRefs, captureCase, openBlobStore, prepareWorkspace, runAgentTrial, startVcrServer } from '../src/index.ts';
 import { createEvalHarness, evalReq, mkAgentCase, mkMetrics, routedEvalFetch, urlStr } from './helpers.ts';
@@ -305,4 +307,110 @@ test('POST /datasets/:id/hydrate-bundles backfills missing git bundles and pins 
   const lockedApp = h.app({ settings: { maxConcurrency: 1, defaultRetainDays: 7, allowHostPaths: false }, deployment: { providers: {} } as never }, { adapters: [], models: createModels() });
   const lockedDs = lockedApp.store.createDataset({ name: 'locked-ds', track: 'agent', description: '' });
   assert.equal((await evalReq(lockedApp, 'POST', `/datasets/${lockedDs.id}/hydrate-bundles`, { gitRepoDir: repoDir })).status, 400);
+});
+
+test('evaluateAgentPass closes false-pass holes for delivery defaults, code gates, mustFind, zero-output, and workspace tool-use', () => {
+  const baseAssertions = { delivered: false, codeScores: {}, finalScore: null, regraded: false };
+  const generalCase = mkAgentCase('g1', { agentKind: 'general', inputs: ['Answer'], fixture: { docs: {} } });
+  const wsCase = mkAgentCase('w1', { agentKind: 'general', inputs: ['Inspect'], fixture: { docs: {}, workspace: { owner: 'acme', repo: 'demo' } } });
+  const reviewerCase = mkAgentCase('r1', { agentKind: 'reviewer', inputs: ['Review'], fixture: { docs: {} } });
+
+  // Garbled 1-turn reply with no delivery fails for artifact-delivering roles, artifactKind criteria, or active service doubles.
+  assert.equal(evaluateAgentPass(null, baseAssertions, { track: 'agent' }, STUB_METRICS, undefined, { subject: { agent: 'reviewer' }, evalCase: reviewerCase, outcomeAnswer: 'garbled reply', toolCalls: 0 }), false);
+  assert.equal(evaluateAgentPass(null, baseAssertions, { track: 'agent' }, STUB_METRICS, undefined, { subject: { agent: 'sleeper-lineup' }, evalCase: generalCase, outcomeAnswer: 'garbled reply', toolCalls: 0 }), false);
+  assert.equal(evaluateAgentPass(null, baseAssertions, { track: 'agent', artifactKind: 'contract.spec' }, STUB_METRICS, undefined, { subject: { agent: 'general' }, evalCase: generalCase, outcomeAnswer: 'garbled reply', toolCalls: 0 }), false);
+  assert.equal(evaluateAgentPass(null, baseAssertions, { track: 'agent' }, STUB_METRICS, undefined, { subject: { agent: 'general' }, evalCase: generalCase, hasDoubles: true, outcomeAnswer: 'garbled reply', toolCalls: 0 }), false);
+
+  // Explicit requireDelivered: false opts out of artifact delivery requirement.
+  assert.equal(evaluateAgentPass(null, baseAssertions, { track: 'agent', requireDelivered: false }, STUB_METRICS, undefined, { subject: { agent: 'reviewer' }, evalCase: reviewerCase, outcomeAnswer: 'direct answer', toolCalls: 0 }), true);
+
+  // Code gates fail by default when artifactKind is configured unless explicitly opted out.
+  const failedGateAssertions = { delivered: true, codeScores: { 'contract.spec.code_gates_failed': 1 }, finalScore: 0.9, regraded: false };
+  assert.equal(evaluateAgentPass(null, failedGateAssertions, { track: 'agent', artifactKind: 'contract.spec' }, STUB_METRICS), false);
+  assert.equal(evaluateAgentPass(null, failedGateAssertions, { track: 'agent', artifactKind: 'contract.spec', requireZeroCodeGatesFailed: false }, STUB_METRICS), true);
+
+  // Non-artifact suites reject empty answers and workspace cases with zero tool calls (unless mustFind all matched).
+  assert.equal(evaluateAgentPass(null, baseAssertions, { track: 'agent' }, STUB_METRICS, undefined, { subject: { agent: 'general' }, evalCase: generalCase, outcomeAnswer: '   ', toolCalls: 2 }), false);
+  assert.equal(evaluateAgentPass(null, baseAssertions, { track: 'agent' }, STUB_METRICS, undefined, { subject: { agent: 'general' }, evalCase: generalCase, outcomeAnswer: 'clear answer', toolCalls: 0 }), true);
+  assert.equal(evaluateAgentPass(null, { ...baseAssertions, toolCalls: 0 }, { track: 'agent' }, STUB_METRICS, undefined, { subject: { agent: 'general' }, evalCase: wsCase, outcomeAnswer: 'guessed answer', toolCalls: 0 }), false);
+  assert.equal(evaluateAgentPass(null, { ...baseAssertions, toolCalls: 1 }, { track: 'agent' }, STUB_METRICS, undefined, { subject: { agent: 'general' }, evalCase: wsCase, outcomeAnswer: 'verified answer', toolCalls: 1 }), true);
+  assert.equal(evaluateAgentPass(null, { ...baseAssertions, toolCalls: 0 }, { track: 'agent', requireToolCalls: false }, STUB_METRICS, undefined, { subject: { agent: 'general' }, evalCase: wsCase, outcomeAnswer: 'ok', toolCalls: 0 }), true);
+
+  // mustFind failures fail the trial; full mustFind match satisfies workspace tool-use fallback.
+  const mustFindCase = mkAgentCase('m1', { agentKind: 'general', inputs: ['Find bug'], fixture: { docs: {}, workspace: { owner: 'acme', repo: 'demo' } } }, { labels: { mustFind: ['race condition'] } });
+  assert.equal(evaluateAgentPass(null, { ...baseAssertions, missingMustFind: ['race condition'], toolCalls: 2 }, { track: 'agent' }, STUB_METRICS, undefined, { subject: { agent: 'general' }, evalCase: mustFindCase, outcomeAnswer: 'looks fine', toolCalls: 2 }), false);
+  assert.equal(evaluateAgentPass(null, { ...baseAssertions, toolCalls: 0 }, { track: 'agent' }, STUB_METRICS, undefined, { subject: { agent: 'general' }, evalCase: mustFindCase, outcomeAnswer: 'Found race condition in handler.', toolCalls: 0 }), true);
+});
+
+test('scoreRecordedTrial skips secondary artifact keys, evaluates mustFind, tracks toolCalls, and fails pending outcomes', async () => {
+  const blobs = openBlobStore();
+  const baseDeps = { adapters: [], blobs, deployment: { providers: {} } as never, models: createModels(), rateOf: () => undefined, agentsDir: tmpdir() };
+
+  // 1) Pending session (no sqlite) with no delivery fails with an incomplete runError.
+  const emptyDir = h.dir('quack-score-pending-');
+  const pendingCase = mkAgentCase('pend-1', { agentKind: 'general', inputs: ['Hi'], fixture: { docs: {} } });
+  const pendOut = await scoreRecordedTrial('eval:r:pend-1:0', emptyDir, { wallMs: 10, activeMs: 10 }, undefined, [], pendingCase, { track: 'agent', agent: 'general' }, { track: 'agent' }, baseDeps);
+  assert.equal(pendOut.passed, false);
+  assert.match(pendOut.error ?? '', /pending/);
+
+  // 2) Session that seals secondary contract.changes + primary contract.spec, with tool calls and mustFind check.
+  const sessDir = h.dir('quack-score-art-');
+  mkdirSync(join(sessDir, 'workspace', 'artifacts'), { recursive: true });
+  writeFileSync(join(sessDir, 'workspace', 'artifacts', 'changes.json'), '{"entries":[]}');
+  writeFileSync(join(sessDir, 'workspace', 'artifacts', 'spec.md'), 'API spec covers Idempotency-Key handling.');
+  const faux = fauxProvider({ provider: 'score-p', models: [{ id: 'm1' }] });
+  faux.setResponses([
+    fauxAssistantMessage(fauxToolCall('emit_artifacts', {}), { stopReason: 'toolUse' }),
+    fauxAssistantMessage('Sealed contract spec with idempotency key support.'),
+  ]);
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const m = faux.getModel();
+  const specKind: ArtifactKind = { kind: 'contract.spec', path: 'artifacts/spec.md' };
+  const changesKind: ArtifactKind = { kind: 'contract.changes', path: 'artifacts/changes.json' };
+  const emitTool = defineExtension({
+    name: 'emit',
+    tools: [{
+      name: 'emit_artifacts',
+      description: 'emit',
+      parameters: {},
+      execute: async (_args, api, ctx) => {
+        await seal(api, changesKind, ctx);
+        await seal(api, specKind, ctx);
+        return { output: [{ type: 'text', text: 'sealed' }] };
+      },
+    }],
+  });
+  const sess = await openSession({ dir: sessDir, models, agent: { model: { provider: m.provider, modelId: m.id }, extensions: [artifactsExtension([changesKind, specKind]), emitTool] } });
+  await sess.submit('Write contract spec', 'req-1', true);
+  await sess.close();
+
+  const contractCase = mkAgentCase('c-spec', { agentKind: 'contracts', inputs: ['Write spec'], fixture: { docs: {} } }, { labels: { mustFind: ['idempotency-key'] } });
+  const passOut = await scoreRecordedTrial('eval:r:c-spec:0', sessDir, { wallMs: 50, activeMs: 40 }, undefined, [], contractCase, { track: 'agent', agent: 'contracts' }, { track: 'agent' }, baseDeps);
+  assert.deepEqual([passOut.passed, passOut.assertions.delivered, passOut.assertions.toolCalls, passOut.assertions.missingMustFind], [true, true, 1, undefined]);
+  assert.equal((passOut.delivered[0] as { kind: string }).kind, 'contract.spec');
+
+  const missCase = mkAgentCase('c-miss', { agentKind: 'contracts', inputs: ['Write spec'], fixture: { docs: {} } }, { labels: { mustFind: ['idempotency-key', 'webhook-signature'] } });
+  const missOut = await scoreRecordedTrial('eval:r:c-miss:0', sessDir, { wallMs: 50, activeMs: 40 }, undefined, [], missCase, { track: 'agent', agent: 'contracts' }, { track: 'agent' }, baseDeps);
+  assert.deepEqual([missOut.passed, missOut.assertions.missingMustFind], [false, ['webhook-signature']]);
+
+  // 3) Secondary-only artifact (only .changes) does not satisfy delivery.
+  const secDir = h.dir('quack-score-sec-');
+  mkdirSync(join(secDir, 'workspace', 'artifacts'), { recursive: true });
+  writeFileSync(join(secDir, 'workspace', 'artifacts', 'changes.json'), '{"entries":[]}');
+  const fauxSec = fauxProvider({ provider: 'score-sec', models: [{ id: 'm1' }] });
+  fauxSec.setResponses([fauxAssistantMessage(fauxToolCall('emit_only_changes', {}), { stopReason: 'toolUse' }), fauxAssistantMessage('done')]);
+  const secModels = createModels();
+  secModels.setProvider(fauxSec.provider);
+  const sm = fauxSec.getModel();
+  const secTool = defineExtension({
+    name: 'emit-sec',
+    tools: [{ name: 'emit_only_changes', description: 'emit', parameters: {}, execute: async (_a, api, ctx) => { await seal(api, changesKind, ctx); return { output: [{ type: 'text', text: 'ok' }] }; } }],
+  });
+  const secSess = await openSession({ dir: secDir, models: secModels, agent: { model: { provider: sm.provider, modelId: sm.id }, extensions: [artifactsExtension([changesKind]), secTool] } });
+  await secSess.submit('Write spec', 'req-sec', true);
+  await secSess.close();
+
+  const secOut = await scoreRecordedTrial('eval:r:sec:0', secDir, { wallMs: 20, activeMs: 20 }, undefined, [], contractCase, { track: 'agent', agent: 'contracts' }, { track: 'agent' }, baseDeps);
+  assert.deepEqual([secOut.passed, secOut.assertions.delivered], [false, false]);
 });

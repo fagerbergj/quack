@@ -320,3 +320,28 @@ test('GET /agreement enriches disagreements with run models and case titles and 
     assert.equal((await evalReq(app, 'GET', `/agreement?disagreementLimit=${bad}`)).status, 422, bad);
   }
 });
+
+test('GET /agreement?modality= backfills legacy null human modalities before filtering and matches byModality counts', async () => {
+  const app = h.app({}, { executeTrial: async () => ({ passed: true, metrics: BASE_METRICS }) });
+  const ds = await seedAgentDataset(app, 'mod-backfill-ds', ['rev-1', 'rev-2', 'ui-1']);
+  const r1 = (await evalReq<EvalRun>(app, 'POST', '/runs', { track: 'agent', datasetId: ds.id, name: 'base', subject: { track: 'agent', agent: 'reviewer' } })).data;
+  const r2 = (await evalReq<EvalRun>(app, 'POST', '/runs', { track: 'agent', datasetId: ds.id, name: 'cand', subject: { track: 'agent', agent: 'reviewer' } })).data;
+  await app.waitIdle();
+
+  // Human votes saved without modality (NULL in SQLite) paired with LLM votes carrying specific modalities.
+  for (const [caseId, mod] of [['rev-1', 'code'], ['rev-2', 'code'], ['ui-1', 'ui']] as const) {
+    app.store.savePreference({ datasetId: ds.id, caseId, leftRunId: r1.id, rightRunId: r2.id, winner: 'left', blind: true, source: 'human' });
+    app.store.savePreference({ datasetId: ds.id, caseId, leftRunId: r1.id, rightRunId: r2.id, winner: 'left', blind: true, source: 'llm', judgeModel: 'local/qwen', modality: mod });
+  }
+
+  const all = (await evalReq<AgreementReport>(app, 'GET', `/agreement?datasetId=${ds.id}`)).data;
+  const codeBucket = all.byModality.find((m) => m.modality === 'code');
+  assert.equal(codeBucket?.metrics.pairedCount, 2);
+
+  const codeOnly = (await evalReq<AgreementReport>(app, 'GET', `/agreement?datasetId=${ds.id}&modality=code`)).data;
+  assert.deepEqual([codeOnly.pairedCount, codeOnly.humanCount, codeOnly.llmCount, codeOnly.observedAgreement], [2, 2, 2, 1]);
+  assert.deepEqual(codeOnly.byModality.map((m) => [m.modality, m.metrics.pairedCount]), [['code', 2]]);
+
+  const uiOnly = (await evalReq<AgreementReport>(app, 'GET', `/agreement?datasetId=${ds.id}&modality=ui`)).data;
+  assert.deepEqual([uiOnly.pairedCount, uiOnly.humanCount, uiOnly.llmCount], [1, 1, 1]);
+});
