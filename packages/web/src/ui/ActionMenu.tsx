@@ -8,14 +8,14 @@ const MenuCloseContext = createContext<(refocus?: boolean) => void>(() => undefi
 const ITEM_CLASS = 'flex min-h-11 w-full cursor-pointer items-center border-0 bg-transparent px-3 text-left text-[13.5px] no-underline hover:bg-soft focus-visible:bg-soft focus-visible:outline-none';
 
 /** Overflow button and accessible menu popup with keyboard navigation via `useMenu`. */
-export function ActionMenu({ label, align = 'right', widthClass = 'min-w-44', trigger, className = '', children }: {
-  label: string; align?: 'right' | 'left'; widthClass?: string; trigger?: ReactNode; className?: string; children: ReactNode;
+export function ActionMenu({ label, align = 'right', widthClass = 'min-w-44', trigger, className = '', buttonClassName = '', buttonSize = 'md', children }: {
+  label: string; align?: 'right' | 'left'; widthClass?: string; trigger?: ReactNode; className?: string; buttonClassName?: string; buttonSize?: 'xs' | 'sm' | 'md'; children: ReactNode;
 }) {
   const menu = useMenu();
   const side = align === 'left' ? 'left-0' : 'right-0';
   return (
     <div ref={menu.root} onKeyDown={menu.keys} className={`relative flex-none ${className}`.trim()}>
-      <IconButton ref={menu.button} label={label} aria-haspopup="menu" aria-expanded={menu.open} onClick={menu.toggle}>
+      <IconButton ref={menu.button} label={label} size={buttonSize} aria-haspopup="menu" aria-expanded={menu.open} onClick={menu.toggle} className={buttonClassName}>
         {trigger ?? <MoreIcon />}
       </IconButton>
       {menu.open && (

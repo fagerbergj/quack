@@ -94,3 +94,61 @@ test('SessionInfo shows the active session model from GET /sessions/<key> even w
   expect(info.getByText('qwen3.8-27b')).toHaveAttribute('title', 'local/qwen3.8-27b');
   expect(info.getByRole('link', { name: 'reviewer' })).toHaveAttribute('href', '#/agents/reviewer');
 });
+
+test('RailBody renders ticket link, expected deliverables checklist, and group in Session info', () => {
+  render(
+    <RailBody
+      sessionKey="ui:t1"
+      title="Tree UI"
+      agent="quack"
+      about={{
+        agent: 'quack',
+        created: '2026-12-30T10:00:00.000Z',
+        activity: '2026-12-31T10:00:00.000Z',
+        group: 'Web UI',
+        ticket: { ref: 'quack#2841', url: 'https://github.com/fagerbergj/quack/issues/2841' },
+        expectedDeliverables: [
+          { kind: 'mockup.html', deliveredAt: '2026-12-30T12:00:00.000Z' },
+          { kind: 'github.pr' },
+        ],
+      }}
+      view={{ items: [] } as never}
+      meta={[]}
+      items={[]}
+      approvals={[]}
+      questions={[]}
+    />,
+  );
+  const tracking = within(screen.getByRole('region', { name: 'Tracking' }));
+  expect(tracking.getByRole('link', { name: 'quack#2841' })).toHaveAttribute('href', 'https://github.com/fagerbergj/quack/issues/2841');
+  expect(tracking.getByText('1 of 2 delivered')).toBeInTheDocument();
+  expect(tracking.getByText('mockup.html')).toBeInTheDocument();
+  expect(tracking.getByText('github.pr')).toBeInTheDocument();
+  expect(tracking.getByText('Delivered')).toBeInTheDocument();
+  expect(tracking.getByText('Pending')).toBeInTheDocument();
+  const info = within(screen.getByRole('region', { name: 'Session' }));
+  expect(info.getByText('Group').nextElementSibling).toHaveTextContent('Web UI');
+});
+
+test('RailBody drops unsafe ticket URLs and renders plain ref text', () => {
+  render(
+    <RailBody
+      sessionKey="ui:t2"
+      title="Unsafe"
+      about={{
+        agent: 'quack',
+        created: '2026-12-30T10:00:00.000Z',
+        activity: '2026-12-31T10:00:00.000Z',
+        ticket: { ref: 'ENG-9', url: 'javascript:alert(1)' },
+      }}
+      view={{ items: [] } as never}
+      meta={[]}
+      items={[]}
+      approvals={[]}
+      questions={[]}
+    />,
+  );
+  const ticketRegion = within(screen.getByRole('region', { name: 'Ticket' }));
+  expect(ticketRegion.getByText('ENG-9')).toBeInTheDocument();
+  expect(ticketRegion.queryByRole('link')).toBeNull();
+});

@@ -1,9 +1,11 @@
 import { Fragment, useEffect, useState, type ReactNode } from 'react';
-import { getSessionModel, listAgents, onSessionModelChange, type AgentSummary, type Approval, type Question, type SealedArtifact, type SessionModel, type Spend } from './api.ts';
+import { getSessionModel, listAgents, onSessionModelChange, type AgentSummary, type Approval, type Question, type SealedArtifact, type SessionDeliverable, type SessionModel, type SessionTicket, type Spend } from './api.ts';
 import { ledgerId } from './Artifacts.tsx';
 import { byVerdict, delivered, versionOf, type MarkOf } from './delivered.ts';
 import { describe } from './Needs.tsx';
 import { compact, needId, spendLabel } from './sessions.ts';
+import { deliverableLine, safeHttpUrl } from './sessionTree.ts';
+import { DeliverableStatusDot } from './SessionOrgDialogs.tsx';
 import { SpendChip } from './SpendChip.tsx';
 import { Dialog } from './Dialog.tsx';
 import { useLoad } from './useLoad.ts';
@@ -105,16 +107,55 @@ function Cost({ spend }: { spend?: Spend }) {
 const NO_AGENTS: AgentSummary[] = [];
 const NO_MODEL: SessionModel = {};
 
-function SessionInfo({ sessionKey, agent, created, activity }: { sessionKey: string; agent?: string; created?: string; activity?: string }) {
+function Tracking({ ticket, expectedDeliverables }: { ticket?: SessionTicket; expectedDeliverables?: SessionDeliverable[] }) {
+  const hasDeliverables = Boolean(expectedDeliverables?.length);
+  if (!ticket && !hasDeliverables) return null;
+  const href = safeHttpUrl(ticket?.url);
+  const summary = deliverableLine({ expectedDeliverables });
+  return (
+    <section aria-labelledby="rail-tracking">
+      <h2 id="rail-tracking" className={head}>{ticket && !hasDeliverables ? 'Ticket' : hasDeliverables && !ticket ? 'Deliverables' : 'Tracking'}</h2>
+      <div className="flex flex-col gap-3">
+        {ticket && (
+          <div className="flex items-center justify-between gap-2 text-[13px]">
+            <span className="text-muted">Ticket</span>
+            {href ? (
+              <a href={href} target="_blank" rel="noopener noreferrer" className="truncate font-mono text-link no-underline hover:underline">{ticket.ref}</a>
+            ) : (
+              <span className="truncate font-mono text-ink">{ticket.ref}</span>
+            )}
+          </div>
+        )}
+        {hasDeliverables && (
+          <div className="flex flex-col gap-1.5">
+            {summary && <p className="m-0 text-xs text-muted">{summary}</p>}
+            <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
+              {expectedDeliverables!.map((item, i) => (
+                <li key={`${item.kind}-${i}`} className="flex items-center gap-2 text-[13px]">
+                  <DeliverableStatusDot delivered={Boolean(item.deliveredAt)} />
+                  <span className="min-w-0 flex-1 truncate font-mono text-xs text-ink">{item.kind}</span>
+                  <span className="text-xs text-muted">{item.deliveredAt ? 'Delivered' : 'Pending'}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function SessionInfo({ sessionKey, agent, created, activity, group }: { sessionKey: string; agent?: string; created?: string; activity?: string; group?: string }) {
   const { data: agents } = useLoad(listAgents, [], NO_AGENTS);
   const { data: loaded } = useLoad(() => getSessionModel(sessionKey), [sessionKey], NO_MODEL);
   const [updated, setUpdated] = useState<{ key: string; data: SessionModel } | null>(null);
   useEffect(() => onSessionModelChange((key, data) => { if (key === sessionKey) setUpdated({ key, data }); }), [sessionKey]);
   const current = updated?.key === sessionKey ? updated.data : loaded;
   const model = current.resolvedModel ?? current.model ?? agents.find((a) => a.name === agent)?.model;
-  if (!agent && !created) return null;
+  if (!agent && !created && !group) return null;
   const [provider, id] = model?.includes('/') ? [model.slice(0, model.indexOf('/')), model.slice(model.indexOf('/') + 1)] : [undefined, model];
   const rows: Array<[string, ReactNode]> = [
+    ...(group ? [['Group', group] as [string, ReactNode]] : []),
     ...(agent ? [['Agent', <a key="agent" href={`#/agents/${encodeURIComponent(agent)}`} className="text-link no-underline hover:underline">{agent}</a>] as [string, ReactNode]] : []),
     ...(id ? [['Model', <span key="model" title={provider ? `${provider}/${id}` : undefined}>{id}</span>] as [string, ReactNode]] : []),
     ...(created ? [['Started', clock(created)] as [string, ReactNode]] : []),
@@ -143,19 +184,20 @@ export function openingOf(view: View): string | undefined {
 export type RailData = {
   sessionKey: string; title: string; view: View; meta: readonly Record<string, unknown>[];
   items: SealedArtifact[]; approvals: Approval[]; questions: Question[]; spend?: Spend;
-  agent?: string; about?: { agent: string; created: string; activity: string };
+  agent?: string; about?: { agent: string; created: string; activity: string; group?: string; ticket?: SessionTicket; expectedDeliverables?: SessionDeliverable[] };
   /** Each version's mark; its verdict when absent. */ markOf?: MarkOf;
 };
 
-/** The session's context: its pull request, versions, what waits on the person, cost and identity. */
+/** The session's context: its pull request, tracking, versions, what waits on the person, cost and identity. */
 export function RailBody(d: RailData) {
   return (
     <div className="flex flex-col gap-7">
       <RailSections sessionKey={d.sessionKey} title={d.title} opening={openingOf(d.view)} meta={d.meta} />
+      <Tracking ticket={d.about?.ticket} expectedDeliverables={d.about?.expectedDeliverables} />
       <Versions items={d.items} markOf={d.markOf ?? byVerdict} />
       <NeedsYou approvals={d.approvals} questions={d.questions} />
       <Cost spend={d.spend} />
-      <SessionInfo sessionKey={d.sessionKey} agent={d.about?.agent ?? d.agent} created={d.about?.created} activity={d.about?.activity} />
+      <SessionInfo sessionKey={d.sessionKey} agent={d.about?.agent ?? d.agent} created={d.about?.created} activity={d.about?.activity} group={d.about?.group} />
     </div>
   );
 }

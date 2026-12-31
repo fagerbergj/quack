@@ -12,10 +12,19 @@ export type Failure = { step: string; error: string };
 /** A running session queued for a model slot: when it began waiting (epoch ms) and how many are ahead; with `error`, parked until its endpoint answers. */
 export type ModelWait = { since: number; ahead: number; provider: string; error?: string };
 export type SessionState = 'running' | 'idle' | 'stopped' | 'archived';
+export type SessionTicket = { ref: string; url?: string };
+export type SessionDeliverable = { kind: string; deliveredAt?: string };
+export type SessionMetadataPatch = {
+  group?: string | null;
+  pinned?: boolean;
+  ticket?: SessionTicket | null;
+  expectedDeliverables?: Array<string | SessionDeliverable> | null;
+};
 /** A session row of the catalog; dates are RFC 3339. */
 export type Session = {
   key: string; agent: string; title?: string; state: SessionState; createdAt: string; lastActivity: string; cost: Money; tokens: Tokens;
   pendingAsks: number; /** Asks a person answered whose answer the session is checking; they wait on no one. */ checkingAsks?: number; oldestAskAt?: string; waiting?: ModelWait; lastRun?: { outcome: 'succeeded' | 'denied' | 'failed' | 'aborted'; endedAt: string; failedSteps: Failure[] };
+  group?: string; pinned?: boolean; ticket?: SessionTicket; expectedDeliverables?: SessionDeliverable[];
 };
 export const spendOf = (s: Pick<Session, 'cost' | 'tokens'>): Spend => ({ cost: Number(s.cost.amountMicros) / 1e6, tokens: s.tokens });
 export type AgentSummary = { name: string; version: number; status: 'draft' | 'promoted'; model?: string; description?: string };
@@ -166,6 +175,7 @@ const housekeep = async (path: string, method: string, body: object) => {
   await json(await apiFetch(path, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }));
 };
 export const renameSession = (key: string, title: string) => housekeep(base(key), 'PATCH', { title });
+export const updateSessionMetadata = (key: string, patch: SessionMetadataPatch) => housekeep(base(key), 'PATCH', patch);
 // Unarchiving returns the session to stopped; the server refuses to archive a running one.
 export const archiveSession = (key: string, archived: boolean) => housekeep(base(key), 'PATCH', { state: archived ? 'archived' : 'stopped' });
 export const deleteSession = async (key: string) => { await json(await apiFetch(base(key), { method: 'DELETE' })); };

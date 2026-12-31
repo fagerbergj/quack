@@ -29,7 +29,7 @@ test('the list asks for last-activity order and shows rows as the server ordered
   mountAt('#/sessions', false);
   const running = await screen.findByRole('region', { name: 'Running' });
   expect(within(running).getAllByRole('link').map((l) => l.getAttribute('href'))).toEqual(['#/s/gh%3Aold', '#/s/gh%3Aa']);
-  expect(within(screen.getByRole('region', { name: 'Recent' })).getAllByRole('link').map((l) => l.getAttribute('href'))).toEqual(['#/s/gh%3Anew', '#/s/gh%3Az']);
+  expect(within(screen.getByRole('region', { name: 'Chats' })).getAllByRole('link').map((l) => l.getAttribute('href'))).toEqual(['#/s/gh%3Anew', '#/s/gh%3Az']);
   const time = within(running).getByRole('link', { name: /Older/ }).querySelector('time');
   expect(time).toHaveAttribute('datetime', '2026-11-01T09:00:00.000Z');
   expect(time).toHaveAttribute('title', 'Last activity');
@@ -42,9 +42,9 @@ test('a change on the stream moves a session that worked to the top of its secti
     const a = sess('gh:a', { title: 'Alpha', lastActivity: '2026-11-01T02:00:00.000Z' }), b = sess('gh:b', { title: 'Beta', lastActivity: '2026-11-01T01:00:00.000Z' });
     routes['GET /sessions'] = { sessions: [a, b] };
     mountAt('#/sessions', false);
-    const hrefs = () => within(screen.getByRole('region', { name: 'Recent' })).getAllByRole('link').map((l) => l.getAttribute('href'));
+    const hrefs = () => within(screen.getByRole('region', { name: 'Chats' })).getAllByRole('link').map((l) => l.getAttribute('href'));
     const lists = () => fetchMock.mock.calls.filter(([u]) => String(u).startsWith('sessions?')).length;
-    await screen.findByRole('region', { name: 'Recent' });
+    await screen.findByRole('region', { name: 'Chats' });
     expect(hrefs()).toEqual(['#/s/gh%3Aa', '#/s/gh%3Ab']);
     routes['GET /sessions'] = { sessions: [{ ...b, lastActivity: '2026-11-01T03:00:00.000Z' }, a] };
     const read = lists();
@@ -110,7 +110,7 @@ test('groups sessions from the row alone: a running session with a pending ask l
   expect(within(needs).getByText('Waiting on you')).toBeInTheDocument();
   expect(fetchMock.mock.calls.map(([u]) => String(u).split('?')[0])).not.toContain('asks');
   expect(within(screen.getByRole('region', { name: 'Running' })).getByRole('link', { name: /gh:2/ })).toBeInTheDocument();
-  expect(within(screen.getByRole('region', { name: 'Recent' })).getByRole('link', { name: /Old work/ })).toHaveTextContent('reviewer');
+  expect(within(screen.getByRole('region', { name: 'Chats' })).getByRole('link', { name: /Old work/ })).toHaveTextContent('reviewer');
 });
 
 test('a GitHub key shows as #n with its title, and the full key stays as the tooltip', async () => {
@@ -178,7 +178,7 @@ test('each kind of session shows its own title and how its last run ended', asyn
   expect((await row(/Campaign Notes/)).getByText('Stopped')).toBeInTheDocument();
   const idle = await row(/#10 Sleeper waivers job/);
   expect(idle.getByText('Reviewed')).toBeInTheDocument();
-  expect(within(screen.getByRole('region', { name: 'Recent' })).getByRole('link', { name: /#10 Sleeper/ })).toBeInTheDocument();
+  expect(within(screen.getByRole('region', { name: 'r' })).getByRole('link', { name: /#10 Sleeper/ })).toBeInTheDocument();
   expect((await row(/ui:x/)).getByText('coder')).toBeInTheDocument();
 });
 
@@ -444,7 +444,7 @@ test('the session menu runs from harmless to destructive', async () => {
   ws.frame(snapshot({ run: true }));
   fireEvent.click(await screen.findByRole('button', { name: 'More actions' }));
   const items = await screen.findAllByRole('menuitem');
-  expect(items.map((i) => i.textContent)).toEqual(['Stop', 'Rename', 'Export', 'Archive', 'Delete']);
+  expect(items.map((i) => i.textContent)).toEqual(['Stop', 'Pin', 'Move to group…', 'Ticket & deliverables…', 'Rename', 'Export', 'Archive', 'Delete']);
 });
 
 test('a contract session reads its own title and its last run on its row, and the same title in its header', async () => {
