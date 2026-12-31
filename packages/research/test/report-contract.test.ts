@@ -61,8 +61,8 @@ test('a mark in a code fence or in inline code cites nothing', () => {
   assert.deepEqual(citedIds(example.text), ['s16'], 'the marks in its indented code block are the code\'s, not the finding\'s');
 });
 
-test('the stored summary reads the Summary section, a fenced heading inside it included', () => {
-  const md = '# Buses\n\n## Summary\nKestrel runs 38 electric buses [s1].\n```\n## Notes\n```\nIt plans 20 more.\n\n## Assumptions\nNone.\n\n## Findings\n- Kestrel runs 38 electric buses. [s1]\n';
+test('the stored summary reads the Summary section without markdown or source marks, a fenced heading inside it included', () => {
+  const md = '# Buses\n\n## Summary\n**Kestrel** runs 38 electric buses [s1].\n```\n## Notes\n```\nIt plans 20 more.\n\n## Assumptions\nNone.\n\n## Findings\n- Kestrel runs 38 electric buses. [s1]\n';
   assert.equal(summarizeReport(md), 'Kestrel runs 38 electric buses.');
   assert.equal(summarizeReport(md.replace('## Summary', '## Summary:')), 'Buses', 'no Summary section, so the first heading');
 });

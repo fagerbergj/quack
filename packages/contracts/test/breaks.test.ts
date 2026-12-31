@@ -22,17 +22,17 @@ const sealed = (version: number, s: ContractSpec, at: number): SealedArtifact =>
 const approved: SealedArtifact = { kind: 'contract.approved', version: 1, hash: 'r', content: JSON.stringify({ version: 1, artifact: 1, hash: 'h1', note: '', approval: 'a1' }), sealedAt: 5, verdict: null };
 const root = { what: "CheckDecl.decisionModel widens from false to false | 'pass-only'", callers: ['packages/judge/src/declaration.ts:203'], migration: "Accept 'pass-only'" };
 
-async function breakingNamed(compatibility: ContractSpec['compatibility']) {
-  const next = sealed(2, spec(2, V2, compatibility), 10);
+test('breaking_named fails a spec naming one of several checker breaks, listing the unnamed ones and the safe note that calls them safe', async () => {
+  const firstCompat: ContractSpec['compatibility'] = { breaking: [root], safe: ['Judged and judged are unchanged.'] };
+  const next = sealed(2, spec(2, V2, firstCompat), 10);
   const session = { docs: {}, artifacts: { 'contract.spec': [sealed(1, spec(1, V1), 1), next], 'contract.approved': [approved] }, readFile: async () => undefined } as unknown as RecordedSession;
   const inputs = await recordedSpecInputs(session, next.content);
-  return codeResults(contractRubric, next.content, buildEvidence(contractDeclaration, inputs).evidence).find((r) => r.id === 'breaking_named')!;
-}
-
-test('breaking_named fails a spec naming one of several checker breaks, listing the unnamed ones and the safe note that calls them safe', async () => {
-  const one = await breakingNamed({ breaking: [root], safe: ['Judged and judged are unchanged.'] });
+  const facts = JSON.parse(inputs.facts) as Record<string, unknown>;
+  const check = (compatibility: ContractSpec['compatibility']) =>
+    codeResults(contractRubric, next.content, buildEvidence(contractDeclaration, { ...inputs, facts: JSON.stringify({ ...facts, compatibility }) }).evidence).find((r) => r.id === 'breaking_named')!;
+  const one = check(firstCompat);
   assert.equal(one.met, 0);
   assert.deepEqual(one.notes, ["the kind's diff found breaks no compatibility.breaking entry names: Declaration, Judged, judged. Name each as a whole word in the what, callers or migration of the entry whose change causes it (one entry may name several), or add an entry for it. compatibility.safe[0] calls Judged, judged safe, but the kind's diff found them breaking."]);
-  const all = await breakingNamed({ breaking: [{ ...root, callers: [...root.callers, 'Declaration, Judged and judged carry CheckDecl'] }], safe: ['Judged keeps its other fields.'] });
+  const all = check({ breaking: [{ ...root, callers: [...root.callers, 'Declaration, Judged and judged carry CheckDecl'] }], safe: ['Judged keeps its other fields.'] });
   assert.deepEqual([all.met, all.notes], [1, []], 'one entry covers the transitive breaks by naming them, and a safe note on a named export is not a contradiction');
 });

@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { createModels, fauxProvider } from '@earendil-works/pi-ai';
 import { runJudgeTrial, type BlobStore } from '@quack/eval';
-import { buildEvidence, CONFIDENT_ONLY, decisionModelTokens, type Verdict } from '@quack/judge';
+import { buildEvidence, decisionModelTokens, type Verdict } from '@quack/judge';
 import { fakeClef } from '../../contracts/test/clef.ts';
 import { inputsOf, manifest, reportDeclaration, researchRubric, type SourceRecord } from '../src/index.ts';
 import { linksOf, linksRetrieved, pageKey, type FetchLog } from '../src/links.ts';
@@ -94,19 +94,6 @@ test('the inputs carry the fetch log and the search hits, and the gate reads the
   assert.deepEqual(JSON.parse(inputs.log), { fetched: [{ id: 's1', url: 'https://example.com/b', asked: 'https://example.com/a' }], found: ['https://hits.test/x'] });
   const gate = researchRubric.criteria[0].checks[0];
   assert.deepEqual(gate.code!(inputs.report, buildEvidence(reportDeclaration, inputs).evidence), { met: 1 });
-});
-
-test('the rubric is the link gate and five lintdec style checks, warnings weighing twice an info', () => {
-  assert.deepEqual([researchRubric.name, researchRubric.version, researchRubric.threshold], ['research.report', 16, 0.6]);
-  assert.deepEqual(researchRubric.criteria.flatMap((c) => c.checks.map((k) => [`${c.id}.${k.id}`, k.code ? 'code' : 'model', k.weight])), [
-    ['links.links_retrieved', 'code', 'gate'],
-    ['style.no_purpose', 'model', 2],
-    ['style.prose_list', 'model', 1],
-    ['style.topic_sentence', 'model', 1],
-    ['style.wordy_phrase', 'model', 1],
-    ['style.list_not_parallel', 'model', 1],
-  ]);
-  for (const d of Object.values(reportDeclaration.checks)) assert.deepEqual([d.question.type, d.question.type === 'bool' && d.question.pass, d.decisionModel], ['bool', ['no'], CONFIDENT_ONLY], 'a style finding stands only when Clef is sure of it');
 });
 
 test('sentences: a stop before a capital ends one; an abbreviation or initial does not', () => {

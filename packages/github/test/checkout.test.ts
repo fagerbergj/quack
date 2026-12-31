@@ -15,13 +15,19 @@ import { cleanup, fakeService, remotes, sh, tmp } from './fixtures.ts';
 
 after(cleanup);
 
-test('checks out the PR head with its base, records the PR, and is safe to call again', async () => {
+test('checks out the PR head with its base, records the PR, and reuses the stored result with no fetch on a repeat call', async () => {
   const { base, head } = await remotes();
   const serviceUrl = (await fakeService(head)).url;
-  let result = '';
+  const texts: string[] = [];
+  const seen = (c: { messages: unknown[] }) => texts.push((c.messages.at(-1) as { content: Array<{ text: string }> }).content[0].text);
   const faux = fauxProvider({ models: [{ id: 'w' }] });
   const call = () => fauxAssistantMessage(fauxToolCall('checkout_pr', { repository: 'acme/widgets', number: 7 }), { stopReason: 'toolUse' });
-  faux.setResponses([call(), call(), (c) => { result = JSON.stringify(c.messages.at(-1)); return fauxAssistantMessage('Checked out.'); }]);
+  faux.setResponses([
+    call(),
+    // With the remote gone, a clone or fetch in the second call would fail it.
+    (c) => { seen(c); rmSync(fileURLToPath(base), { recursive: true }); return call(); },
+    (c) => { seen(c); return fauxAssistantMessage('Checked out.'); },
+  ]);
   const models = createModels();
   models.setProvider(faux.provider);
   const m = faux.getModel();
@@ -32,10 +38,11 @@ test('checks out the PR head with its base, records the PR, and is safe to call 
   assert.equal(done.status === 'done' && done.answer, 'Checked out.');
   assert.equal(sh(join(session.workspace, 'repo'), 'rev-parse', 'HEAD'), head);
   assert.match(sh(join(session.workspace, 'repo'), 'diff', 'origin/main...HEAD'), /-export const a = 1;\n\+export const a = 2;/);
-  assert.match(result, /Fixes #3/);
-  assert.match(result, /CI checks: ci=success/);
-  assert.match(result, /Linked issue #3: a should be 2/);
-  assert.match(result, /Comments stay at two lines/, 'conventions from AGENTS.md');
+  assert.equal(texts[1], texts[0]);
+  assert.match(texts[1], /Fixes #3/);
+  assert.match(texts[1], /CI checks: ci=success/);
+  assert.match(texts[1], /Linked issue #3: a should be 2/);
+  assert.match(texts[1], /Comments stay at two lines/, 'conventions from AGENTS.md');
   const doc = await session.harness.snapshot(PullRequestDoc, session.root.id, BACKGROUND_CONTEXT);
   assert.equal(doc!.pr!.headSha, head);
   await session.close();
@@ -92,29 +99,6 @@ test('a pinned base keeps the base branch\'s later history, merges and tags out 
   assert.match(sh(repo, 'diff', 'origin/main...HEAD'), /-export const a = 1;\n\+export const a = 2;/);
   const doc = await session.harness.snapshot(PullRequestDoc, session.root.id, BACKGROUND_CONTEXT);
   assert.equal(doc!.pr!.baseSha, baseSha);
-  await session.close();
-});
-
-test('checking out the same head again returns the stored result with no fetch', async () => {
-  const { base, head } = await remotes();
-  const serviceUrl = (await fakeService(head)).url;
-  const texts: string[] = [];
-  const seen = (c: { messages: unknown[] }) => texts.push((c.messages.at(-1) as { content: Array<{ text: string }> }).content[0].text);
-  const faux = fauxProvider({ models: [{ id: 'w' }] });
-  const call = () => fauxAssistantMessage(fauxToolCall('checkout_pr', { repository: 'acme/widgets', number: 7 }), { stopReason: 'toolUse' });
-  faux.setResponses([
-    call(),
-    // With the remote gone, a clone or fetch in the second call would fail it.
-    (c) => { seen(c); rmSync(fileURLToPath(base), { recursive: true }); return call(); },
-    (c) => { seen(c); return fauxAssistantMessage('done'); },
-  ]);
-  const models = createModels();
-  models.setProvider(faux.provider);
-  const m = faux.getModel();
-  const extensions = [defineExtension({ name: 'gh', tools: [checkoutTool({ serviceUrl, serviceToken: 'svc', gitBaseUrl: base })] })];
-  const session = await openSession({ dir: await tmp(), models, agent: { model: { provider: m.provider, modelId: m.id }, extensions } });
-  await session.submit('Review acme/widgets#7', 'co-same', true);
-  assert.equal(texts[1], texts[0]);
   await session.close();
 });
 

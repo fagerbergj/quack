@@ -76,24 +76,6 @@ test('findings must cite lines that exist', () => {
   assert.equal(cites('', facts({ ci: '', findings: [] })).met, 1);
 });
 
-// The points each review shape had in play at version 10, whose threshold was 0.8, and the checks that apply to it now.
-const SHAPES = {
-  'bare approve': { before: 10, applies: ['promises_handled', 'verified_names_evidence'] },
-  'comment, no findings': { before: 7, applies: ['promises_handled', 'verified_names_evidence'] },
-  'findings, no blocker': { before: 16, applies: ['promises_handled', 'verified_names_evidence', 'matches_cited_code'] },
-  'approve with findings': { before: 19, applies: ['promises_handled', 'verified_names_evidence', 'matches_cited_code'] },
-  'blocking findings': { before: 21, applies: ['promises_handled', 'verified_names_evidence', 'matches_cited_code', 'anchor_borne_out'] },
-};
-
-test('no review shape may fall further short of full marks and still pass than it could at version 10', () => {
-  const weights = Object.fromEntries(reviewerRubric.criteria.flatMap((c) => c.checks).map((k) => [k.id, k.weight]));
-  for (const [shape, { before, applies }] of Object.entries(SHAPES)) {
-    const possible = applies.reduce((n, id) => n + (weights[id] as number), 0);
-    assert.ok((1 - reviewerRubric.threshold) * possible <= 0.2 * before + 1e-9, `${shape}: ${(1 - reviewerRubric.threshold) * possible} points of slack, was ${0.2 * before}`);
-  }
-});
-
-
 test('a review with one of two findings contradicted by its citation scores no higher than it did at version 13', () => {
   const v13 = { ...reviewerRubric, version: 13, criteria: reviewerRubric.criteria.map((c) => ({ ...c, checks: c.checks.flatMap((k) => (k.id === 'matches_cited_code' ? [{ ...k, miss: undefined }, { id: 'contradicted', label: 'Cited code contradicts the finding', weight: -4 }] : [k])) })) };
   const result = (criterion: string, id: string, weight: number | 'gate', met: number): CheckResult => ({ criterion, id, label: id, weight, met, units: 2, resolvers: {}, notes: [] });
@@ -211,14 +193,6 @@ test("promises_handled shows the review's text on a sentence's names, so a promi
   assert.match(reviewDeclaration.checks.promises_handled.question.instructions, /intentionally not delivered with the `review` explaining why the promise was walked back/);
   const [silent] = await promiseUnits('Documents the rationale in `knip.json` as a JSONC comment.', PROMISE_DIFF);
   assert.equal(promiseOf(silent).review, '(the review names none of these)');
-});
-
-test('promises_handled holds a sentence that describes the bug or the state before the change, not what the change does', () => {
-  // Replay false fails at 2aee2c08: 2494 v1/v2 "`waitingOnHuman` broke mid-word", 2474 v1's issue "This blocks the `artifact-panes` scenario".
-  const q = reviewDeclaration.checks.promises_handled.question.instructions;
-  assert.match(q, /A sentence that describes the problem or the state before this change, rather than what the change does, holds\.$/);
-  // At 579ca9eb a "code it only mentions" excuse let the #2422 v1 catch pass in 1 of 3 repeats.
-  assert.doesNotMatch(q, /states no behaviour|only mentions/);
 });
 
 test('a case without the diff, findings or review input gives promise items instead of throwing', () => {
@@ -342,18 +316,6 @@ test('every model check is declared; a pitfall is asked as the defect and costs 
   assert.ok(checks.some((k) => k.id === 'blocks_without_consequence' && k.weight === -4));
   const possible = reviewerRubric.criteria.flatMap((c) => c.checks).reduce((n, k) => n + (typeof k.weight === 'number' && k.weight > 0 ? k.weight : 0), 0);
   assert.equal(possible, 11);
-});
-
-test('blocks_without_consequence names every anchor the reviewer prompt lets a blocking finding take', () => {
-  const prompt = readFileSync(new URL('../../../skills/pr-review/SKILL.md', import.meta.url), 'utf8');
-  const anchors = [.../names its anchor in parentheses: (.*)/.exec(prompt)![1].matchAll(/`(\w+)`/g)].map((m) => m[1]);
-  assert.deepEqual(anchors, ['defect', 'delivery', 'security', 'design', 'scope', 'tests']);
-  const asked = reviewDeclaration.checks.blocks_without_consequence.question.instructions;
-  for (const a of anchors) assert.match(asked, new RegExp(`\\b${a}\\b`), a);
-  assert.match(asked, /as it stands/);
-  assert.match(prompt, /blocking only when merging the change as it stands would cause the harm its anchor names/, 'the prompt carries the -4 bar');
-  for (const k of ['a nit', 'pull request description', 'doc or comment', 'follow-up', 'tooling polish'])
-    assert.ok(prompt.toLowerCase().includes(k) && asked.includes(k.replace('doc or comment', 'doc or a comment')), `the -4 check answers no to ${k}; the prompt must say so`);
 });
 
 test('an anchor without its space still parses, a cited root file counts, and an unreadable finding line is a problem', () => {

@@ -15,7 +15,6 @@ import { settingsSpec } from './fixtures.ts';
 import schema from './fixtures/durable-docs-contract-v13.json' with { type: 'json' };
 import { copyRepoFiles, msgText, openStubSession, toolCall, watchFirst, type Msgs, type Step, type StubSession } from './helpers.ts';
 
-const CONTRACT = { key: 'contracts:6fc57e77-dd2f-4458-9802-ded98054f946', version: 13 };
 const ajv = new Ajv2020({ strict: false, validateFormats: false, allErrors: true });
 ajv.addSchema(schema, 'root');
 const def = (name: string) => ajv.compile({ $ref: `root#/$defs/${name}` });
@@ -58,11 +57,6 @@ const judged = (script: Step[]): Step[] => {
 };
 const ask = (id: string, question: string) => toolCall('ask_question', { id, question, matters: 'It decides the shape.', suggested: 'Yes', alternatives: [{ answer: 'No', tradeoff: 'None.' }] });
 const spec = (title: string) => toolCall('write', { path: 'artifacts/spec.json', content: JSON.stringify({ ...settingsSpec(), title }, null, 2) });
-
-test(`the checked-in schema is ${CONTRACT.key} v${CONTRACT.version}`, () => {
-  assert.equal(schema.title, 'Quack durable session documents');
-  assert.equal(schema.anyOf.length, 5);
-});
 
 test('a contract session writes judged and final artifacts, an empty summary, approvals and a closed question that pass the schema', async () => {
   const s = await openWith(

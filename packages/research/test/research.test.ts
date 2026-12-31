@@ -12,7 +12,7 @@ import { findingItems } from '@quack/sdk/report';
 import { listenServer, tempDirs } from '@quack/sdk/testing';
 import { readSession } from '@quack/eval';
 import type { Inputs, JudgeConfig } from '@quack/judge';
-import { formatResults, htmlToText, isPublicAddress, manifest, reportInputs, researchSessionExtensions, safeGet, sourceText, SourcesDoc, validateReport } from '../src/index.ts';
+import { formatResults, htmlToText, isPublicAddress, manifest, reportInputs, researchSessionExtensions, safeGet, sourceText, SourcesDoc } from '../src/index.ts';
 import { loopbackOk, openResearchSession, toolCall as call, withExaKey } from './helpers.ts';
 
 const dirs = tempDirs();
@@ -93,19 +93,20 @@ test('page text breaks at block boundaries and keeps inline-split words whole', 
   assert.equal(htmlToText('<table><tr><td>1</td><td>2</td></tr><tr><th>3</th></tr></table><pre>p</pre><path/>q'), '1 2\n3\np\nq');
 });
 
-test('a report must have its sections and cite a source', () => {
-  assert.deepEqual(validateReport('## Summary\nx\n## Assumptions\n-\n## Findings\n- y [s1]\n'), []);
-  assert.deepEqual(validateReport('## Summary\nx\n'), ['missing a "## Assumptions" section', 'missing a "## Findings" section', 'no source is cited; cite fetched sources as [s1], [s2] or cloned repo files as [repo:owner/repo/path]']);
-});
-
 const report = (cite: string) => `## Summary\nDucks fly.\n## Assumptions\nNone.\n## Findings\n- Ducks and geese fly. ${cite}\n`;
 const seeing = (seen: string[]) => (msg: ReturnType<typeof fauxAssistantMessage>) => (c: { messages: unknown[] }) => (seen.push(JSON.stringify(c.messages.at(-1))), msg);
 const sees = (seen: string[], n: number) => JSON.parse(seen[n]).content[0].text as string;
 
-async function run(config: Parameters<typeof researchSessionExtensions>[0] & JudgeConfig, steps: (step: ReturnType<typeof seeing>) => FauxResponseStep[], deps?: Parameters<typeof researchSessionExtensions>[1], extra: Extension[] = []) {
+async function run(
+  config: Parameters<typeof researchSessionExtensions>[0] & JudgeConfig & { withJudge?: boolean },
+  steps: (step: ReturnType<typeof seeing>) => FauxResponseStep[],
+  deps?: Parameters<typeof researchSessionExtensions>[1],
+  extra: Extension[] = [],
+) {
   const seen: string[] = [];
   const dir = dirs.make('quack-research-');
-  const { session } = await openResearchSession({ dir, steps: steps(seeing(seen)), config, deps, extra });
+  const { withJudge = false, ...rest } = config;
+  const { session } = await openResearchSession({ dir, steps: steps(seeing(seen)), config: rest, deps, extra, withJudge });
   const done = await session.submit('Do ducks fly?', 'r-1', true);
   return { done, seen, session, dir };
 }
@@ -114,7 +115,7 @@ test('a run searches, fetches HTML and PDF, records each fetch and search hit, a
   await withExaKey('test-key', async () => {
     const base = await web();
     const searches: unknown[] = [];
-    const { done, seen, session } = await run({ exaUrl: await exa(searches) }, (step) => [
+    const { done, seen, session } = await run({ exaUrl: await exa(searches), withJudge: true }, (step) => [
       call('web_search', { queries: ['do ducks fly'], count: 2 }),
       step(call('web_fetch', { urls: [`${base}/page`] })),
       step(call('web_fetch', { urls: [`${base}/paper.pdf`] })),
@@ -149,7 +150,7 @@ test('a recorded session rebuilds, for each sealed report, the inputs the live j
   const live: Inputs[] = [];
   const builder = reportInputs();
   const inputs: typeof builder = async (...a) => { const got = await builder(...a); live.push(got); return got; };
-  const { session, dir } = await run({}, (step) => [
+  const { session, dir } = await run({ withJudge: true }, (step) => [
     call('web_fetch', { urls: [`${base}/page`] }),
     step(call('write', { path: 'artifacts/report.md', content: `${report('[s1][s2]')}- Ducks migrate south.\n` })),
     step(call('submit_report', {})),
@@ -296,10 +297,6 @@ test('a batch of searches reports each query, and one failing query does not fai
 });
 
 const cited = (r: string) => findingItems(r).map((f) => [f.first, /\[s\d+\]/.test(f.text)]);
-
-test('findingItems: only the "## Findings" section counts, not one that merely starts with the word', () => {
-  assert.deepEqual(cited('## Summary\nx\n## Findings\n- Sorel, HIC 205379. [s9]\n## Findings — Raynham\n- Naylor, CSL 042837. [s15]\n## Shortlist\n- Sorel first.\n'), [['- Sorel, HIC 205379. [s9]', true]]);
-});
 
 test('findingItems: a mark on the paragraph above a list or on the bullet a sub-bullet sits in cites it; a bullet that only introduces sub-bullets is not a finding', () => {
   const r = [

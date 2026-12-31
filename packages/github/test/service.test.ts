@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHmac, createVerify, generateKeyPairSync } from 'node:crypto';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, STATUS_CODES, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -523,9 +523,11 @@ test('the mirror answers problem+json: 404 for a repo without the app or an unkn
   assert.equal((await fetch(`${service}/pulls?keys=acme/widgets%2310`)).status, 404, 'the keyed lookup is gone');
 });
 
-test('a GitHub outage serves a stored PR as stale, with its Age; with nothing stored it is a 502, or a 503 with Retry-After for a rate limit', async () => {
-  const statesFile = join(mkdtempSync(join(tmpdir(), 'pulls-')), 'p.json');
-  const checked = Date.now() - 11 * 60_000;
+test('a GitHub outage serves a stored PR as stale, with its Age; with nothing stored it is a 502, or a 503 with Retry-After for a rate limit', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'pulls-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const statesFile = join(dir, 'p.json');
+  const checked = Date.now() - (11 * 60_000 + 5_000);
   writeFileSync(statesFile, JSON.stringify({ 'acme/widgets#24': { number: 24, state: 'open', merged: false, merged_at: null, closed_at: null, html_url: 'https://github.com/acme/widgets/pull/24', title: 't', checked } }));
   const svc = await listen(serveApp(createGithubService(githubApp({ appId: '123', privateKey, apiUrl: github }), { ...config, statesFile })));
   const stale = await fetch(`${svc}/repos/acme/widgets/pulls/24`);
@@ -565,17 +567,19 @@ test('a review needs a requestId, and bodies are closed: an undeclared field is 
   assert.equal((await reviewAt('acme/widgets/7', '{not json')).status, 400, 'a body that is not JSON');
 });
 
-test('a repeat of a requestId returns the first post even when the event, body or commit differ, and posts nothing', async () => {
+const STALE = 'def456' + '0'.repeat(34);
+const reviewPosts = () => calls.filter((c) => c.method === 'POST' && c.path.endsWith('/reviews')).length;
+
+test('a repeat of a requestId returns the first post even when the event, body or commit differ (stale or short), and posts nothing', async () => {
   const first = await postTo({ target: 'acme/widgets/15', commitId: 'abc1230000000000000000000000000000000000', event: 'REQUEST_CHANGES', body: 'first', requestId: 'conv-2/v1' });
   assert.equal(first.status, 201);
   const before = posted15.length;
-  const again = await postTo({ target: 'acme/widgets/15', commitId: 'def456', event: 'APPROVE', body: 'second', requestId: 'conv-2/v1' });
-  assert.deepEqual([again.status, again.body], [200, { id: first.body.id, url: first.body.url }]);
+  for (const commitId of [STALE, 'def456']) {
+    const again = await postTo({ target: 'acme/widgets/15', commitId, event: 'APPROVE', body: 'second', requestId: 'conv-2/v1' });
+    assert.deepEqual([again.status, again.body], [200, { id: first.body.id, url: first.body.url }], commitId);
+  }
   assert.equal(posted15.length, before, 'the upstream got no second review');
 });
-
-const STALE = 'def456' + '0'.repeat(34);
-const reviewPosts = () => calls.filter((c) => c.method === 'POST' && c.path.endsWith('/reviews')).length;
 
 test('a full commitId that is not the live head is a 409 naming the live head, and nothing posts', async () => {
   const before = reviewPosts();
@@ -595,15 +599,6 @@ test('a commitId that is not a full lowercase sha is a 400, and nothing posts', 
     problemShape(r.body, 400);
   }
   assert.equal(reviewPosts(), before);
-});
-
-test('a repeat of a posted requestId answers 200 even when its commitId is stale or short', async () => {
-  const first = await postTo({ target: 'acme/widgets/15', commitId: 'abc1230000000000000000000000000000000000', event: 'COMMENT', body: 'first', requestId: 'conv-3/v1' });
-  assert.equal(first.status, 201);
-  for (const commitId of [STALE, 'def456']) {
-    const again = await postTo({ target: 'acme/widgets/15', commitId, event: 'COMMENT', body: 'first', requestId: 'conv-3/v1' });
-    assert.deepEqual([again.status, again.body], [200, first.body], commitId);
-  }
 });
 
 test('a commitId naming a pull request that cannot be read is a 404 problem, and nothing posts', async () => {
