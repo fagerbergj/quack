@@ -40,6 +40,9 @@ function makeSessionFetch() {
       const ok = existing.has(key);
       return { ok, status: ok ? 200 : 404, json: async () => (ok ? { key, state: 'idle' } : {}) };
     }
+    if (init.method === 'PATCH') {
+      return { ok: existing.has(key), status: existing.has(key) ? 200 : 404, json: async () => ({ key }) };
+    }
     const body = JSON.parse(typeof init.body === 'string' ? init.body : '{}') as { input: string };
     existing.add(key);
     submissions.push({ key, agent: u.searchParams.get('agent') ?? '', trust: u.searchParams.get('trust'), input: body.input });

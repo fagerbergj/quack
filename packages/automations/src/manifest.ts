@@ -14,6 +14,14 @@ const AUTOMATIONS_CONFIG_SCHEMA: readonly ConfigFieldDef[] = [
     aliases: ['cleanup', 'idle sessions', 'retention'],
   },
   {
+    key: 'autoArchive',
+    label: 'Hourly auto-archive sweep',
+    description: 'Automatically archive sessions with completed deliverables and idle ephemeral threads.',
+    kind: 'boolean',
+    section: 'essential',
+    aliases: ['archive', 'cleanup', 'lifecycle'],
+  },
+  {
     key: 'jobs',
     label: 'Static scheduled jobs',
     description: 'JSON map of static cron schedules and event triggers synced on boot.',
@@ -31,6 +39,9 @@ export const manifest: ExtensionManifest = {
   settings: settingsProblems,
   configSchema: AUTOMATIONS_CONFIG_SCHEMA,
   listen: ['*'],
+  triggerActions: [
+    { name: 'archive_session', description: 'Archive one non-running, non-pinned session with no pending asks', params: ['sessionKey'] },
+  ],
   // Browser UI lists, creates/updates, deletes schedules/triggers, and inspects/resets links and round counters; `/mcp` and `/events` stay non-page.
   pages: [
     { method: 'GET', path: '/' },
@@ -57,6 +68,7 @@ export const manifest: ExtensionManifest = {
       dbPath: ctx.dbPath,
       distributorToken: ctx.env.QUACK_ADMIN_TOKEN,
       retentionSweep: cfg?.retentionSweep === true,
+      autoArchive: cfg?.autoArchive,
       jobs: cfg?.jobs,
       subscribe: (on) => ctx.subscribe(on),
       invokeAction: ctx.invokeAction ? (a, p, c) => ctx.invokeAction!(a, p, c) : undefined,

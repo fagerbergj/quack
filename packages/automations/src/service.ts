@@ -1,7 +1,8 @@
 import { isPlainObject, minTrust, submitToSession, type App, type AppContext, type ExtensionManifest, type LoopEvent, type SessionSubmission, type TriggerActionResult, type TrustLevel } from '@quack/sdk';
 import { defaultLinkKey, eventVars, matchesEvent, renderStrictTemplate, renderTemplate } from './events.ts';
-import { createAutomationsRouter, sweepIdleRetention } from './http-routes.ts';
+import { createAutomationsRouter, sweepAutoArchive, sweepIdleRetention } from './http-routes.ts';
 import { between, expiry, type ActionParams, type Automation, type RunNowResult } from './automation.ts';
+import { archiveSessionAction, attachIssueTicket, listSessionsForMcp, organizeSessionsForMcp, syncIssueTicketLifecycle } from './sessions-lifecycle.ts';
 import { openAutomationsStore, PENDING_TTL_MS, type AutomationRow, type PauseState, type PendingTrigger } from './store.ts';
 
 export type ServiceConfig = {
@@ -9,6 +10,7 @@ export type ServiceConfig = {
   dbPath: string;
   distributorToken?: string;
   retentionSweep?: boolean;
+  autoArchive?: boolean;
   jobs?: Record<string, Omit<Automation, 'id'>>;
   subscribe?: AppContext['subscribe'];
   invokeAction?: AppContext['invokeAction'];
@@ -21,6 +23,7 @@ export type ServiceConfig = {
 export type EventDispatchResult = { matched: number; fired: number; queued: number; capped: number; dropped: number };
 
 const DAY_MS = 86_400_000;
+const HOUR_MS = 3_600_000;
 const PR_URL_RE = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/i;
 
 type PendingSessionPayload = { kind?: 'session'; submission: SessionSubmission; dedupeKey: string; roundKey?: string };
@@ -56,6 +59,7 @@ export function createAutomationsService(config: ServiceConfig): App & {
 } {
   const now = config.now ?? (() => new Date());
   const doFetch = config.fetch ?? fetch;
+  const sessionClient = { distributorUrl: config.distributorUrl, distributorToken: config.distributorToken, doFetch };
   const store = openAutomationsStore(config.dbPath);
   if (config.jobs) store.seedConfigJobs(config.jobs, now().toISOString());
 
@@ -207,14 +211,14 @@ export function createAutomationsService(config: ServiceConfig): App & {
     for (const item of store.pendingForSession(sessionKey)) await deliverPending(item);
   };
 
-  async function submitOrQueueTrigger(s: Automation, submission: SessionSubmission, dedupeKey: string, roundKey: string | undefined, out: EventDispatchResult) {
+  async function submitOrQueueTrigger(s: Automation, submission: SessionSubmission, dedupeKey: string, roundKey: string | undefined, out: EventDispatchResult): Promise<boolean> {
     const { res, durationMs } = await timedSubmit(submission);
     const atIso = now().toISOString();
     if (res?.ok) {
       store.recordRun(s.id, dedupeKey, 'fired', atIso, { sessionKey: submission.key, title: submission.title, durationMs });
       if (roundKey) store.incrementRound(s.id, roundKey, atIso);
       out.fired++;
-      return;
+      return true;
     }
     const busy = !res || res.status >= 500 || (await isRetryableConflict(res));
     if (busy && (s.whenBusy ?? 'queue') === 'queue') {
@@ -225,6 +229,7 @@ export function createAutomationsService(config: ServiceConfig): App & {
       store.recordRun(s.id, dedupeKey, 'dropped', atIso, { sessionKey: submission.key, title: submission.title, detail: 'session busy', durationMs });
       out.dropped++;
     }
+    return false;
   }
 
   async function checkSessionGate(s: Automation, targetKey: string, dedupeKey: string, out: EventDispatchResult, paused: boolean): Promise<boolean> {
@@ -314,7 +319,8 @@ export function createAutomationsService(config: ServiceConfig): App & {
     if (roundKey === false) return;
     const submission = buildTriggerSubmission(s, targetKey, dedupeKey, scopedVars, event.trust);
     if (paused) return enqueuePausedTrigger(s, submission.key, dedupeKey, { submission, dedupeKey, ...(roundKey && { roundKey }) }, out, { sessionKey: submission.key, title: submission.title });
-    await submitOrQueueTrigger(s, submission, dedupeKey, roundKey, out);
+    const fired = await submitOrQueueTrigger(s, submission, dedupeKey, roundKey, out);
+    if (fired) await attachIssueTicket(sessionClient, submission.key, event);
   }
 
   function autoLinkDeliveredPr(session: string, event: LoopEvent) {
@@ -335,6 +341,7 @@ export function createAutomationsService(config: ServiceConfig): App & {
 
   async function dispatchEventInner(session: string, event: LoopEvent): Promise<EventDispatchResult> {
     autoLinkDeliveredPr(session, event);
+    await syncIssueTicketLifecycle(sessionClient, event).catch((err) => console.error(`automations: issue sync failed on ${event.type}: ${(err as Error).message}`));
     const paused = store.getPauseState().paused;
     if (!paused && event.type === 'run.ended' && session) await drainPending(session);
     const out = emptyDispatch();
@@ -371,11 +378,18 @@ export function createAutomationsService(config: ServiceConfig): App & {
   }
 
   let lastSweep = 0;
+  let lastAutoArchive = 0;
+  const autoArchiveEnabled = config.autoArchive ?? config.retentionSweep === true;
   async function tick() {
     if (store.getPauseState().paused) return;
+    if (autoArchiveEnabled && +now() - lastAutoArchive >= HOUR_MS) {
+      const at = +now();
+      await sweepAutoArchive({ ...sessionClient, now })
+        .then(() => (lastAutoArchive = at), (err) => console.error(`automations: auto-archive: ${err}`));
+    }
     if (config.retentionSweep && +now() - lastSweep >= DAY_MS) {
       const at = +now();
-      await sweepIdleRetention({ distributorUrl: config.distributorUrl, distributorToken: config.distributorToken, doFetch, now })
+      await sweepIdleRetention({ ...sessionClient, now })
         .then(() => (lastSweep = at), (err) => console.error(`automations: retention: ${err}`));
     }
     await drainPending();
@@ -454,7 +468,11 @@ export function createAutomationsService(config: ServiceConfig): App & {
     return track(p);
   }
 
-  const handle = createAutomationsRouter({ store, manifests: config.manifests, now, dispatchEvent, pause, resume, runNow });
+  const handle = createAutomationsRouter({
+    store, manifests: config.manifests, now, dispatchEvent, pause, resume, runNow,
+    listSessions: (args) => listSessionsForMcp(sessionClient, args),
+    organizeSessions: (args) => organizeSessionsForMcp(sessionClient, args),
+  });
   let timer: NodeJS.Timeout | undefined;
   const loop = (): Promise<void> =>
     track(tick()).catch((err) => console.error(`automations: tick failed: ${err}`)).finally(() => {
@@ -465,8 +483,13 @@ export function createAutomationsService(config: ServiceConfig): App & {
     while (inflight.size) await Promise.allSettled(inflight);
   };
 
+  async function invokeAction(name: string, params: Record<string, unknown>): Promise<TriggerActionResult> {
+    if (name === 'archive_session') return archiveSessionAction(sessionClient, params);
+    return { ok: false, status: 404, detail: `unknown automations action: ${name}` };
+  }
+
   return {
-    handle, tick, dispatchEvent, runNow, whenIdle, start: loop,
+    handle, invokeAction, tick, dispatchEvent, runNow, whenIdle, start: loop,
     stop() {
       stopped = true;
       clearTimeout(timer);
