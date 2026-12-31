@@ -386,12 +386,14 @@ export function createAutomationsService(config: ServiceConfig): App & {
   }
 
   let manualSeq = 0;
-  function nextManualOccurrence(id: string, atIso: string): string {
+  const reservedManual = new Set<string>();
+  function reserveManualOccurrence(id: string, atIso: string): string {
+    const taken = (occ: string) => reservedManual.has(`${id}\0${occ}`) || store.hasRun(id, occ);
     const base = `manual:${atIso}`;
-    if (!store.hasRun(id, base)) return base;
-    let n = ++manualSeq;
-    while (store.hasRun(id, `${base}:${n}`)) n = ++manualSeq;
-    return `${base}:${n}`;
+    let occ = base;
+    while (taken(occ)) occ = `${base}:${++manualSeq}`;
+    reservedManual.add(`${id}\0${occ}`);
+    return occ;
   }
 
   async function runActionNow(id: string, def: Automation, occurrence: string, overrideParams?: ActionParams): Promise<RunNowResult> {
@@ -445,8 +447,11 @@ export function createAutomationsService(config: ServiceConfig): App & {
     if (overrideParams !== undefined && !def.action) {
       return Promise.resolve({ status: 400, error: 'params override is only valid for action automations' });
     }
-    const occurrence = nextManualOccurrence(id, now().toISOString());
-    return track(def.action ? runActionNow(id, def, occurrence, overrideParams) : runSessionNow(id, def, occurrence));
+    const occurrence = reserveManualOccurrence(id, now().toISOString());
+    const reservation = `${id}\0${occurrence}`;
+    const p = (def.action ? runActionNow(id, def, occurrence, overrideParams) : runSessionNow(id, def, occurrence))
+      .finally(() => void reservedManual.delete(reservation));
+    return track(p);
   }
 
   const handle = createAutomationsRouter({ store, manifests: config.manifests, now, dispatchEvent, pause, resume, runNow });

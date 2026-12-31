@@ -143,3 +143,47 @@ test('POST /:id/run validates missing ids, event triggers, non-action params, no
   assert.equal(allows('POST', '/mcp/run'), false);
   assert.equal(allows('POST', '/events/run'), false);
 });
+
+test('concurrent same-millisecond POST /:id/run calls reserve distinct occurrences and record every run', async () => {
+  const clock = new Date('2026-01-01T08:30:00Z');
+  const sessionGates: Array<() => void> = [];
+  const actionGates: Array<() => void> = [];
+  const requestIds: string[] = [];
+  const { api } = h.start({
+    now: () => clock,
+    fetch: (async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as { requestId?: string };
+      if (body.requestId) requestIds.push(body.requestId);
+      await new Promise<void>((r) => sessionGates.push(r));
+      return jsonRes({}, 202);
+    }) as typeof fetch,
+    invokeAction: async () => {
+      await new Promise<void>((r) => actionGates.push(r));
+      return { ok: true, status: 200, detail: 'ok' };
+    },
+  });
+
+  await api('PUT', '/daily', { agent: 'quack', cron: '0 9 * * *', sessionKey: 'briefing:daily', input: 'Go' });
+  await api('PUT', '/act', { action: 'github.fanout_repos', cron: '0 9 * * *', params: { skill: 'a', sessionPrefix: 'a' } });
+
+  const s1 = api<RunNowJson>('POST', '/daily/run');
+  const s2 = api<RunNowJson>('POST', '/daily/run');
+  while (sessionGates.length < 2) await new Promise((r) => setImmediate(r));
+  for (const release of sessionGates) release();
+  const [sr1, sr2] = await Promise.all([s1, s2]);
+  assert.deepEqual([sr1.status, sr2.status], [200, 200]);
+  assert.notEqual(sr1.json.occurrence, sr2.json.occurrence);
+  assert.equal(new Set(requestIds).size, 2);
+  const sessionRuns = await api<{ runs: Array<{ occurrence: string }> }>('GET', '/runs?automationId=daily');
+  assert.equal(sessionRuns.json.runs.length, 2);
+
+  const a1 = api<RunNowJson>('POST', '/act/run');
+  const a2 = api<RunNowJson>('POST', '/act/run');
+  while (actionGates.length < 2) await new Promise((r) => setImmediate(r));
+  for (const release of actionGates) release();
+  const [ar1, ar2] = await Promise.all([a1, a2]);
+  assert.deepEqual([ar1.status, ar2.status], [200, 200]);
+  assert.notEqual(ar1.json.occurrence, ar2.json.occurrence);
+  const actionRuns = await api<{ runs: Array<{ occurrence: string }> }>('GET', '/runs?automationId=act');
+  assert.equal(actionRuns.json.runs.length, 2);
+});
