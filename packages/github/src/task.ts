@@ -1,10 +1,11 @@
 import type { Context } from '@earendil-works/chord/context';
-import { int, obj, str } from '@earendil-works/pi-schema';
+import { int, obj, opt, str } from '@earendil-works/pi-schema';
 import { defineDoc, defineTool, type ToolExecutionApi, type ToolRegistration } from '@earendil-works/pi-durable';
 import { feedback, judgeDraft, report as judgeReport, type Verdict } from '@quack/judge';
 import { Artifacts, attachLink, attachVerdict, gated, latestSealed, seal, sealContent, type ArtifactKind } from '@quack/sdk';
+import type { InstalledRepo } from './app.ts';
 import { conventions, findRecord, liveHead, git, prFacts, PullRequestDoc, remoteFor, syncTree, type PullRequestRecord, type SessionConfig } from './checkout.ts';
-import { branchTaken, checkoutIssue, editPull, fetchIssue, IssueDoc, openPull, type IssueWork } from './issue.ts';
+import { branchTaken, checkoutBranch, checkoutIssue, editPull, fetchIssue, IssueDoc, openPull, type IssueWork } from './issue.ts';
 import { renderFeedback } from './feedback.ts';
 import { PLAN_KIND } from './plan.ts';
 import { PR_KIND, prKind, type PrArtifactPayload } from './pr-artifact.ts';
@@ -106,7 +107,7 @@ async function openFromIssue(config: SessionConfig, dir: string, w: IssueWork, a
       (await tx.doc(PullRequestDoc, api.conversationId)).pr = {
         owner: w.issue.owner, repo: w.issue.repo, number: opened.number!, title: args.title, body: args.body,
         author: w.issue.author, state: 'open', headSha: sha, headRef: w.branch, baseRef: w.issue.baseRef, baseSha: w.baseSha,
-        checks: [], linkedIssues: w.kind === 'alert' ? [] : [{ number: w.issue.number, title: w.issue.title, body: w.issue.body }],
+        checks: [], linkedIssues: !w.kind || w.kind === 'issue' ? [{ number: w.issue.number, title: w.issue.title, body: w.issue.body }] : [],
       };
       (await tx.doc(IssueDoc, api.conversationId)).work = null;
     }, ctx);
@@ -155,7 +156,7 @@ async function buildCandidate(r: Repo, t: PrDeliveryTarget, text: string | undef
     title, body, repository: `${t.owner}/${t.repo}`, baseRef: t.baseRef, headRef: t.branch, baseSha: t.from, headSha,
     commits: commits.split('\n').filter(Boolean), diffStat,
     state: t.pr ? 'updated' : draft ? 'draft' : 'open',
-    ...(t.work && t.work.kind !== 'alert' && { issueNumber: t.work.issue.number }),
+    ...(t.work && (!t.work.kind || t.work.kind === 'issue') && { issueNumber: t.work.issue.number }),
     ...(t.pr && { prNumber: t.pr.number }),
     ...(planVersion && { planVersion }),
   };
@@ -201,7 +202,7 @@ export function deliverTool(config: SessionConfig) {
     replay: 'safe',
     async execute(_args, api, ctx) {
       const t = await prTargetOf(api, ctx);
-      if (!t) return reply('Nothing to deliver: nothing is checked out. Call checkout_task with a pull request or issue number first.', true);
+      if (!t) return reply('Nothing to deliver: nothing is checked out. Call checkout_task or checkout_repo first.', true);
       const r = { api, config, remote: remoteFor(config, t.owner, t.repo), dir, ctx };
       const read = await api.env!.readTextFile(PR_BODY_PATH, ctx);
       const { payload: prPayload, commits, diffStat } = await buildCandidate(r, t, read.ok ? read.value : undefined, Boolean(config.prDelivery?.draft));
@@ -222,6 +223,91 @@ export function deliverTool(config: SessionConfig) {
       const note = verdict.passed ? '' : ` [rubric failed at limit: ${feedback(verdict.checks).join('; ')}]`;
       const summary = `${t.summary(prPayload.commits.length, title)}${note}`;
       return push.execute({ summary, pullRequest: t.ref, ...pushArgs, commits, diffStat } as never, api, ctx);
+    },
+  }) as ToolRegistration;
+}
+
+const REPO_NAME_RE = /^[\w.-]+$/;
+const BRANCH_NAME_RE = /^[a-zA-Z0-9._/-]+$/;
+
+function parseRepository(repository: string): { owner: string; repo: string } | undefined {
+  const parts = repository.trim().split('/');
+  if (parts.length !== 2 || !REPO_NAME_RE.test(parts[0]!) || !REPO_NAME_RE.test(parts[1]!)) return undefined;
+  return { owner: parts[0]!, repo: parts[1]! };
+}
+
+function validBranchName(branch: string): boolean {
+  return BRANCH_NAME_RE.test(branch) && !branch.includes('..') && !branch.includes('//') && !/^[/.]|[/.]$/.test(branch);
+}
+
+type RepoInfoResponse = {
+  owner: string;
+  repo: string;
+  fullName: string;
+  defaultBranch: string;
+  baseRef: string;
+  language: string | null;
+  archived: boolean;
+  openPulls: Array<{ number: number; title: string; headRef: string; url: string }>;
+};
+
+/** Lists active (non-archived, non-fork) repositories where the GitHub App is installed. */
+export function listReposTool(config: SessionConfig): ToolRegistration {
+  return defineTool({
+    name: 'list_repos',
+    description: 'List active (non-archived, non-fork) GitHub repositories where the GitHub App is installed, sorted by most recently pushed.',
+    parameters: obj({}, { open: true }),
+    replay: 'safe',
+    async execute() {
+      const res = await fetch(`${config.serviceUrl}/repos`, { headers: { authorization: `Bearer ${config.serviceToken}` } });
+      if (!res.ok) return reply(`Failed to list repositories (${res.status}): ${(await res.text()).slice(0, 300)}`, true);
+      const { repos } = (await res.json()) as { repos: InstalledRepo[] };
+      if (!repos.length) return reply('No active installed repositories found.');
+      const lines = repos.map((r) => `- ${r.fullName} (default: ${r.defaultBranch}, language: ${r.language ?? 'unknown'}, pushed: ${r.pushedAt ?? 'never'})`);
+      return reply(`Active installed repositories (${repos.length}):\n${lines.join('\n')}`);
+    },
+  }) as ToolRegistration;
+}
+
+/** Clones a repository's base branch onto a new standalone work branch (no issue required) and returns open PRs and repo conventions. */
+export function checkoutRepoTool(config: SessionConfig): ToolRegistration {
+  const dir = config.repoDir ?? 'repo';
+  return defineTool({
+    name: 'checkout_repo',
+    description: `Check out a repository's base branch into ./${dir} on a new standalone work branch (no issue required) so you can commit changes and call deliver. Returns branch details, open pull requests, and repository conventions.`,
+    parameters: obj({
+      repository: str({ description: 'owner/repo' }),
+      branch: str({ description: 'Work branch name (e.g. quack/test-audit-2026-05-03); cannot match the default or base branch' }),
+      title: opt(str({ description: 'Optional short task title for delivery context' })),
+      body: opt(str({ description: 'Optional task description for delivery context' })),
+    }, { open: true }),
+    replay: 'safe',
+    async execute(args, api, ctx) {
+      const target = parseRepository(args.repository);
+      if (!target) return reply('repository must be owner/repo', true);
+      const branch = args.branch.trim();
+      if (!validBranchName(branch)) return reply(`invalid branch name "${args.branch}"`, true);
+      if (!api.env) return reply('this session has no workspace', true);
+      const res = await fetch(`${config.serviceUrl}/repos/${target.owner}/${target.repo}`, { headers: { authorization: `Bearer ${config.serviceToken}` } });
+      if (!res.ok) return reply(`Failed to read repository ${target.owner}/${target.repo} (${res.status}): ${(await res.text()).slice(0, 300)}`, true);
+      const info = (await res.json()) as RepoInfoResponse;
+      if (info.archived) return reply(`Nothing checked out: ${target.owner}/${target.repo} is archived.`, true);
+      if (branch === info.baseRef || branch === info.defaultBranch) {
+        return reply(`Nothing checked out: branch "${branch}" must not match base/default branch (${info.baseRef}).`, true);
+      }
+      const checked = await checkoutBranch(api, config, dir, {
+        owner: target.owner, repo: target.repo, baseRef: info.baseRef, branch,
+        title: args.title?.trim() || branch, body: args.body?.trim() || '',
+      }, ctx);
+      const openPulls = info.openPulls.length
+        ? `Open pull requests (${info.openPulls.length}):\n${info.openPulls.map((p) => `- #${p.number}: ${p.title} (${p.headRef}) ${p.url}`).join('\n')}`
+        : 'Open pull requests: none';
+      return reply([
+        `${info.fullName} (default: ${info.defaultBranch}, base: ${info.baseRef})`,
+        `Created branch ${checked.branch} from ${info.baseRef} at ${checked.baseSha} in ./${dir}; commit on it, then call deliver to open a pull request.`,
+        openPulls,
+        checked.conventions,
+      ].filter(Boolean).join('\n\n'));
     },
   }) as ToolRegistration;
 }

@@ -22,6 +22,7 @@ function makeHarness(state: FakeGithubState, autoMerge?: AutoMergeSettings) {
   const app: GithubApp = {
     slug: async () => 'quack-jason',
     tokenFor: async () => 'ghs_stub',
+    listInstallationRepos: async () => [],
     credentialFor: async () => ({ token: 'ghs_stub', expiresAt: '2099-01-01T00:00:00Z' }),
     asApp: async () => ({ status: 200, json: {}, link: '' }),
     asInstallation: async (_owner, _repo, method, path, body) => {

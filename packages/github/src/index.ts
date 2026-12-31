@@ -1,4 +1,4 @@
-export { githubApp, NoInstallation, type AppConfig, type GithubApp } from './app.ts';
+export { githubApp, NoInstallation, type AppConfig, type GithubApp, type InstalledRepo } from './app.ts';
 export { assertPromoted, createGithubService, ownerRepo, type ServiceConfig } from './service.ts';
 export { verifySignature } from './webhook.ts';
 export { webhookEventFor } from './webhook-events.ts';
@@ -13,4 +13,4 @@ export { awaitingPlanApproval, parsePlan, PLAN_APPROVED_KIND, PLAN_CHANGES_KIND,
 export { extractPlanPaths, hasConcreteVerification, planDeclaration, planInputs, planRubric, type PlanFacts, type PlanFileAction, type PlanFileEntry } from './plan-rubric.ts';
 export { evaluatePrRubric, parsePrArtifact, PR_KIND, prDeliveryProblems, prKind, summarizePrArtifact, validatePrArtifact, type PrArtifactPayload, type PrArtifactState, type PrDeliveryPolicy, type PrRubricCheck, type PrRubricInput, type PrRubricVerdict } from './pr-artifact.ts';
 export { detectCiGaming, detectLeakedArtifacts, prCodeVerdict, prDeclaration, prDescriptionProblems, prInputs, prRubric, splitFileDiffs, type PrFacts, type PrHunkItem } from './pr-rubric.ts';
-export { checkoutTaskTool, deliverTool, prBodyKind } from './task.ts';
+export { checkoutRepoTool, checkoutTaskTool, deliverTool, listReposTool, prBodyKind } from './task.ts';

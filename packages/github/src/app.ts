@@ -50,7 +50,71 @@ function rateLimitWait(res: Response, text: string, now: number): number | undef
   return res.status === 429 || /rate limit/i.test(text) ? SECONDARY_WAIT_MS : undefined;
 }
 
+export type InstalledRepo = {
+  fullName: string;
+  owner: string;
+  repo: string;
+  defaultBranch: string;
+  language: string | null;
+  archived: boolean;
+  fork: boolean;
+  private: boolean;
+  pushedAt: string | null;
+};
+
 type Reply = { status: number; json: unknown; link: string };
+
+const MAX_INSTALLATION_PAGES = 5;
+const MAX_REPO_PAGES = 10;
+const NEXT_LINK_RE = /<([^>]+)>;\s*rel="next"/i;
+
+function nextPagePath(link: string): string | undefined {
+  const href = NEXT_LINK_RE.exec(link)?.[1];
+  if (!href) return undefined;
+  const u = new URL(href, 'https://api.github.com');
+  return `${u.pathname}${u.search}`;
+}
+
+type RawRepo = {
+  full_name?: unknown;
+  name?: unknown;
+  owner?: { login?: unknown } | null;
+  default_branch?: unknown;
+  language?: unknown;
+  archived?: unknown;
+  fork?: unknown;
+  private?: unknown;
+  pushed_at?: unknown;
+};
+
+const optStr = (v: unknown): string | null => (typeof v === 'string' ? v : null);
+
+function parseInstalledRepo(raw: unknown): InstalledRepo | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as RawRepo;
+  const owner = optStr(r.owner?.login) ?? '';
+  const repo = optStr(r.name) ?? '';
+  if (!owner || !repo) return undefined;
+  return {
+    fullName: optStr(r.full_name) || `${owner}/${repo}`,
+    owner,
+    repo,
+    defaultBranch: optStr(r.default_branch) || 'main',
+    language: optStr(r.language),
+    archived: r.archived === true,
+    fork: r.fork === true,
+    private: r.private === true,
+    pushedAt: optStr(r.pushed_at),
+  };
+}
+
+function comparePushedDesc(a: InstalledRepo, b: InstalledRepo): number {
+  const ta = a.pushedAt ? Date.parse(a.pushedAt) : NaN;
+  const tb = b.pushedAt ? Date.parse(b.pushedAt) : NaN;
+  if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return tb - ta;
+  if (Number.isFinite(ta) !== Number.isFinite(tb)) return Number.isFinite(ta) ? -1 : 1;
+  return a.fullName.localeCompare(b.fullName);
+}
 
 // A GitHub App client: RS256 JWT for the app, then a cached installation token per repo, as v0 does.
 export function githubApp(config: AppConfig, fetchImpl: typeof fetch = fetch) {
@@ -113,14 +177,56 @@ export function githubApp(config: AppConfig, fetchImpl: typeof fetch = fetch) {
     return id;
   }
 
-  async function tokenFor(owner: string, repo: string): Promise<string> {
-    const id = await installationFor(owner, repo);
+  async function tokenForInstallation(id: number): Promise<string> {
     const cached = tokens.get(id);
     if (cached && Date.now() < cached.expires - TOKEN_SKEW_MS) return cached.token;
     const json = (await call('POST', `/app/installations/${id}/access_tokens`, `Bearer ${appJwt()}`)).json as { token?: string; expires_at?: string } | undefined;
     if (!json?.token) throw new Error(`installation ${id} returned no token`);
     tokens.set(id, { token: json.token, expires: Date.parse(json.expires_at ?? '') });
     return json.token;
+  }
+
+  async function tokenFor(owner: string, repo: string): Promise<string> {
+    return tokenForInstallation(await installationFor(owner, repo));
+  }
+
+  async function listInstallationIds(): Promise<number[]> {
+    const ids: number[] = [];
+    let next: string | undefined = '/app/installations?per_page=100';
+    for (let page = 0; page < MAX_INSTALLATION_PAGES && next; page++) {
+      const res = await call('GET', next, `Bearer ${appJwt()}`);
+      if (Array.isArray(res.json)) {
+        for (const inst of res.json as Array<{ id?: unknown }>) {
+          if (typeof inst?.id === 'number') ids.push(inst.id);
+        }
+      }
+      next = nextPagePath(res.link);
+    }
+    return ids;
+  }
+
+  async function collectReposForInstallation(id: number, byName: Map<string, InstalledRepo>): Promise<void> {
+    const token = await tokenForInstallation(id);
+    let next: string | undefined = '/installation/repositories?per_page=100';
+    for (let page = 0; page < MAX_REPO_PAGES && next; page++) {
+      const res = await call('GET', next, `token ${token}`);
+      const list = (res.json as { repositories?: unknown } | undefined)?.repositories;
+      if (Array.isArray(list)) {
+        for (const item of list) {
+          const parsed = parseInstalledRepo(item);
+          if (parsed && !parsed.archived && !parsed.fork) byName.set(parsed.fullName.toLowerCase(), parsed);
+        }
+      }
+      next = nextPagePath(res.link);
+    }
+  }
+
+  async function listInstallationRepos(): Promise<InstalledRepo[]> {
+    const byName = new Map<string, InstalledRepo>();
+    for (const id of await listInstallationIds()) {
+      await collectReposForInstallation(id, byName);
+    }
+    return [...byName.values()].sort(comparePushedDesc);
   }
 
   // Minted for one repository with contents: write only, and cached apart from tokenFor's: a session's token can never serve the service or another repository.
@@ -145,6 +251,7 @@ export function githubApp(config: AppConfig, fetchImpl: typeof fetch = fetch) {
     tokenFor,
     credentialFor,
     slug,
+    listInstallationRepos,
     /** Calls the REST API as the app itself (JWT), for endpoints such as webhook deliveries. */
     async asApp(method: string, path: string) {
       return call(method, path, `Bearer ${appJwt()}`);

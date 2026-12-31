@@ -3,6 +3,7 @@ import { isPlainObject, sendProblem, serviceHttp, tooLarge, type App, type AppCo
 import { alertRoute } from './alerts.ts';
 import { GithubError, NoInstallation, RateLimited, type GithubApp } from './app.ts';
 import { mergePullRequest } from './automerge.ts';
+import { fanoutRepos } from './fanout.ts';
 import { allCheckRuns, allReviews, reviewFeedback, type GithubReview } from './feedback.ts';
 import { pullEventStream } from './events.ts';
 import { MIRROR_PATH, pullOf, pullStates } from './pulls.ts';
@@ -14,6 +15,7 @@ import { minimizeNodes, postIssueComment, resolvePendingPlanFromWebhook } from '
 export type ServiceConfig = {
   webhookSecret: string; distributorUrl: string; fetch?: typeof fetch; issueBase?: Record<string, string>;
   statesFile?: string; emit?: AppContext['emit']; publicBaseUrl?: string; autoMerge?: AutoMergeSettings;
+  now?: () => number;
 };
 
 const BACKOFF_CAP_MS = 30_000;
@@ -296,24 +298,73 @@ async function createRoute(req: IncomingMessage, res: ServerResponse, app: Githu
   return true;
 }
 
+type RepoPayload = { default_branch?: string; language?: string | null; archived?: boolean };
+type OpenPullSummary = { number?: number; title?: string; head?: { ref?: string }; html_url?: string };
+
+async function repoInfoRoute(res: ServerResponse, app: GithubApp, config: ServiceConfig, owner: string, repo: string) {
+  const rawRepo = (await app.asInstallation(owner, repo, 'GET', `/repos/${owner}/${repo}`)).json as RepoPayload | undefined;
+  if (!rawRepo) return sendProblem(res, 404, 'no such repository');
+  const pullsRes = await app.asInstallation(owner, repo, 'GET', `/repos/${owner}/${repo}/pulls?state=open&per_page=50`);
+  const rawPulls = Array.isArray(pullsRes.json) ? (pullsRes.json as OpenPullSummary[]) : [];
+  const defaultBranch = rawRepo.default_branch ?? 'main';
+  const openPulls = rawPulls
+    .filter((p) => typeof p?.number === 'number')
+    .map((p) => ({ number: p.number!, title: p.title ?? '', headRef: p.head?.ref ?? '', url: p.html_url ?? '' }));
+  send(res, 200, {
+    owner,
+    repo,
+    fullName: `${owner}/${repo}`,
+    defaultBranch,
+    baseRef: baseFor(config.issueBase, owner, repo) ?? defaultBranch,
+    language: typeof rawRepo.language === 'string' ? rawRepo.language : null,
+    archived: Boolean(rawRepo.archived),
+    openPulls,
+  });
+}
+
+async function repoRoute(req: IncomingMessage, res: ServerResponse, app: GithubApp, config: ServiceConfig, path: string): Promise<boolean> {
+  if (req.method !== 'GET') return false;
+  if (path === '/repos') { send(res, 200, { repos: await app.listInstallationRepos() }); return true; }
+  const m = /^\/repos\/([\w.-]+)\/([\w.-]+)$/.exec(path);
+  if (!m) return false;
+  await repoInfoRoute(res, app, config, m[1]!, m[2]!);
+  return true;
+}
+
+async function dispatchRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  app: GithubApp,
+  config: ServiceConfig,
+  states: States,
+  events: ReturnType<typeof pullEventStream>,
+) {
+  const path = new URL(req.url ?? '', 'http://x').pathname;
+  if (req.method === 'POST' && path === '/webhook') return await webhook(req, res, app, config, states);
+  const get = req.method === 'GET' ? { '/git-credential': () => gitCredential(req, res, app), '/events': async () => { events.handle(req, res); } }[path] : undefined;
+  if (get) return await get();
+  const mirror = req.method === 'GET' ? MIRROR_PATH.exec(path) : null;
+  if (mirror) return await mirrorPull(res, app, states, mirror);
+  if (await repoRoute(req, res, app, config, path)) return;
+  if (req.method === 'POST' && (await createRoute(req, res, app, config, path))) return;
+  if (await alertRoute(req, res, app, (owner, repo) => baseFor(config.issueBase, owner, repo), path)) return;
+  if (!(await itemRoute(req, res, app, config, path))) sendProblem(res, 404, 'not found');
+}
+
 /** GitHub App HTTP service: verifies webhooks and emits domain events, mirrors PR states, and proxies installation-scoped GitHub calls. */
 export function createGithubService(app: GithubApp, config: ServiceConfig): Omit<App, 'stop'> & { stop(): void } {
   const states = pullStates(config.statesFile);
   const events = pullEventStream((fn) => states.subscribe(fn));
   return {
     stop: () => { events.stop(); },
-    invokeAction: async (name, params) => name === 'merge_pull_request' ? mergePullRequest(app, config.autoMerge, params) : { ok: false, status: 404, detail: `unknown github trigger action: ${name}` },
+    invokeAction: async (name, params) => {
+      if (name === 'merge_pull_request') return mergePullRequest(app, config.autoMerge, params);
+      if (name === 'fanout_repos') return fanoutRepos(app, { distributorUrl: config.distributorUrl, fetch: config.fetch, now: config.now }, params);
+      return { ok: false, status: 404, detail: `unknown github trigger action: ${name}` };
+    },
     handle: async (req, res) => {
       try {
-        const path = new URL(req.url ?? '', 'http://x').pathname;
-        if (req.method === 'POST' && path === '/webhook') return await webhook(req, res, app, config, states);
-        const get = req.method === 'GET' ? { '/git-credential': () => gitCredential(req, res, app), '/events': async () => { events.handle(req, res); } }[path] : undefined;
-        if (get) return await get();
-        const mirror = req.method === 'GET' ? MIRROR_PATH.exec(path) : null;
-        if (mirror) return await mirrorPull(res, app, states, mirror);
-        if (req.method === 'POST' && (await createRoute(req, res, app, config, path))) return;
-        if (await alertRoute(req, res, app, (owner, repo) => baseFor(config.issueBase, owner, repo), path)) return;
-        if (!(await itemRoute(req, res, app, config, path))) sendProblem(res, 404, 'not found');
+        await dispatchRequest(req, res, app, config, states, events);
       } catch (err) {
         if (tooLarge(err)) return sendProblem(res, 413, 'body too large');
         if (err instanceof RateLimited) res.setHeader('retry-after', String(Math.ceil(err.retryAfterMs / 1000)));
