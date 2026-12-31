@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -95,5 +95,106 @@ describe('render-preview.mjs', () => {
     expect(head).not.toMatch(/<script[^>]+src=/i);
     expect(head).not.toMatch(/<link[^>]+stylesheet/i);
     expect(Buffer.byteLength(html, 'utf8')).toBeLessThan(MAX_BROWSER_HTML_BYTES);
+  });
+
+  it('supports --export, --props, and --wrap on a named component export in SSR mode', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'quack-preview-direct-'));
+    tempDirs.push(dir);
+    const out = join(dir, 'artifacts', 'badge.html');
+    const badgePath = join(WEB_ROOT, 'src', 'ui', 'Badge.tsx');
+    const props = JSON.stringify({ tone: 'success', children: 'Checks passed' });
+
+    await execFileAsync(
+      process.execPath,
+      [SCRIPT, badgePath, out, '--export', 'Badge', '--props', props, '--wrap'],
+      { cwd: dir },
+    );
+    const html = readFileSync(out, 'utf8');
+
+    expect(html).toContain('<main class="min-h-screen bg-canvas p-4 text-ink">');
+    expect(html).toContain('Checks passed');
+    expect(html).toContain('bg-success-bg');
+    expect(html).not.toContain('<script');
+    expect(Buffer.byteLength(html, 'utf8')).toBeLessThan(MAX_BROWSER_HTML_BYTES);
+  });
+
+  it('supports --export=, --props=, and --wrap in --hydrate mode with safe script escaping', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'quack-preview-hydrate-props-'));
+    tempDirs.push(dir);
+    const out = join(dir, 'artifacts', 'badge-hydrated.html');
+    const badgePath = join(WEB_ROOT, 'src', 'ui', 'Badge.tsx');
+    const hostile = '<!--<script>alert(1)</script>';
+    const props = JSON.stringify({ tone: 'warning', children: hostile });
+
+    await execFileAsync(
+      process.execPath,
+      [SCRIPT, badgePath, out, `--export=Badge`, `--props=${props}`, '--wrap', '--hydrate'],
+      { cwd: dir },
+    );
+    const html = readFileSync(out, 'utf8');
+    const scriptMatch = html.match(/<script>([\s\S]*)<\/script>/i);
+
+    expect(html).toContain('<main class="min-h-screen bg-canvas p-4 text-ink">');
+    expect(html).toContain('&lt;!--&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(html.match(/<\/script>/gi)?.length).toBe(1);
+    expect(scriptMatch?.[1]).toContain('min-h-screen bg-canvas p-4 text-ink');
+    expect(scriptMatch?.[1]).toContain('warning');
+    expect(scriptMatch?.[1]).not.toMatch(/<\/script/i);
+    expect(scriptMatch?.[1]).not.toContain('<!--');
+    expect(Buffer.byteLength(html, 'utf8')).toBeLessThan(MAX_BROWSER_HTML_BYTES);
+  });
+
+  it('resolves relative entry and output paths from INIT_CWD when invoked from a parent workspace', async () => {
+    const parentDir = mkdtempSync(join(tmpdir(), 'quack-preview-workspace-'));
+    tempDirs.push(parentDir);
+    const relEntry = join('artifacts', 'review-preview.tsx');
+    const relOut = join('artifacts', 'review-preview.html');
+    const absEntry = join(parentDir, relEntry);
+    const absOut = join(parentDir, relOut);
+    mkdirSync(join(parentDir, 'artifacts'), { recursive: true });
+    writeFileSync(
+      absEntry,
+      [
+        `import { Badge } from ${JSON.stringify(UI_INDEX)};`,
+        `export function ReviewPreview() { return <Badge tone="info">From workspace</Badge>; }`,
+      ].join('\n'),
+    );
+
+    await execFileAsync(
+      process.execPath,
+      [SCRIPT, relEntry, relOut, '--export', 'ReviewPreview', '--wrap'],
+      { cwd: WEB_ROOT, env: { ...process.env, INIT_CWD: parentDir } },
+    );
+    const html = readFileSync(absOut, 'utf8');
+
+    expect(html).toContain('<main class="min-h-screen bg-canvas p-4 text-ink">');
+    expect(html).toContain('From workspace');
+  });
+
+  it('rejects invalid or non-object --props and unknown --export names clearly', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'quack-preview-errors-'));
+    tempDirs.push(dir);
+    const out = join(dir, 'out.html');
+    const badgePath = join(WEB_ROOT, 'src', 'ui', 'Badge.tsx');
+
+    await expect(
+      execFileAsync(process.execPath, [SCRIPT, badgePath, out, '--export', 'Badge', '--props', '{invalid'], { cwd: dir }),
+    ).rejects.toThrow(/Invalid --props JSON/);
+
+    await expect(
+      execFileAsync(process.execPath, [SCRIPT, badgePath, out, '--export', 'Badge', '--props', '[1,2,3]'], { cwd: dir }),
+    ).rejects.toThrow(/--props must be a JSON object/);
+
+    await expect(
+      execFileAsync(process.execPath, [SCRIPT, badgePath, out, '--export', 'Badge', '--props', 'null'], { cwd: dir }),
+    ).rejects.toThrow(/--props must be a JSON object/);
+
+    await expect(
+      execFileAsync(process.execPath, [SCRIPT, badgePath, out, '--export', 'DoesNotExist'], { cwd: dir }),
+    ).rejects.toThrow(/DoesNotExist/);
+
+    await expect(
+      execFileAsync(process.execPath, [SCRIPT, badgePath, out, '--export', 'DoesNotExist', '--hydrate'], { cwd: dir }),
+    ).rejects.toThrow(/DoesNotExist/);
   });
 });
