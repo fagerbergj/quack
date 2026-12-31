@@ -71,7 +71,7 @@ export function useAttachments(initial: Img[] = []) {
 
 export type Attachments = ReturnType<typeof useAttachments>;
 
-/** The paperclip: opens the file picker, which on a phone offers the camera too. */
+/** Compact + button: opens the file picker, which on a phone offers the camera too. */
 export function AttachButton({ attach }: { attach: Attachments }) {
   const input = useRef<HTMLInputElement>(null);
   const pick = (e: ChangeEvent<HTMLInputElement>) => {
@@ -81,8 +81,8 @@ export function AttachButton({ attach }: { attach: Attachments }) {
   return (
     <>
       <input ref={input} type="file" accept="image/*" multiple hidden onChange={pick} data-testid="attach-input" />
-      <button type="button" aria-label="Attach images" onClick={() => input.current?.click()} className="grid h-11 w-11 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-ink-2 hover:text-ink">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 12.5l-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l9-9a3.7 3.7 0 0 1 5.2 5.2l-9 9a1.8 1.8 0 0 1-2.6-2.6l8.2-8.2" /></svg>
+      <button type="button" aria-label="Attach" title="Attach images" onClick={() => input.current?.click()} className="focus-ring grid h-10 w-10 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-ink-2 transition hover:bg-soft hover:text-ink lg:h-9 lg:w-9">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
       </button>
     </>
   );

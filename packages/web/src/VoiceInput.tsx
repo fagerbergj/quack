@@ -232,8 +232,10 @@ export function useVoiceInput(onTranscript: (text: string) => void): VoiceInput 
   return { available, status, elapsed, message, error, start, stop, cancel, clearNotice };
 }
 
-/** Microphone / stop-recording action button sized to sit beside the composer's Send button. */
-export function VoiceButton({ voice, disabled = false }: { voice: VoiceInput; disabled?: boolean }) {
+const VOICE_SLOT = 'focus-ring grid h-10 w-10 flex-none place-items-center rounded-full border-0 transition lg:h-9 lg:w-9';
+
+/** Microphone / stop-recording action button for the composer's right-hand slot. */
+export function VoiceButton({ voice, disabled = false, secondary = false }: { voice: VoiceInput; disabled?: boolean; secondary?: boolean }) {
   if (!voice.available) return null;
   if (voice.status === 'recording') {
     return (
@@ -242,7 +244,7 @@ export function VoiceButton({ voice, disabled = false }: { voice: VoiceInput; di
         onClick={voice.stop}
         aria-label="Stop recording and transcribe"
         title="Stop recording and transcribe"
-        className="focus-ring grid h-11 w-11 flex-none cursor-pointer place-items-center rounded-full border-0 bg-danger-bg text-danger ring-1 ring-danger-line transition hover:bg-danger/15"
+        className={`${VOICE_SLOT} cursor-pointer bg-danger-bg text-danger ring-1 ring-danger-line hover:bg-danger/15`}
       >
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M20 6L9 17l-5-5" />
@@ -257,24 +259,20 @@ export function VoiceButton({ voice, disabled = false }: { voice: VoiceInput; di
         disabled
         aria-busy="true"
         aria-label="Transcribing audio"
-        className="focus-ring grid h-11 w-11 flex-none cursor-wait place-items-center rounded-full border-0 bg-soft text-accent-ink"
+        className={`${VOICE_SLOT} cursor-wait bg-soft text-accent-ink`}
       >
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" className="animate-spin" aria-hidden="true">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" className="animate-spin" aria-hidden="true">
           <path d="M12 3a9 9 0 1 0 9 9" />
         </svg>
       </button>
     );
   }
+  const idleClass = secondary
+    ? 'focus-ring hidden h-8 w-8 flex-none cursor-pointer place-items-center self-center rounded-full border-0 bg-transparent text-muted transition hover:bg-soft hover:text-ink disabled:cursor-not-allowed disabled:opacity-45 sm:grid'
+    : `${VOICE_SLOT} cursor-pointer bg-transparent text-ink-2 hover:bg-soft hover:text-ink disabled:cursor-not-allowed disabled:opacity-45`;
   return (
-    <button
-      type="button"
-      onClick={voice.start}
-      disabled={disabled}
-      aria-label="Voice input"
-      title="Voice input"
-      className="focus-ring grid h-11 w-11 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-ink-2 transition hover:text-ink disabled:cursor-not-allowed disabled:opacity-45"
-    >
-      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <button type="button" onClick={voice.start} disabled={disabled} aria-label="Voice input" title="Voice input" className={idleClass}>
+      <svg width={secondary ? 16 : 18} height={secondary ? 16 : 18} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <rect x="9" y="2" width="6" height="12" rx="3" />
         <path d="M5 10a7 7 0 0 0 14 0" />
         <path d="M12 17v5M8 22h8" />

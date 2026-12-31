@@ -2,6 +2,7 @@ import { escapeTerm } from '@quack/sdk/query';
 import { useRef, useState, type ReactNode, type SubmitEvent } from 'react';
 import { listSessions, setSessionModel, startSession } from './api.ts';
 import { AttachButton, Pending, useAttachments } from './Attach.tsx';
+import { COMPOSER_PILL, COMPOSER_TEXTAREA, ComposerActions, ComposerMeta } from './ComposerBar.tsx';
 import { composerKeyDown } from './composer.ts';
 import { errMsg } from './format.ts';
 import { look, titleOf } from './kinds.ts';
@@ -9,10 +10,11 @@ import { DraftModelPicker, ModelPicker } from './ModelPicker.tsx';
 import { Needs } from './Needs.tsx';
 import { composeDraft, usePaste } from './paste.ts';
 import { PasteTray } from './PasteTray.tsx';
+import { PermissionsPicker } from './PermissionsPicker.tsx';
 import { Pond } from './Pond.tsx';
 import { age, group, pendingInput, type Row } from './sessions.ts';
 import { IconTile } from './ui/index.ts';
-import { appendTranscript, useVoiceInput, VoiceButton, VoiceNotice } from './VoiceInput.tsx';
+import { appendTranscript, useVoiceInput, VoiceNotice } from './VoiceInput.tsx';
 import { Waiting } from './Waiting.tsx';
 
 const HOME_AGENT = 'quack';
@@ -58,34 +60,32 @@ function Ask({ failed, hasHome }: { failed: boolean; hasHome: boolean }) {
     try { await start(); } finally { sending.current = false; }
   };
 
+  const empty = !draft && !attach.images.length;
   return (
     <form onSubmit={send} {...attach.handlers} className="flex flex-col gap-2.5">
       <Pond still={failed}><label htmlFor="ask" className="wordmark text-2xl leading-tight">What do you need?</label></Pond>
-      <div className="focus-ring flex flex-col gap-2.5 rounded-[22px] border border-line-strong bg-surface py-3 pr-3 pl-4 shadow-float transition">
-        <PasteTray paste={paste} />
-        <textarea
-          ref={inputRef}
-          id="ask" value={input} onChange={(e) => setInput(e.target.value)}
-          onPaste={(e) => { paste.handlePaste(e, input, setInput); }}
-          onKeyDown={(e) => { if (!paste.handleKeyDown(e)) composerKeyDown(e, setInput); }}
-          placeholder="Ask about anything running, or start something new"
-          className="field-grow min-h-[3lh] max-h-[10lh] resize-none bg-transparent text-[15.5px] leading-relaxed outline-none placeholder:text-muted"
-        />
-        <Pending attach={attach} />
-        <VoiceNotice voice={voice} />
-        {error && <p role="alert" className="m-0 text-[13px] text-danger">{error}</p>}
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-1">
-            <AttachButton attach={attach} />
-            {hasHome ? <ModelPicker sessionKey={HOME_KEY} /> : <DraftModelPicker value={pickedModel} onChange={setPickedModel} />}
-          </div>
-          <div className="flex flex-none items-center gap-1">
-            <VoiceButton voice={voice} />
-            <button type="submit" disabled={!draft && !attach.images.length} aria-label="Send" className="grid size-11 flex-none cursor-pointer place-items-center rounded-full border-0 bg-ink text-on-ink hover:bg-ink-2 disabled:cursor-not-allowed disabled:opacity-50">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6" /></svg>
-            </button>
-          </div>
+      <PasteTray paste={paste} />
+      <Pending attach={attach} />
+      <VoiceNotice voice={voice} />
+      {error && <p role="alert" className="m-0 text-[13px] text-danger">{error}</p>}
+      <div className="flex flex-col">
+        <div className={COMPOSER_PILL}>
+          <AttachButton attach={attach} />
+          <textarea
+            ref={inputRef}
+            id="ask" value={input} onChange={(e) => setInput(e.target.value)}
+            onPaste={(e) => { paste.handlePaste(e, input, setInput); }}
+            onKeyDown={(e) => { if (!paste.handleKeyDown(e)) composerKeyDown(e, setInput); }}
+            rows={1}
+            placeholder="Ask about anything running, or start something new"
+            className={COMPOSER_TEXTAREA}
+          />
+          <ComposerActions empty={empty} voice={voice} />
         </div>
+        <ComposerMeta>
+          {hasHome ? <ModelPicker sessionKey={HOME_KEY} /> : <DraftModelPicker value={pickedModel} onChange={setPickedModel} />}
+          {hasHome && <PermissionsPicker sessionKey={HOME_KEY} />}
+        </ComposerMeta>
       </div>
     </form>
   );

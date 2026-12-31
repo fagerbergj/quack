@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef, useState, type SubmitEvent } from 'react';
 import { AttachButton, Pending, useAttachments } from './Attach.tsx';
+import { COMPOSER_PILL, COMPOSER_TEXTAREA, ComposerActions, ComposerMeta } from './ComposerBar.tsx';
 import { composerKeyDown } from './composer.ts';
 import { errMsg } from './format.ts';
 import { ModelPicker } from './ModelPicker.tsx';
@@ -9,7 +10,7 @@ import { PasteTray } from './PasteTray.tsx';
 import { pendingInput } from './sessions.ts';
 import { Alert } from './ui/index.ts';
 import type { Queued, Send, SocketState, Unqueue } from './useSessionSocket.ts';
-import { appendTranscript, useVoiceInput, VoiceButton, VoiceNotice } from './VoiceInput.tsx';
+import { appendTranscript, useVoiceInput, VoiceNotice } from './VoiceInput.tsx';
 
 const chipBtn = 'focus-ring h-11 flex-none cursor-pointer rounded-[10px] border-0 bg-transparent text-[13px] lg:h-8';
 
@@ -81,7 +82,6 @@ export const Composer = memo(function Composer({ sessionKey, state, busy, send, 
     setStopError('');
     try { await onStop(); } catch (e) { setStopError(errMsg(e)); } finally { setStopping(false); }
   };
-  const btn = 'focus-ring grid h-11 w-11 flex-none cursor-pointer place-items-center rounded-full border-0 bg-ink text-on-ink hover:bg-ink-2 disabled:cursor-not-allowed disabled:opacity-50';
   return (
     <>
       {queued.map((q) => <QueuedChip key={q.id} text={q.text} failed={q.failed} onNow={() => unqueue('steer', q.id)} onRemove={() => unqueue('withdraw', q.id)} />)}
@@ -89,26 +89,17 @@ export const Composer = memo(function Composer({ sessionKey, state, busy, send, 
       <Pending attach={attach} />
       <VoiceNotice voice={voice} />
       {stopError && <Alert className="pointer-events-auto">{stopError}</Alert>}
-      <form onSubmit={submit} {...attach.handlers} className="focus-ring pointer-events-auto flex flex-col rounded-[26px] bg-soft py-1.5 shadow-lift ring-1 ring-line-strong transition">
-        <div className="flex items-center gap-1 pr-1.5 pl-1">
+      <form onSubmit={submit} {...attach.handlers} className="pointer-events-auto flex flex-col">
+        <div className={COMPOSER_PILL}>
           <AttachButton attach={attach} />
           <label htmlFor="steer" className="sr-only">Message</label>
-          <textarea ref={inputRef} id="steer" value={input} onChange={(e) => setInput(e.target.value)} onPaste={(e) => { paste.handlePaste(e, input, setInput); }} onKeyDown={(e) => { if (!paste.handleKeyDown(e)) composerKeyDown(e, setInput); }} rows={1} placeholder={busy ? 'Message (sends after this step)' : 'Message'} className="field-grow max-h-[220px] min-h-[40px] min-w-0 flex-1 resize-none bg-transparent px-1 py-2 text-[15px] leading-relaxed outline-none placeholder:text-muted" />
-          <VoiceButton voice={voice} disabled={state !== 'open'} />
-          {busy && empty ? (
-            <button type="button" onClick={stop} disabled={state !== 'open' || stopping} aria-busy={stopping} aria-label="Stop" title={queued.length ? 'Stop this run; queued messages still send' : 'Stop this run'} className={btn}>
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2" /></svg>
-            </button>
-          ) : (
-            <button type="submit" disabled={state !== 'open' || empty || sending} aria-label="Send" className={btn}>
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6" /></svg>
-            </button>
-          )}
+          <textarea ref={inputRef} id="steer" value={input} onChange={(e) => setInput(e.target.value)} onPaste={(e) => { paste.handlePaste(e, input, setInput); }} onKeyDown={(e) => { if (!paste.handleKeyDown(e)) composerKeyDown(e, setInput); }} rows={1} placeholder={busy ? 'Message (sends after this step)' : 'Message'} className={COMPOSER_TEXTAREA} />
+          <ComposerActions empty={empty} voice={voice} disabled={state !== 'open'} sending={sending} busy={busy} stopping={stopping} stopTitle={queued.length ? 'Stop this run; queued messages still send' : 'Stop this run'} onStop={stop} />
         </div>
-        <div className="flex flex-wrap items-center justify-between gap-x-2">
+        <ComposerMeta>
           <ModelPicker sessionKey={sessionKey} />
           <PermissionsPicker sessionKey={sessionKey} />
-        </div>
+        </ComposerMeta>
       </form>
     </>
   );

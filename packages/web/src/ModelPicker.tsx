@@ -65,12 +65,12 @@ function ModelSelect({ models, value, defaultModel, tip, saving, error, onChange
 }) {
   const id = useId();
   return (
-    <div className="flex items-center gap-1 px-3 text-[11px] leading-4 text-muted">
-      <label htmlFor={id}>Model:</label>
+    <div className="flex min-w-0 items-center gap-1 text-[12px] leading-4 text-muted">
+      <label htmlFor={id} className="flex-none">Model:</label>
       <span id={`${id}-detail`} className="sr-only">{tip}</span>
       <select id={id} value={value} disabled={saving} aria-busy={saving || undefined} onChange={(e) => onChange(e.target.value)} onKeyDown={keepDraft}
         title={tip} aria-describedby={`${id}-detail`} aria-invalid={error ? true : undefined}
-        className={`focus-ring min-h-8 max-w-[10rem] min-w-0 cursor-pointer truncate rounded border-0 bg-transparent py-0.5 text-[11px] hover:text-ink disabled:cursor-default disabled:opacity-50 ${error ? 'text-danger' : ''}`}>
+        className={`focus-ring h-8 max-w-[11rem] min-w-0 cursor-pointer truncate rounded border-0 bg-transparent py-0 text-[12px] text-muted transition hover:text-ink disabled:cursor-default disabled:opacity-50 lg:h-7 ${error ? 'text-danger' : ''}`}>
         {modelOptions(models, value).map((o) => <option key={o.name} value={o.name} title={o.name === defaultModel ? 'Settings model; choosing it follows Settings again' : undefined}>{o.label}</option>)}
       </select>
     </div>

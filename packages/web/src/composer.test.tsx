@@ -73,3 +73,18 @@ test('Home composer: plain Enter submits and Shift+Enter / Ctrl+Enter / IME do n
   fireEvent.keyDown(box, { key: 'Enter' });
   await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes('sessions/home%3Amain/invocations'))).toBe(true));
 });
+
+test('slim composer renders Attach inside the pill and Model/Permissions in a separate row beneath it', async () => {
+  routes['GET /models'] = { models: [{ name: 'local/flash', contextWindow: 131072 }], defaultModel: 'local/flash' };
+  routes['GET /sessions/ui%3Au1'] = { key: 'ui:u1', resolvedModel: 'local/flash', resolvedPermissions: 'auto' };
+  const { box } = openSession();
+  const attach = screen.getByRole('button', { name: 'Attach' });
+  expect(attach.parentElement).toBe(box.parentElement);
+
+  const model = await screen.findByRole('combobox', { name: 'Model:' });
+  const perms = await screen.findByRole('combobox', { name: 'Permissions:' });
+  const pill = box.parentElement!;
+  expect(pill).not.toContainElement(model);
+  expect(pill).not.toContainElement(perms);
+  expect(model.closest('form')).toBe(pill.closest('form'));
+});
