@@ -95,6 +95,7 @@ test('clicking outside the filter dialog hits the backdrop to dismiss without tr
 
 test('Sessions build their q from the search and every filter', () => {
   expect(sessionQuery('', {})).toBe('NOT state:archived');
+  expect(sessionQuery('', { label: 'quack/prs', sort: 'needs' })).toBe('NOT state:archived AND label:quack\\/prs');
   expect(sessionQuery(' fix  #1927 ', { agent: 'reviewer', start: 'github', view: 'archived' })).toBe('state:archived AND agent:reviewer AND key:github\\:* AND fix* AND \\#1927*');
   expect(sessionQuery('# -', {}), 'a word with no letter or digit adds no term').toBe('NOT state:archived');
 });

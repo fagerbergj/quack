@@ -1,9 +1,17 @@
-import { useState, type KeyboardEvent } from 'react';
-import type { SessionDeliverable, SessionTicket } from './api.ts';
+import { useEffect, useId, useState, type KeyboardEvent } from 'react';
+import {
+  getTriageSettings,
+  updateTriageSettings,
+  type SessionDeliverable,
+  type SessionTicket,
+} from './api.ts';
+import { Dialog } from './Dialog.tsx';
+import { errMsg } from './format.ts';
 import { Modal, useAction } from './Housekeeping.tsx';
 import { titleOf } from './kinds.ts';
 import { age, type Row } from './sessions.ts';
-import { Button, Field, TriStateCheckbox } from './ui/index.ts';
+import { isDeliverableResolved } from './sessionTree.ts';
+import { Alert, Badge, Button, Field, Switch, TriStateCheckbox } from './ui/index.ts';
 
 const DELIVERABLES_MAX = 20;
 
@@ -81,21 +89,24 @@ function DeliverableRows({ items, onRemove }: { items: SessionDeliverable[]; onR
   if (!items.length) return null;
   return (
     <ul className="m-0 flex list-none flex-col gap-1 p-0">
-      {items.map((item, i) => (
-        <li key={`${item.kind}-${i}`} className="flex items-center gap-2 rounded-lg border border-line bg-soft px-2.5 py-1.5 text-xs">
-          <DeliverableStatusDot delivered={Boolean(item.deliveredAt)} />
-          <span className="min-w-0 flex-1 truncate font-mono text-ink">{item.kind}</span>
-          <span className="text-[11px] text-muted">{item.deliveredAt ? 'Delivered' : 'Pending'}</span>
-          <button
-            type="button"
-            aria-label={`Remove ${item.kind}`}
-            onClick={() => onRemove(i)}
-            className="focus-ring grid h-6 w-6 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-muted hover:bg-surface hover:text-ink"
-          >
-            ×
-          </button>
-        </li>
-      ))}
+      {items.map((item, i) => {
+        const done = isDeliverableResolved(item);
+        return (
+          <li key={`${item.kind}-${item.ref ?? i}`} className="flex items-center gap-2 rounded-lg border border-line bg-soft px-2.5 py-1.5 text-xs">
+            <DeliverableStatusDot delivered={done} />
+            <span className="min-w-0 flex-1 truncate font-mono text-ink">{item.ref ?? item.kind}</span>
+            <span className="text-[11px] text-muted">{item.status ?? (done ? 'Delivered' : 'Pending')}</span>
+            <button
+              type="button"
+              aria-label={`Remove ${item.ref ?? item.kind}`}
+              onClick={() => onRemove(i)}
+              className="focus-ring grid h-6 w-6 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-muted hover:bg-surface hover:text-ink"
+            >
+              ×
+            </button>
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -187,8 +198,7 @@ export function TicketDeliverablesDialog({ ticket, expectedDeliverables, save, o
   );
 }
 
-/** In-place review dialog for archiving stale ungrouped threads without leaving the Sessions list. */
-export function OrganizeDialog({ rows, now, onApply, onClose }: {
+function OrganizeRowsSection({ rows, now, onApply, onClose }: {
   rows: Row[];
   now: number;
   onApply: (keys: string[]) => Promise<void>;
@@ -205,31 +215,155 @@ export function OrganizeDialog({ rows, now, onApply, onClose }: {
   const { busy, error, go } = useAction(() => (keys.length ? onApply(keys) : Promise.resolve()), onClose);
 
   return (
-    <Modal title="Organize threads" onClose={onClose} onSubmit={go} action={keys.length ? `Archive ${keys.length}` : 'Done'} busy={busy} error={error}>
-      <div className="flex items-center justify-between gap-2 text-xs text-muted">
-        <span>Stale ungrouped threads (pinned and routine threads are protected).</span>
-        <button
-          type="button"
-          onClick={() => setSelected(keys.length === rows.length ? new Set() : new Set(rows.map((r) => r.key)))}
-          className="focus-ring flex-none cursor-pointer rounded border-0 bg-transparent px-1.5 py-0.5 text-xs font-medium text-link hover:bg-soft"
-        >
-          {keys.length === rows.length ? 'Select none' : 'Select all'}
-        </button>
+    <section className="flex flex-col gap-2.5 border-t border-line pt-4">
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="m-0 font-sans text-sm font-semibold text-ink">Organize now</h3>
+        {rows.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setSelected(keys.length === rows.length ? new Set() : new Set(rows.map((r) => r.key)))}
+            className="focus-ring flex-none cursor-pointer rounded border-0 bg-transparent px-1.5 py-0.5 text-xs font-medium text-accent-ink hover:bg-soft"
+          >
+            {keys.length === rows.length ? 'Select none' : 'Select all'}
+          </button>
+        )}
       </div>
-      <ul className="m-0 flex max-h-64 list-none flex-col gap-1 overflow-y-auto p-0">
-        {rows.map((r) => {
-          const title = titleOf(r);
-          return (
-            <li key={r.key}>
-              <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-line bg-soft/60 px-2.5 py-2 text-[13px] hover:bg-soft">
-                <TriStateCheckbox checked={selected.has(r.key)} label={title} onChange={() => toggle(r.key)} className="size-4 flex-none" />
-                <span className="min-w-0 flex-1 truncate font-medium text-ink">{title}</span>
-                <time dateTime={r.lastActivity} className="flex-none text-xs tabular-nums text-muted">{age(r.lastActivity, now)}</time>
-              </label>
-            </li>
-          );
-        })}
-      </ul>
-    </Modal>
+      <p className="m-0 text-xs text-muted">
+        {rows.length > 0
+          ? 'Archive finished untagged or stale threads in place (pinned and routine threads are protected).'
+          : 'No untagged or stale threads need cleanup right now.'}
+      </p>
+      {rows.length > 0 && (
+        <>
+          <ul className="m-0 flex max-h-48 list-none flex-col gap-1 overflow-y-auto p-0">
+            {rows.map((r) => {
+              const title = titleOf(r);
+              return (
+                <li key={r.key}>
+                  <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-line bg-soft/60 px-2.5 py-1.5 text-[13px] hover:bg-soft">
+                    <TriStateCheckbox checked={selected.has(r.key)} label={title} onChange={() => toggle(r.key)} className="size-4 flex-none" />
+                    <span className="min-w-0 flex-1 truncate font-medium text-ink">{title}</span>
+                    <time dateTime={r.lastActivity} className="flex-none text-xs tabular-nums text-muted">{age(r.lastActivity, now)}</time>
+                  </label>
+                </li>
+              );
+            })}
+          </ul>
+          {error && <Alert>{error}</Alert>}
+          <div className="flex justify-end gap-2 pt-1">
+            <Button variant="ghost" size="sm" onClick={onClose}>Close</Button>
+            <Button variant="primary" size="sm" disabled={busy || keys.length === 0} onClick={go}>
+              {keys.length ? `Archive ${keys.length}` : 'Organize now'}
+            </Button>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+/** In-place Inbox Triage modal: deterministic rules status, opt-in AI triage switch, and manual Organize now cleanup. */
+export function TriageDialog({ rows, now, aiTriage, onAiTriageChange, onApply, onClose }: {
+  rows: Row[];
+  now: number;
+  aiTriage: boolean;
+  onAiTriageChange: (enabled: boolean) => void;
+  onApply: (keys: string[]) => Promise<void>;
+  onClose: () => void;
+}) {
+  const titleId = useId();
+  const [checked, setChecked] = useState(aiTriage);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [triageErr, setTriageErr] = useState('');
+
+  useEffect(() => {
+    let alive = true;
+    void getTriageSettings().then(
+      (res) => {
+        if (!alive) return;
+        setChecked(res.aiTriage);
+        onAiTriageChange(res.aiTriage);
+        setLoading(false);
+      },
+      () => {
+        if (alive) setLoading(false);
+      },
+    );
+    return () => { alive = false; };
+  }, [onAiTriageChange]);
+
+  const toggleAi = (next: boolean) => {
+    setSaving(true);
+    setTriageErr('');
+    void updateTriageSettings({ aiTriage: next }).then(
+      (res) => {
+        setChecked(res.aiTriage);
+        onAiTriageChange(res.aiTriage);
+        setSaving(false);
+      },
+      (err) => {
+        setTriageErr(errMsg(err));
+        setSaving(false);
+      },
+    );
+  };
+
+  return (
+    <Dialog
+      labelledBy={titleId}
+      onClose={onClose}
+      className="fixed inset-x-3 top-1/2 z-50 mx-auto max-h-[85dvh] max-w-lg -translate-y-1/2 overflow-y-auto rounded-[24px] border border-line bg-surface p-5 shadow-lift"
+    >
+      <div className="flex flex-col gap-4">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h2 id={titleId} className="wordmark m-0 text-[19px] leading-tight text-ink">Organize and triage</h2>
+            <p className="m-0 mt-1 text-xs text-muted">Labels apply in place. Your chat stays open.</p>
+          </div>
+          <button
+            type="button"
+            aria-label="Close"
+            onClick={onClose}
+            className="focus-ring grid h-8 w-8 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-lg leading-none text-muted hover:bg-soft hover:text-ink"
+          >
+            ×
+          </button>
+        </div>
+
+        <section className="flex flex-col gap-1.5 border-t border-line pt-4">
+          <div className="flex items-center gap-2">
+            <h3 className="m-0 font-sans text-sm font-semibold text-ink">Deterministic rules</h3>
+            <Badge tone="accent">Always on</Badge>
+          </div>
+          <p className="m-0 text-xs leading-relaxed text-muted">
+            Automatically labels sessions from keys, GitHub webhooks, PR tools, and delivered artifacts with no model involved.
+          </p>
+        </section>
+
+        <section className="flex flex-col gap-2 border-t border-line pt-4">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <h3 className="m-0 font-sans text-sm font-semibold text-ink">AI triage suggestions</h3>
+              <p className="m-0 mt-1 text-xs leading-relaxed text-muted">
+                Suggests labels for chats after deterministic rules run. Off by default.
+              </p>
+            </div>
+            <Switch
+              label="AI triage suggestions"
+              checked={checked}
+              disabled={loading || saving}
+              onChange={toggleAi}
+            />
+          </div>
+          <p className="m-0 text-xs text-muted">
+            {checked ? 'On. Suggestions appear as a dashed strip in the session header.' : 'Currently off. No AI label suggestions are shown.'}
+          </p>
+          {triageErr && <Alert>{triageErr}</Alert>}
+        </section>
+
+        <OrganizeRowsSection rows={rows} now={now} onApply={onApply} onClose={onClose} />
+      </div>
+    </Dialog>
   );
 }

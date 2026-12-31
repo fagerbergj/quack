@@ -72,6 +72,8 @@ test('a stopped session waiting to retry its model endpoint reads "Waiting…" i
   stubViewport(false);
   location.hash = '#/sessions';
   render(<App />);
+  const untagged = await screen.findByRole('region', { name: 'untagged' });
+  within(untagged).getByRole('button', { name: /^untagged\b/ }).click();
   const retrying = await screen.findByRole('link', { name: /Retrying/ });
   expect(retrying).toHaveTextContent('Waiting…');
   expect(within(retrying).getByTitle('Waiting to retry local: 502 peer proxy error')).toBeInTheDocument();

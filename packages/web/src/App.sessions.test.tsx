@@ -1,12 +1,24 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { expect, test, vi } from 'vitest';
+import { beforeEach, expect, test, vi } from 'vitest';
 import { App } from './App.tsx';
 import { accept, ACTIVE, bodyOf, fill, goTo, iso, listed, mountAt, openSession, PULLS, queries, ran, sent, startFromHome, typeQuickly, useAppHarness, WATCH } from './app-test-helpers.tsx';
 import { navigation } from './auth.ts';
 import { FakeSocket, Fail, fetchMock, live, routes, sess, snapshot, streamsOf } from './test-harness.ts';
 
 useAppHarness();
+beforeEach(() => localStorage.clear());
+
+const expandScope = async (name: string) => {
+  const region = await screen.findByRole('region', { name });
+  const btn = within(region).getByRole('button', { name: new RegExp(`^${name}\\b`) });
+  if (btn.getAttribute('aria-expanded') === 'false') fireEvent.click(btn);
+  return region;
+};
+const expandAll = async () => {
+  fireEvent.click(await screen.findByRole('button', { name: /^Sort:/ }));
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Expand all scopes' }));
+};
 
 const withRow = (over: object = {}) => {
   routes['GET /sessions'] = { sessions: [sess('ui:u1', { title: 'Plan the trip', ...over })] };
@@ -29,7 +41,8 @@ test('the list asks for last-activity order and shows rows as the server ordered
   mountAt('#/sessions', false);
   const running = await screen.findByRole('region', { name: 'Running' });
   expect(within(running).getAllByRole('link').map((l) => l.getAttribute('href'))).toEqual(['#/s/gh%3Aold', '#/s/gh%3Aa']);
-  expect(within(screen.getByRole('region', { name: 'Chats' })).getAllByRole('link').map((l) => l.getAttribute('href'))).toEqual(['#/s/gh%3Anew', '#/s/gh%3Az']);
+  const untagged = await expandScope('untagged');
+  expect(within(untagged).getAllByRole('link').map((l) => l.getAttribute('href'))).toEqual(['#/s/gh%3Aold', '#/s/gh%3Aa', '#/s/gh%3Anew', '#/s/gh%3Az']);
   const time = within(running).getByRole('link', { name: /Older/ }).querySelector('time');
   expect(time).toHaveAttribute('datetime', '2026-11-01T09:00:00.000Z');
   expect(time).toHaveAttribute('title', 'Last activity');
@@ -42,9 +55,9 @@ test('a change on the stream moves a session that worked to the top of its secti
     const a = sess('gh:a', { title: 'Alpha', lastActivity: '2026-11-01T02:00:00.000Z' }), b = sess('gh:b', { title: 'Beta', lastActivity: '2026-11-01T01:00:00.000Z' });
     routes['GET /sessions'] = { sessions: [a, b] };
     mountAt('#/sessions', false);
-    const hrefs = () => within(screen.getByRole('region', { name: 'Chats' })).getAllByRole('link').map((l) => l.getAttribute('href'));
+    const hrefs = () => within(screen.getByRole('region', { name: 'untagged' })).getAllByRole('link').map((l) => l.getAttribute('href'));
     const lists = () => fetchMock.mock.calls.filter(([u]) => String(u).startsWith('sessions?')).length;
-    await screen.findByRole('region', { name: 'Chats' });
+    await expandScope('untagged');
     expect(hrefs()).toEqual(['#/s/gh%3Aa', '#/s/gh%3Ab']);
     routes['GET /sessions'] = { sessions: [{ ...b, lastActivity: '2026-11-01T03:00:00.000Z' }, a] };
     const read = lists();
@@ -62,6 +75,7 @@ test('the list is read again on every (re)open of the change stream, and a strea
   try {
     routes['GET /sessions'] = { sessions: [sess('gh:a', { title: 'Alpha' })] };
     mountAt('#/sessions', false);
+    await expandScope('untagged');
     await screen.findByRole('link', { name: /Alpha/ });
     routes['GET /sessions'] = { sessions: [sess('gh:a', { title: 'Alpha' }), sess('gh:b', { title: 'Beta' })] };
     streamsOf(WATCH)[0]!.open();
@@ -97,6 +111,7 @@ test('sessions past the first page are listed: the pages are followed to the end
   routes[listed('sessions')] = { sessions: [sess('gh:1', { title: 'First page' })], nextPageToken: 'p2' };
   routes[listed('sessions', undefined, 'p2')] = { sessions: [sess('gh:2', { title: 'Second page' })] };
   mountAt('#/sessions', false);
+  await expandScope('untagged');
   expect(await screen.findByRole('link', { name: /First page/ })).toBeInTheDocument();
   expect(await screen.findByRole('link', { name: /Second page/ })).toBeInTheDocument();
   expect(fetchMock.mock.calls.map(([u]) => String(u)).filter((u) => u.startsWith('sessions?')).map((u) => new URLSearchParams(u.split('?')[1]).get('orderBy'))).toEqual(['lastActivity', 'lastActivity']);
@@ -110,12 +125,14 @@ test('groups sessions from the row alone: a running session with a pending ask l
   expect(within(needs).getByText('Waiting on you')).toBeInTheDocument();
   expect(fetchMock.mock.calls.map(([u]) => String(u).split('?')[0])).not.toContain('asks');
   expect(within(screen.getByRole('region', { name: 'Running' })).getByRole('link', { name: /gh:2/ })).toBeInTheDocument();
-  expect(within(screen.getByRole('region', { name: 'Chats' })).getByRole('link', { name: /Old work/ })).toHaveTextContent('reviewer');
+  const untagged = await expandScope('untagged');
+  expect(within(untagged).getByRole('link', { name: /Old work/ })).toHaveTextContent('reviewer');
 });
 
 test('a GitHub key shows as #n with its title, and the full key stays as the tooltip', async () => {
   routes['GET /sessions'] = { sessions: [sess('github:fagerbergj/quack#1885', { title: 'Review the shell' })] };
   render(<App />);
+  await expandAll();
   const link = await screen.findByRole('link', { name: /#1885 Review the shell/ });
   expect(link).toHaveAttribute('title', 'Review the shell\ngithub:fagerbergj/quack#1885');
 });
@@ -127,6 +144,8 @@ test('review rows carry one PR badge each from the mirror, neutral when the serv
   routes['GET /apps/github/repos/a/one/pulls/2'] = pr(2, { state: 'closed', merged: true, merged_at: '2026-11-02T00:00:00Z', closed_at: '2026-11-02T00:00:00Z' });
   routes['GET /apps/github/repos/a/one/pulls/4'] = pr(4, { state: 'closed', closed_at: '2026-11-01T00:00:00Z' });
   const v = render(<App />);
+  await screen.findByRole('region', { name: 'one' });
+  await expandAll();
   expect(await screen.findByRole('link', { name: 'Pull request #1 on GitHub' })).toHaveAttribute('href', 'https://github.com/a/one/pull/1');
   await waitFor(() => expect(streamsOf(PULLS)).toHaveLength(1));
   streamsOf(PULLS)[0]!.open();
@@ -147,10 +166,14 @@ test('review rows carry one PR badge each from the mirror, neutral when the serv
 test('review rows show their repo only when the list holds reviews from two repos', async () => {
   routes['GET /sessions'] = { sessions: [sess('github:a/one#1', { title: 'fix: first' }), sess('github:a/one#2', { title: 'fix: second' })] };
   const v = render(<App />);
+  await screen.findByRole('region', { name: 'one' });
+  await expandAll();
   expect(await screen.findByRole('link', { name: /#1 First/ })).not.toHaveTextContent('a/one');
   v.unmount();
   routes['GET /sessions'] = { sessions: [sess('github:a/one#1', { title: 'fix: first' }), sess('github:b/two#2', { title: 'fix: second' })] };
   render(<App />);
+  await screen.findByRole('region', { name: 'two' });
+  await expandAll();
   expect(await screen.findByRole('link', { name: /two #2 Second/ })).toBeInTheDocument();
 });
 
@@ -166,7 +189,9 @@ test('each kind of session shows its own title and how its last run ended', asyn
     sess('github:o/r#10', { state: 'idle', title: 'Review pull request o/r#10 (label quack:review). Title: feat(v1): Sleeper waivers job', ...ran() }),
   ] };
   mountAt('#/sessions', false);
-  const row = async (name: RegExp) => within(await screen.findByRole('link', { name }));
+  await screen.findByRole('region', { name: 'r' });
+  await expandAll();
+  const row = async (name: RegExp) => within((await screen.findAllByRole('link', { name }))[0]!);
   expect((await row(/#7 Fix the cache/)).getByText('Reviewing')).toBeInTheDocument();
   expect((await row(/#8 Add retries/)).getByText('Reviewed')).toBeInTheDocument();
   expect((await row(/#9 Drop the flag/)).getByText('Not reviewed yet')).toBeInTheDocument();
@@ -189,6 +214,7 @@ test('search and the filters narrow the list on the server, by q', async () => {
   routes[listed('sessions', `${ACTIVE} AND sandbox*`)] = { sessions: [sandboxes] };
   routes[listed('sessions', `${ACTIVE} AND key:github\\:*`)] = { sessions: [flake] };
   render(<App />);
+  await expandScope('untagged');
   await screen.findByRole('link', { name: /Fix the flake/ });
   typeQuickly(screen.getByRole('searchbox', { name: 'Search sessions' }), 'sandbox');
   await waitFor(() => expect(screen.queryByRole('link', { name: /Fix the flake/ })).toBeNull());
@@ -223,6 +249,7 @@ test('quick typing sends one search request, after the pause, and clearing shows
 test('selecting a session opens it in the main pane and marks its row', async () => {
   routes['GET /sessions'] = { sessions: [sess('ui:u1', { title: 'Fix the flake' })] };
   render(<App />);
+  await expandScope('untagged');
   await userEvent.click(await screen.findByRole('link', { name: /Fix the flake/ }));
   expect(await screen.findByRole('heading', { name: 'Fix the flake' })).toBeInTheDocument();
   expect(FakeSocket.all[0]!.url).toMatch(/\/sessions\/ui%3Au1\/ws$/);
@@ -332,6 +359,7 @@ test('archived sessions leave the list and Home, and the Archived filter shows t
   routes['GET /sessions'] = { sessions: [trip, sess('ui:u2', { title: 'Other' })] };
   routes[listed('sessions', 'state:archived')] = { sessions: [trip] };
   render(<App />);
+  await expandScope('untagged');
   await screen.findByRole('link', { name: /Other/ });
   expect(screen.queryByRole('link', { name: /Plan the trip/ })).toBeNull();
   expect(screen.queryByRole('region', { name: 'Running' })).toBeNull();
@@ -430,6 +458,7 @@ test('session rows show their spend from the cost in micros: dollars when priced
   const usd = (amountMicros: string) => ({ currencyCode: 'USD', amountMicros });
   routes['GET /sessions'] = { sessions: [sess('gh:1', { title: 'Priced', cost: usd('420000'), tokens: tokens(9000) }), sess('gh:2', { title: 'Unpriced', cost: usd('0'), tokens: tokens(12000) }), sess('gh:3', { title: 'Fresh', cost: usd('0'), tokens: tokens(0) })] };
   render(<App />);
+  await expandScope('untagged');
   const row = (name: RegExp) => screen.getByRole('link', { name }).parentElement!;
   await screen.findByRole('link', { name: /Priced/ });
   expect(row(/Priced/)).toHaveTextContent('$0.42');
@@ -450,6 +479,7 @@ test('the session menu runs from harmless to destructive', async () => {
 test('a contract session reads its own title and its last run on its row, and the same title in its header', async () => {
   routes['GET /sessions'] = { sessions: [sess('contracts:c2', { title: 'Roster API', ...ran() })] };
   const { unmount } = mountAt('#/sessions', false);
+  await expandScope('untagged');
   const row = await screen.findByRole('link', { name: /Roster API/ });
   expect(row).toHaveTextContent('Draft ready');
   unmount();

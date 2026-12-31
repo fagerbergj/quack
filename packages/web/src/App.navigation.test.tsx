@@ -113,7 +113,7 @@ test('below lg the session pane fills the visual viewport and hides the mobile b
 test('#/sessions is the session list on a phone', async () => {
   routes['GET /sessions'] = { sessions: [sess('gh:3', { title: 'Old work' })] };
   mountAt('#/sessions', false);
-  expect(await screen.findByRole('region', { name: 'Chats' })).toBeInTheDocument();
+  expect(await screen.findByRole('region', { name: 'untagged' })).toBeInTheDocument();
   expect(screen.queryByRole('textbox', { name: 'What do you need?' })).toBeNull();
 });
 
