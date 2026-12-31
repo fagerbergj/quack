@@ -2,7 +2,11 @@ import { isPlainObject, minTrust, submitToSession, type App, type AppContext, ty
 import { defaultLinkKey, eventVars, matchesEvent, renderStrictTemplate, renderTemplate } from './events.ts';
 import { createAutomationsRouter, sweepAutoArchive, sweepIdleRetention } from './http-routes.ts';
 import { between, expiry, type ActionParams, type Automation, type RunNowResult } from './automation.ts';
-import { archiveSessionAction, attachIssueTicket, listSessionsForMcp, organizeSessionsForMcp, syncIssueTicketLifecycle } from './sessions-lifecycle.ts';
+import {
+  applyDeterministicTriage, archiveSessionAction, attachIssueTicket, listSessionsForMcp, organizeSessionsForMcp,
+  runAiTriageSuggestions, syncIssueTicketLifecycle, type SessionWireSummary,
+} from './sessions-lifecycle.ts';
+import type { TriageLabelSuggestion } from './triage.ts';
 import { openAutomationsStore, PENDING_TTL_MS, type AutomationRow, type PauseState, type PendingTrigger } from './store.ts';
 
 export type ServiceConfig = {
@@ -11,6 +15,8 @@ export type ServiceConfig = {
   distributorToken?: string;
   retentionSweep?: boolean;
   autoArchive?: boolean;
+  aiTriage?: boolean;
+  suggestLabels?: (session: SessionWireSummary) => Promise<TriageLabelSuggestion[]>;
   jobs?: Record<string, Omit<Automation, 'id'>>;
   subscribe?: AppContext['subscribe'];
   invokeAction?: AppContext['invokeAction'];
@@ -166,7 +172,10 @@ export function createAutomationsService(config: ServiceConfig): App & {
       if (!store.deletePending(item.id)) return;
       store.updateRunStatus(item.triggerId, dedupeKey, 'fired', atIso, { sessionKey: submission.key, title: submission.title, durationMs });
       if (roundKey) store.incrementRound(item.triggerId, roundKey, atIso);
-      if (payload.event) await attachIssueTicket(sessionClient, submission.key, payload.event);
+      if (payload.event) {
+        await attachIssueTicket(sessionClient, submission.key, payload.event);
+        await applyDeterministicTriage(sessionClient, submission.key, payload.event);
+      }
     } else if (res.status < 500 && !(await isRetryableConflict(res))) {
       if (!store.deletePending(item.id)) return;
       store.updateRunStatus(item.triggerId, dedupeKey, 'dropped', atIso, { sessionKey: submission.key, title: submission.title, detail: `HTTP ${res.status}`, durationMs });
@@ -322,6 +331,7 @@ export function createAutomationsService(config: ServiceConfig): App & {
     const submission = buildTriggerSubmission(s, targetKey, dedupeKey, scopedVars, event.trust);
     if (paused) {
       await attachIssueTicket(sessionClient, submission.key, event);
+      await applyDeterministicTriage(sessionClient, submission.key, event);
       return enqueuePausedTrigger(
         s, submission.key, dedupeKey,
         { submission, dedupeKey, ...(roundKey && { roundKey }), ...(event.type.startsWith('github.issue.') && { event }) },
@@ -329,7 +339,10 @@ export function createAutomationsService(config: ServiceConfig): App & {
       );
     }
     const outcome = await submitOrQueueTrigger(s, submission, dedupeKey, roundKey, out);
-    if (outcome === 'fired' || outcome === 'queued') await attachIssueTicket(sessionClient, submission.key, event);
+    if (outcome === 'fired' || outcome === 'queued') {
+      await attachIssueTicket(sessionClient, submission.key, event);
+      await applyDeterministicTriage(sessionClient, submission.key, event);
+    }
   }
 
   function autoLinkDeliveredPr(session: string, event: LoopEvent) {
@@ -350,8 +363,14 @@ export function createAutomationsService(config: ServiceConfig): App & {
 
   async function dispatchEventInner(session: string, event: LoopEvent): Promise<EventDispatchResult> {
     autoLinkDeliveredPr(session, event);
-    // Passive catalog state sync (no agent runs); intentionally stays active while automations are paused.
-    await syncIssueTicketLifecycle(sessionClient, event).catch((err) => console.error(`automations: issue sync failed on ${event.type}: ${(err as Error).message}`));
+    const dataObj = isPlainObject(event.data) ? event.data : {};
+    const linkKey = defaultLinkKey(event.type, dataObj);
+    const linkedSession = linkKey ? store.getLink(linkKey)?.sessionKey : undefined;
+    // Passive deterministic triage & lifecycle sync (no agent runs); intentionally stays active while paused.
+    if (session && (event.type === 'session.created' || event.type === 'artifact.delivered')) {
+      await applyDeterministicTriage(sessionClient, session, event).catch((err) => console.error(`automations: triage failed on ${event.type}: ${(err as Error).message}`));
+    }
+    await syncIssueTicketLifecycle(sessionClient, event, linkedSession).catch((err) => console.error(`automations: issue sync failed on ${event.type}: ${(err as Error).message}`));
     const paused = store.getPauseState().paused;
     if (!paused && event.type === 'run.ended' && session) await drainPending(session);
     const out = emptyDispatch();
@@ -478,10 +497,21 @@ export function createAutomationsService(config: ServiceConfig): App & {
     return track(p);
   }
 
+  let aiTriageEnabled = config.aiTriage ?? store.getAiTriage() ?? false;
+  const getAiTriage = () => aiTriageEnabled;
+  const setAiTriage = (enabled: boolean) => {
+    aiTriageEnabled = enabled;
+    store.setAiTriage(enabled);
+    return aiTriageEnabled;
+  };
+  const suggestSessionLabels = (sessionKey: string) =>
+    runAiTriageSuggestions(sessionClient, sessionKey, { aiTriageEnabled, suggestLabels: config.suggestLabels });
+
   const handle = createAutomationsRouter({
     store, manifests: config.manifests, now, dispatchEvent, pause, resume, runNow,
     listSessions: (args) => listSessionsForMcp(sessionClient, args),
     organizeSessions: (args) => organizeSessionsForMcp(sessionClient, args),
+    getAiTriage, setAiTriage, suggestSessionLabels,
   });
   let timer: NodeJS.Timeout | undefined;
   const loop = (): Promise<void> =>

@@ -1,10 +1,10 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
-  badRequest, createMcpHandler, isPlainObject, methodNotAllowed, PageError, pageCursor, safeDecode,
+  badRequest, createMcpHandler, isPlainObject, isSessionKey, methodNotAllowed, PageError, pageCursor, safeDecode,
   sendError, sendProblem, serviceHttp, unprocessable, type DomainEvent, type ExtensionManifest, type LoopEvent,
 } from '@quack/sdk';
 import { AUTOMATION_FIELDS, nextAfter, parseScalarParams, validate, type ActionParams, type Automation, type EventTrigger, type RunNowResult } from './automation.ts';
-import type { McpToolResult } from './sessions-lifecycle.ts';
+import type { AiTriageResult, McpToolResult } from './sessions-lifecycle.ts';
 import { PENDING_TTL_MS, type AutomationRow, type AutomationsStore, type PauseState, type PendingTrigger, type RunsCursor } from './store.ts';
 import { automationsMcpTools } from './tools.ts';
 
@@ -205,8 +205,11 @@ export function createAutomationsRouter(deps: {
   runNow: (id: string, overrideParams?: ActionParams) => Promise<RunNowResult>;
   listSessions: (args: Record<string, unknown>) => Promise<McpToolResult>;
   organizeSessions: (args: Record<string, unknown>) => Promise<McpToolResult>;
+  getAiTriage: () => boolean;
+  setAiTriage: (enabled: boolean) => boolean;
+  suggestSessionLabels: (sessionKey: string) => Promise<AiTriageResult>;
 }) {
-  const { store, manifests, now, dispatchEvent, pause, resume, runNow, listSessions, organizeSessions } = deps;
+  const { store, manifests, now, dispatchEvent, pause, resume, runNow, listSessions, organizeSessions, getAiTriage, setAiTriage, suggestSessionLabels } = deps;
 
   const view = (r: AutomationRow) => {
     const s = JSON.parse(r.def) as Automation;
@@ -344,6 +347,24 @@ export function createAutomationsRouter(deps: {
     return send(res, 200, result), true;
   }
 
+  async function handleTriageRoute(method: string, url: URL, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+    if (url.pathname === '/triage') {
+      if (method === 'GET') return send(res, 200, { aiTriage: getAiTriage() }), true;
+      if (method !== 'PUT') return methodNotAllowed(res, 'GET, PUT'), true;
+      const b = await http.jsonObject(req);
+      if (typeof b.aiTriage !== 'boolean') throw badRequest('aiTriage must be a boolean');
+      return send(res, 200, { aiTriage: setAiTriage(b.aiTriage) }), true;
+    }
+    if (url.pathname === '/triage/suggest') {
+      if (method !== 'POST') return methodNotAllowed(res, 'POST'), true;
+      const b = await http.jsonObject(req);
+      const key = typeof b.sessionKey === 'string' ? b.sessionKey.trim() : '';
+      if (!key || !isSessionKey(key)) throw badRequest('sessionKey must be a valid session key');
+      return send(res, 200, await suggestSessionLabels(key)), true;
+    }
+    return false;
+  }
+
   async function handleAuxRoute(method: string, url: URL, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
     const simple: Record<string, [string, () => unknown]> = {
       '/state': ['GET', () => store.getPauseState()],
@@ -355,6 +376,7 @@ export function createAutomationsRouter(deps: {
     if (hit) return method === hit[0] ? (send(res, 200, hit[1]()), true) : (methodNotAllowed(res, hit[0]), true);
     if (url.pathname === '/pause') return handlePause(method, req, res);
     if (url.pathname === '/events') return handleEventPost(method, req, res);
+    if (await handleTriageRoute(method, url, req, res)) return true;
     return (await handleLinkRoute(method, url, req, res)) || handleRoundRoute(method, url, res) || handlePendingRoute(method, url, res);
   }
 

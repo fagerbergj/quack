@@ -371,7 +371,64 @@ test('PATCH /sessions/:key updates and clears thread metadata, validates inputs,
     { expectedDeliverables: ['x'.repeat(81)] },
     { expectedDeliverables: Array.from({ length: 21 }, (_, i) => `k${i}`) },
     { expectedDeliverables: [{ kind: 'a', deliveredAt: 'nope' }] },
+    { expectedDeliverables: [{ kind: 'github.pr', url: 'javascript:alert(1)' }] },
+    { expectedDeliverables: [{ kind: 'github.pr', url: 'ftp://example.com/pr/1' }] },
+    { expectedDeliverables: [{ kind: 'github.pr', status: 'invalid' }] },
+    { expectedDeliverables: [{ kind: 'github.pr', ref: 'x'.repeat(161) }] },
+    { labels: 'quack/prs' },
+    { labels: ['bad label with spaces'] },
+    { labels: ['bad!char'] },
+    { labels: ['x'.repeat(81)] },
+    { labels: ['///'] },
+    { labels: Array.from({ length: 21 }, (_, i) => `lbl/${i}`) },
+    { labels: [{ path: 'quack/prs', source: 'bot' }] },
+    { labelSuggestions: Array.from({ length: 6 }, (_, i) => ({ path: `s/${i}`, reason: 'ok' })) },
+    { labelSuggestions: [{ path: 'quack/prs', reason: '' }] },
+    { labelSuggestions: [{ path: 'bad path!', reason: 'ok' }] },
+    { dismissedLabels: ['bad path!'] },
   ]) {
     assert.equal((await call('PATCH', path, { body: bad })).status, 400, JSON.stringify(bad));
   }
+});
+
+test('PATCH /sessions/:key handles labels, labelSuggestions, dismissedLabels, widened deliverables, and label: hierarchy queries', async () => {
+  const p1 = `/sessions/${k('sleeper:platinum:1')}`;
+  const p2 = `/sessions/${k('sleeper:platinum:2')}`;
+  const p3 = `/sessions/${k('review:monorepo')}`;
+
+  const r1 = await call('PATCH', p1, {
+    body: {
+      labels: ['  Quack//PRs/ ', { path: 'Home-Server/Ops', source: 'rule', rule: 'key' }],
+      labelSuggestions: [{ path: 'Quack/Docs', reason: 'edits markdown files' }],
+      dismissedLabels: ['Old/Label'],
+      expectedDeliverables: [
+        'review.report',
+        { kind: 'github.pr', ref: 'acme/quack#12', url: 'https://github.com/acme/quack/pull/12', status: 'open' },
+      ],
+    },
+  });
+  assert.equal(r1.status, 200);
+  assert.deepEqual(r1.body.labels, [
+    { path: 'quack/prs', source: 'user', locked: true },
+    { path: 'home-server/ops', source: 'rule', rule: 'key' },
+  ]);
+  assert.deepEqual(r1.body.labelSuggestions, [{ path: 'quack/docs', reason: 'edits markdown files' }]);
+  assert.deepEqual(r1.body.dismissedLabels, ['old/label']);
+  assert.deepEqual(r1.body.expectedDeliverables, [
+    { kind: 'review.report' },
+    { kind: 'github.pr', ref: 'acme/quack#12', url: 'https://github.com/acme/quack/pull/12', status: 'open' },
+  ]);
+
+  assert.equal((await call('PATCH', p2, { body: { labels: ['quack'] } })).status, 200);
+  assert.equal((await call('PATCH', p3, { body: { labels: ['quack2/prs'] } })).status, 200);
+
+  const qQuack = await call('GET', `/sessions?q=${encodeURIComponent('label:quack')}`);
+  assert.deepEqual((qQuack.body.sessions as Array<{ key: string }>).map((s) => s.key).sort(), ['sleeper:platinum:1', 'sleeper:platinum:2']);
+
+  const qPrs = await call('GET', `/sessions?q=${encodeURIComponent('label:quack/prs')}`);
+  assert.deepEqual((qPrs.body.sessions as Array<{ key: string }>).map((s) => s.key), ['sleeper:platinum:1']);
+
+  const cleared = await call('PATCH', p1, { body: { labels: null, labelSuggestions: null, dismissedLabels: null } });
+  assert.equal(cleared.status, 200);
+  assert.deepEqual([cleared.body.labels, cleared.body.labelSuggestions, cleared.body.dismissedLabels], [undefined, undefined, undefined]);
 });

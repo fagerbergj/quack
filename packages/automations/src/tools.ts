@@ -91,11 +91,11 @@ export const AUTOMATIONS_MCP_INFO: readonly McpToolInfo[] = [
   },
   {
     name: 'sessions_list',
-    description: 'List sessions with compact organization metadata (key, title, state, group, pinned, snoozedUntil, ticket, expectedDeliverables, pendingAsks, lastActivity).',
+    description: 'List sessions with compact organization metadata (key, title, state, group, pinned, snoozedUntil, ticket, expectedDeliverables, labels, labelSuggestions, pendingAsks, lastActivity).',
     inputSchema: {
       type: 'object',
       properties: {
-        q: { type: 'string', description: 'Optional catalog query (e.g. "-state:archived", "pinned:true", "group:\\"Web UI\\"")' },
+        q: { type: 'string', description: 'Optional catalog query (e.g. "-state:archived", "pinned:true", "label:quack", "label:quack/prs")' },
         limit: { type: 'number', description: 'Maximum sessions to return (1-100, default 50)' },
       },
       additionalProperties: true,
@@ -104,7 +104,7 @@ export const AUTOMATIONS_MCP_INFO: readonly McpToolInfo[] = [
   },
   {
     name: 'sessions_organize',
-    description: 'Batch-organize up to 50 sessions (archive, unarchive, group, pin/unpin, snooze, link ticket, or set expected deliverables).',
+    description: 'Batch-organize up to 50 sessions (archive, unarchive, group, labels, pin/unpin, snooze, link ticket, or set expected deliverables).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -118,10 +118,11 @@ export const AUTOMATIONS_MCP_INFO: readonly McpToolInfo[] = [
               archive: { type: 'boolean', description: 'Set true to archive (mutually exclusive with unarchive)' },
               unarchive: { type: 'boolean', description: 'Set true to unarchive (mutually exclusive with archive)' },
               group: { type: ['string', 'null'], description: 'Group name (<= 60 chars) or null/"" to clear' },
+              labels: { type: ['array', 'null'], description: 'Hierarchical label paths or { path, source?, rule?, locked? } objects, or null to clear' },
               pinned: { type: 'boolean', description: 'Pin or unpin the session' },
               snoozedUntil: { type: ['string', 'null'], description: 'ISO-8601 snooze timestamp or null to clear' },
               ticket: { type: ['object', 'null'], description: 'Linked ticket { ref, url? } or null to clear' },
-              expectedDeliverables: { type: ['array', 'null'], description: 'Expected deliverable kinds or { kind, deliveredAt? }, or null to clear' },
+              expectedDeliverables: { type: ['array', 'null'], description: 'Expected deliverable kinds or { kind, ref?, url?, status?, deliveredAt? }, or null to clear' },
             },
             required: ['key'],
             additionalProperties: false,

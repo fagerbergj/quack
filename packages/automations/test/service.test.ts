@@ -513,7 +513,7 @@ test('artifact.delivered for github.pr automatically registers pr:<repo>#<num> -
   const { svc } = h.start({
     now: () => new Date('2026-12-12T00:00:00Z'),
     fetch: (async (url: string, init?: RequestInit) => {
-      sent.push({ url, body: JSON.parse(typeof init?.body === 'string' ? init.body : '{}') });
+      if (url.includes('/invocations')) sent.push({ url, body: JSON.parse(typeof init?.body === 'string' ? init.body : '{}') });
       return jsonRes({}, 202);
     }) as typeof fetch,
     jobs: {
@@ -537,7 +537,7 @@ test('event match supports array-contains and templates agent with effective tru
   const sent: string[] = [];
   const { svc } = h.start({
     now: () => new Date('2026-12-12T00:00:00Z'),
-    fetch: (async (url: string) => (sent.push(url), jsonRes({}, 202))) as typeof fetch,
+    fetch: (async (url: string) => (url.includes('/invocations') && sent.push(url), jsonRes({}, 202))) as typeof fetch,
     jobs: {
       'pr-sync': { agent: 'quack.{{trust}}', on: { event: 'github.pr.synchronize', match: { labels: 'quack:review' } }, sessionKey: 'github:{{fullRepo}}#{{number}}', input: 'Re-review {{headSha}}' },
       'clamped-public': { agent: 'quack.{{trust}}', trust: 'public', on: { event: 'github.pr.labeled', match: { label: 'quack:review' } }, sessionKey: 'github:{{fullRepo}}#{{number}}', input: 'Review {{headSha}}' },
@@ -581,6 +581,7 @@ test('queued pending triggers expire after 6 hours instead of retrying forever',
   const { svc } = h.start({
     now: () => clock,
     fetch: (async (url: string) => {
+      if (!url.includes('/invocations')) return jsonRes({}, 404);
       sent.push(url);
       return status === 409 ? new Response('session is mid-run', { status: 409 }) : jsonRes({}, 202);
     }) as typeof fetch,

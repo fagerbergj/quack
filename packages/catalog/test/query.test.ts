@@ -56,6 +56,12 @@ test('values are typed by their field: micros past 2^53 stay exact, dates become
   assert.deepEqual(parseQuery('sessions', 'snoozedUntil:>"2026-11-01T00:00:00Z"'), { kind: 'compare', field: 'snoozedUntil', op: 'gt', value: Date.parse('2026-11-01T00:00:00Z') });
   assert.deepEqual(parseQuery('sessions', 'ticket.ref:"github.issue:owner/repo#123"'), { kind: 'match', field: 'ticket.ref', value: 'github.issue:owner/repo#123' });
   assert.deepEqual(parseQuery('sessions', q`ticket.ref:github.issue\:*`), { kind: 'prefix', field: 'ticket.ref', value: 'github.issue:' });
+  assert.deepEqual(parseQuery('sessions', 'label:quack'), { kind: 'match', field: 'label', value: 'quack' });
+  assert.deepEqual(parseQuery('sessions', 'label:quack/prs'), { kind: 'match', field: 'label', value: 'quack/prs' });
+  assert.deepEqual(parseQuery('sessions', 'label:"quack/prs"'), { kind: 'match', field: 'label', value: 'quack/prs' });
+  assert.deepEqual(parseQuery('sessions', q`label:quack\/prs`), { kind: 'match', field: 'label', value: 'quack/prs' });
+  assert.deepEqual(parseQuery('sessions', '-label:quack/prs'), { kind: 'not', term: { kind: 'match', field: 'label', value: 'quack/prs' } });
+  assert.deepEqual(parseQuery('sessions', 'label:quack/*'), { kind: 'prefix', field: 'label', value: 'quack/' });
 });
 
 test('bare terms and phrases are full text, with wildcards marked', () => {

@@ -1,4 +1,12 @@
-import { isPlainObject, isSessionKey, type LoopEvent, type TriggerActionResult } from '@quack/sdk';
+import {
+  DELIVERABLE_KIND_MAX, DELIVERABLE_REF_MAX, DELIVERABLE_URL_MAX, DELIVERABLES_MAX, isDeliverableStatus,
+  isHttpUrl, isLabelSource, isPlainObject, isSessionKey, LABEL_RULE_MAX, LABELS_MAX, normalizeLabelPath,
+  type LoopEvent, type TriggerActionResult,
+} from '@quack/sdk';
+import {
+  deriveDeterministicTriage, filterLabelSuggestions, isDeliverableResolved, isRoutineLabelPath,
+  mergeDeliverables, mergeLabels, type TriageDeliverable, type TriageLabel, type TriageLabelSuggestion,
+} from './triage.ts';
 
 const HOUR_MS = 3_600_000;
 const ISO_TS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
@@ -8,8 +16,6 @@ const LIST_MAX_LIMIT = 100;
 const GROUP_MAX = 60;
 const TICKET_REF_MAX = 160;
 const TICKET_URL_MAX = 500;
-const DELIVERABLE_KIND_MAX = 80;
-const DELIVERABLES_MAX = 20;
 
 const STANDING_PREFIXES = [
   'home:', 'briefing:', 'inbox:', 'news:', 'homelab:updates',
@@ -18,7 +24,7 @@ const STANDING_PREFIXES = [
 
 const EPHEMERAL_PREFIXES = ['github:', 'dependabot-alert:', 'sleeper:', 'homelab:alerts:'] as const;
 
-const ORGANIZE_FIELDS = new Set(['key', 'archive', 'unarchive', 'group', 'pinned', 'snoozedUntil', 'ticket', 'expectedDeliverables']);
+const ORGANIZE_FIELDS = new Set(['key', 'archive', 'unarchive', 'group', 'labels', 'pinned', 'snoozedUntil', 'ticket', 'expectedDeliverables']);
 
 export type SessionClientOpts = {
   distributorUrl: string;
@@ -34,9 +40,19 @@ export type SessionWireSummary = {
   pinned?: boolean;
   snoozedUntil?: string;
   ticket?: { ref: string; url?: string };
-  expectedDeliverables?: Array<{ kind: string; deliveredAt?: string }>;
+  expectedDeliverables?: TriageDeliverable[];
+  labels?: TriageLabel[];
+  labelSuggestions?: TriageLabelSuggestion[];
+  dismissedLabels?: string[];
   pendingAsks?: number;
   lastActivity: string;
+};
+
+export type AiTriageResult = {
+  applied: boolean;
+  skipped?: boolean;
+  reason?: string;
+  suggestions?: TriageLabelSuggestion[];
 };
 
 export type AutoArchiveSweepResult = {
@@ -94,32 +110,36 @@ function isStandingSession(key: string): boolean {
   return STANDING_PREFIXES.some((p) => (p.endsWith(':') ? key.startsWith(p) : key === p || key.startsWith(`${p}:`)));
 }
 
+function isRoutineSession(s: Pick<SessionWireSummary, 'key' | 'labels'>): boolean {
+  return isStandingSession(s.key) || (s.labels ?? []).some((l) => isRoutineLabelPath(l.path));
+}
+
 function isEphemeralSession(key: string): boolean {
   return EPHEMERAL_PREFIXES.some((p) => key.startsWith(p));
 }
 
-function allDeliverablesCompletedAt(s: SessionWireSummary): number | undefined {
+function allDeliverablesCompletedAt(s: SessionWireSummary, fallbackMs: number): number | undefined {
   const list = s.expectedDeliverables;
   if (!Array.isArray(list) || list.length === 0) return undefined;
   let maxMs = -Infinity;
   for (const d of list) {
-    if (typeof d.deliveredAt !== 'string') return undefined;
-    const ms = Date.parse(d.deliveredAt);
-    if (Number.isNaN(ms)) return undefined;
-    if (ms > maxMs) maxMs = ms;
+    if (!isDeliverableResolved(d)) return undefined;
+    const ms = typeof d.deliveredAt === 'string' ? Date.parse(d.deliveredAt) : NaN;
+    const resolvedAt = Number.isNaN(ms) ? fallbackMs : ms;
+    if (resolvedAt > maxMs) maxMs = resolvedAt;
   }
-  return maxMs;
+  return maxMs === -Infinity ? undefined : maxMs;
 }
 
 function hasIncompleteDeliverables(s: SessionWireSummary): boolean {
-  return Array.isArray(s.expectedDeliverables) && s.expectedDeliverables.some((d) => typeof d.deliveredAt !== 'string' || Number.isNaN(Date.parse(d.deliveredAt)));
+  return Array.isArray(s.expectedDeliverables) && s.expectedDeliverables.some((d) => !isDeliverableResolved(d));
 }
 
 function shouldAutoArchive(s: SessionWireSummary, nowMs: number, ephemeralIdleMs: number, deliverableGraceMs: number): boolean {
   if (s.state === 'running' || s.state === 'archived' || s.pinned === true || (s.pendingAsks ?? 0) > 0) return false;
-  if (isStandingSession(s.key) || s.group) return false;
+  if (isRoutineSession(s) || s.group) return false;
   const lastActivityMs = Date.parse(s.lastActivity);
-  const completedAt = allDeliverablesCompletedAt(s);
+  const completedAt = allDeliverablesCompletedAt(s, Number.isNaN(lastActivityMs) ? 0 : lastActivityMs);
   if (completedAt !== undefined) {
     const refMs = Math.max(Number.isNaN(lastActivityMs) ? 0 : lastActivityMs, completedAt);
     return nowMs - refMs >= deliverableGraceMs;
@@ -203,40 +223,150 @@ async function collectIssueCandidates(opts: SessionClientOpts, fullRepo: string,
   return [...byKey.values()];
 }
 
-async function syncPrReviewLifecycle(opts: SessionClientOpts, event: LoopEvent): Promise<void> {
-  const info = issueRefOf(event.data);
-  if (!info) return;
-  const key = `github:${info.fullRepo}#${info.number}`;
-  const found = await fetchSession(opts, key).catch(() => null);
+const canAutoArchiveDeliverables = (s: SessionWireSummary) =>
+  s.state !== 'running' && s.state !== 'archived' && s.pinned !== true && !s.group && (s.pendingAsks ?? 0) === 0 && !isRoutineSession(s);
+
+const matchesDeliverable = (d: TriageDeliverable, kind: string, ref: string) =>
+  d.kind === kind && (d.ref === ref || d.ref === `${kind}:${ref}`);
+
+/** Applies deterministic key/event triage to a session while preserving user/locked/dismissed labels. */
+export async function applyDeterministicTriage(opts: SessionClientOpts, sessionKey: string, event?: LoopEvent): Promise<void> {
+  if (!sessionKey) return;
+  const derived = deriveDeterministicTriage({ sessionKey, ...(event && { event }) });
+  if (!derived.labels.length && !derived.deliverables.length) return;
+  const found = await fetchSession(opts, sessionKey).catch(() => null);
   const s = found?.session;
   if (!s) return;
-  if (event.type === 'github.pr.reopened') {
-    if (s.state === 'archived') await patchSession(opts, key, { state: 'stopped' }).catch(() => {});
-    return;
-  }
-  if (s.state === 'running' || s.state === 'archived' || s.pinned === true || (s.pendingAsks ?? 0) > 0) return;
-  if (s.group || s.ticket || hasIncompleteDeliverables(s)) return;
-  await patchSession(opts, key, { state: 'archived' }).catch(() => {});
+  const labels = mergeLabels(s.labels, derived.labels, s.dismissedLabels);
+  const deliverables = mergeDeliverables(s.expectedDeliverables, derived.deliverables);
+  const patch: Record<string, unknown> = {
+    ...(labels.changed && { labels: labels.labels }),
+    ...(deliverables.changed && { expectedDeliverables: deliverables.deliverables }),
+  };
+  if (Object.keys(patch).length) await patchSession(opts, sessionKey, patch).catch(() => {});
 }
 
-/** Syncs issue-linked sessions on `github.issue.closed`/`reopened` and 1:1 PR review sessions (`github:<repo>#<num>`) on `github.pr.closed`/`reopened`. */
-export async function syncIssueTicketLifecycle(opts: SessionClientOpts, event: LoopEvent): Promise<void> {
-  if (event.type === 'github.pr.closed' || event.type === 'github.pr.reopened') {
-    await syncPrReviewLifecycle(opts, event);
-    return;
+/** Runs opt-in AI label suggestions ONLY when enabled; writes only labelSuggestions, never labels or archive state. */
+export async function runAiTriageSuggestions(
+  opts: SessionClientOpts,
+  sessionKey: string,
+  triage: { aiTriageEnabled: boolean; suggestLabels?: (session: SessionWireSummary) => Promise<TriageLabelSuggestion[]> },
+): Promise<AiTriageResult> {
+  if (!triage.aiTriageEnabled) return { applied: false, skipped: true, reason: 'aiTriage is disabled' };
+  if (!triage.suggestLabels) return { applied: false, skipped: true, reason: 'no AI triage suggester configured' };
+  const found = await fetchSession(opts, sessionKey).catch(() => null);
+  if (!found?.session) return { applied: false, skipped: true, reason: 'session not found' };
+  const raw = await triage.suggestLabels(found.session);
+  const suggestions = filterLabelSuggestions(raw, found.session.labels, found.session.dismissedLabels);
+  const res = await patchSession(opts, sessionKey, { labelSuggestions: suggestions.length ? suggestions : null });
+  return res.ok ? { applied: true, suggestions } : { applied: false, reason: res.detail ?? `HTTP ${res.status}` };
+}
+
+async function syncDeliverableClose(opts: SessionClientOpts, kind: string, ref: string, status: 'merged' | 'closed', atIso: string): Promise<Set<string>> {
+  const sessions = await listAllSessions(opts, '-state:archived').catch(() => []);
+  const handled = new Set<string>();
+  for (const s of sessions) {
+    if (!s.expectedDeliverables?.some((d) => matchesDeliverable(d, kind, ref))) continue;
+    handled.add(s.key);
+    const updated = s.expectedDeliverables.map((d) => (matchesDeliverable(d, kind, ref) ? { ...d, status, deliveredAt: atIso } : d));
+    const shouldArchive = updated.length > 0 && updated.every(isDeliverableResolved) && canAutoArchiveDeliverables(s);
+    await patchSession(opts, s.key, { expectedDeliverables: updated, ...(shouldArchive && { state: 'archived' }) }).catch(() => {});
   }
-  if (event.type !== 'github.issue.closed' && event.type !== 'github.issue.reopened') return;
+  return handled;
+}
+
+async function syncDeliverableReopen(opts: SessionClientOpts, kind: string, ref: string): Promise<Set<string>> {
+  const sessions = await listAllSessions(opts, '').catch(() => []);
+  const handled = new Set<string>();
+  for (const s of sessions) {
+    if (!s.expectedDeliverables?.some((d) => matchesDeliverable(d, kind, ref))) continue;
+    handled.add(s.key);
+    const updated = s.expectedDeliverables.map((d) => {
+      if (!matchesDeliverable(d, kind, ref)) return d;
+      const { deliveredAt: _drop, ...rest } = d;
+      return { ...rest, status: 'open' as const };
+    });
+    await patchSession(opts, s.key, { expectedDeliverables: updated, ...(s.state === 'archived' && { state: 'stopped' }) }).catch(() => {});
+  }
+  return handled;
+}
+
+async function syncPrReopened(opts: SessionClientOpts, ref: string, reviewKey: string, event: LoopEvent, linkedSession?: string): Promise<void> {
+  const handled = await syncDeliverableReopen(opts, 'github.pr', ref);
+  for (const key of new Set([linkedSession, reviewKey].filter((k): k is string => Boolean(k)))) {
+    await applyDeterministicTriage(opts, key, event);
+  }
+  if (handled.has(reviewKey)) return;
+  const found = await fetchSession(opts, reviewKey).catch(() => null);
+  if (found?.session?.state === 'archived') await patchSession(opts, reviewKey, { state: 'stopped' }).catch(() => {});
+}
+
+async function syncPrClosed(opts: SessionClientOpts, ref: string, reviewKey: string, event: LoopEvent): Promise<void> {
+  const merged = isPlainObject(event.data) && event.data.merged === true;
+  const atIso = new Date(event.at || Date.now()).toISOString();
+  const handled = await syncDeliverableClose(opts, 'github.pr', ref, merged ? 'merged' : 'closed', atIso);
+  if (handled.has(reviewKey)) return;
+  const found = await fetchSession(opts, reviewKey).catch(() => null);
+  const s = found?.session;
+  if (!s || !canAutoArchiveDeliverables(s) || s.ticket || hasIncompleteDeliverables(s)) return;
+  await patchSession(opts, reviewKey, { state: 'archived' }).catch(() => {});
+}
+
+async function syncPrReviewLifecycle(opts: SessionClientOpts, event: LoopEvent, linkedSession?: string): Promise<void> {
   const info = issueRefOf(event.data);
   if (!info) return;
+  const ref = `${info.fullRepo}#${info.number}`;
+  const reviewKey = `github:${ref}`;
+  if (event.type === 'github.pr.opened' || event.type === 'github.pr.synchronize') {
+    for (const key of new Set([linkedSession, reviewKey].filter((k): k is string => Boolean(k)))) {
+      await applyDeterministicTriage(opts, key, event);
+    }
+    return;
+  }
+  if (event.type === 'github.pr.reopened') return syncPrReopened(opts, ref, reviewKey, event, linkedSession);
+  return syncPrClosed(opts, ref, reviewKey, event);
+}
+
+async function syncIssueEvents(opts: SessionClientOpts, event: LoopEvent): Promise<void> {
+  const info = issueRefOf(event.data);
+  if (!info) return;
+  const ref = `${info.fullRepo}#${info.number}`;
+  if (event.type === 'github.issue.opened') {
+    const targets = await collectIssueCandidates(opts, info.fullRepo, info.number, info.ticketRef, false);
+    for (const s of targets) await applyDeterministicTriage(opts, s.key, event);
+    return;
+  }
   const reopening = event.type === 'github.issue.reopened';
+  const handled = reopening
+    ? await syncDeliverableReopen(opts, 'github.issue', ref)
+    : await syncDeliverableClose(opts, 'github.issue', ref, 'closed', new Date(event.at || Date.now()).toISOString());
   const candidates = await collectIssueCandidates(opts, info.fullRepo, info.number, info.ticketRef, reopening);
   for (const s of candidates) {
     if (reopening) {
-      if (s.state !== 'archived') continue;
-      await patchSession(opts, s.key, { state: 'stopped' }).catch(() => {});
-    } else {
-      if (s.state === 'running' || s.state === 'archived' || s.pinned === true || (s.pendingAsks ?? 0) > 0) continue;
+      await applyDeterministicTriage(opts, s.key, event);
+      if (!handled.has(s.key) && s.state === 'archived') await patchSession(opts, s.key, { state: 'stopped' }).catch(() => {});
+    } else if (!handled.has(s.key) && canAutoArchiveDeliverables(s) && !hasIncompleteDeliverables(s)) {
       await patchSession(opts, s.key, { state: 'archived' }).catch(() => {});
+    }
+  }
+}
+
+/** Syncs deliverables, deterministic labels, issue-linked sessions, and 1:1 PR review sessions on GitHub events. */
+export async function syncIssueTicketLifecycle(opts: SessionClientOpts, event: LoopEvent, linkedSession?: string): Promise<void> {
+  if (event.type === 'github.pr.opened' || event.type === 'github.pr.synchronize' || event.type === 'github.pr.closed' || event.type === 'github.pr.reopened') {
+    await syncPrReviewLifecycle(opts, event, linkedSession);
+    return;
+  }
+  if (event.type === 'github.issue.opened' || event.type === 'github.issue.closed' || event.type === 'github.issue.reopened') {
+    await syncIssueEvents(opts, event);
+    return;
+  }
+  if (event.type.startsWith('github.dependabot_alert.') || event.type === 'dependabot-alert') {
+    const info = issueRefOf(event.data);
+    if (!info) return;
+    const alertKey = `dependabot-alert:${info.fullRepo}#${info.number}`;
+    for (const key of new Set([linkedSession, alertKey].filter((k): k is string => Boolean(k)))) {
+      await applyDeterministicTriage(opts, key, event);
     }
   }
 }
@@ -261,6 +391,8 @@ function compactSession(s: SessionWireSummary): Record<string, unknown> {
     ...(s.snoozedUntil !== undefined && { snoozedUntil: s.snoozedUntil }),
     ...(s.ticket !== undefined && { ticket: s.ticket }),
     ...(s.expectedDeliverables !== undefined && { expectedDeliverables: s.expectedDeliverables }),
+    ...(s.labels !== undefined && { labels: s.labels }),
+    ...(s.labelSuggestions !== undefined && { labelSuggestions: s.labelSuggestions }),
     pendingAsks: s.pendingAsks ?? 0,
     lastActivity: s.lastActivity,
   };
@@ -306,6 +438,31 @@ function validateTicketInput(v: unknown, prefix: string): string | undefined {
   return undefined;
 }
 
+function validateDeliverableUrl(url: unknown, prefix: string): string | undefined {
+  if (url === undefined || url === null) return undefined;
+  if (typeof url !== 'string' || (url.trim() && !isHttpUrl(url, DELIVERABLE_URL_MAX))) {
+    return `${prefix}.expectedDeliverables.url must be an http(s) URL of at most ${DELIVERABLE_URL_MAX} characters`;
+  }
+  return undefined;
+}
+
+function validateDeliverableObject(item: Record<string, unknown>, prefix: string): string | undefined {
+  const kind = typeof item.kind === 'string' ? item.kind.trim() : '';
+  if (!kind || kind.length > DELIVERABLE_KIND_MAX) {
+    return `${prefix}.expectedDeliverables items must be a kind string or { kind, ref?, url?, status?, deliveredAt? }`;
+  }
+  if (item.ref !== undefined && item.ref !== null && (typeof item.ref !== 'string' || item.ref.trim().length > DELIVERABLE_REF_MAX)) {
+    return `${prefix}.expectedDeliverables.ref must be text of at most ${DELIVERABLE_REF_MAX} characters`;
+  }
+  const urlErr = validateDeliverableUrl(item.url, prefix);
+  if (urlErr) return urlErr;
+  if (item.status !== undefined && item.status !== null && !isDeliverableStatus(item.status)) {
+    return `${prefix}.expectedDeliverables.status must be open, merged, closed, or delivered`;
+  }
+  if (item.deliveredAt !== undefined && item.deliveredAt !== null) return validateIso(`${prefix}.expectedDeliverables.deliveredAt`, item.deliveredAt);
+  return undefined;
+}
+
 function validateDeliverablesInput(v: unknown, prefix: string): string | undefined {
   if (v === null) return undefined;
   if (!Array.isArray(v) || v.length > DELIVERABLES_MAX) return `${prefix}.expectedDeliverables must be an array of at most ${DELIVERABLES_MAX} items or null`;
@@ -314,13 +471,28 @@ function validateDeliverablesInput(v: unknown, prefix: string): string | undefin
       if (!item.trim() || item.trim().length > DELIVERABLE_KIND_MAX) return `${prefix}.expectedDeliverables item kind must be 1..${DELIVERABLE_KIND_MAX} chars`;
       continue;
     }
-    if (!isPlainObject(item) || typeof item.kind !== 'string' || !item.kind.trim() || item.kind.trim().length > DELIVERABLE_KIND_MAX) {
-      return `${prefix}.expectedDeliverables items must be a kind string or { kind, deliveredAt? }`;
-    }
-    if (item.deliveredAt !== undefined && item.deliveredAt !== null) {
-      const isoErr = validateIso(`${prefix}.expectedDeliverables.deliveredAt`, item.deliveredAt);
-      if (isoErr) return isoErr;
-    }
+    if (!isPlainObject(item)) return `${prefix}.expectedDeliverables items must be a kind string or { kind, ref?, url?, status?, deliveredAt? }`;
+    const err = validateDeliverableObject(item, prefix);
+    if (err) return err;
+  }
+  return undefined;
+}
+
+function validateLabelItem(item: unknown, prefix: string): string | undefined {
+  if (typeof item === 'string') return normalizeLabelPath(item) ? undefined : `${prefix}.labels items must be valid label paths`;
+  if (!isPlainObject(item) || !normalizeLabelPath(item.path)) return `${prefix}.labels items must be a path string or { path, source?, rule?, locked? }`;
+  if (item.source !== undefined && !isLabelSource(item.source)) return `${prefix}.labels.source must be rule, model, or user`;
+  if (item.rule !== undefined && (typeof item.rule !== 'string' || item.rule.trim().length > LABEL_RULE_MAX)) return `${prefix}.labels.rule is invalid`;
+  if (item.locked !== undefined && typeof item.locked !== 'boolean') return `${prefix}.labels.locked must be a boolean`;
+  return undefined;
+}
+
+function validateLabelsInput(v: unknown, prefix: string): string | undefined {
+  if (v === null) return undefined;
+  if (!Array.isArray(v) || v.length > LABELS_MAX) return `${prefix}.labels must be an array of at most ${LABELS_MAX} items or null`;
+  for (const item of v) {
+    const err = validateLabelItem(item, prefix);
+    if (err) return err;
   }
   return undefined;
 }
@@ -328,6 +500,10 @@ function validateDeliverablesInput(v: unknown, prefix: string): string | undefin
 function validateMetadataFields(item: Record<string, unknown>, prefix: string): string | undefined {
   if (item.group !== undefined && item.group !== null && (typeof item.group !== 'string' || item.group.trim().length > GROUP_MAX)) {
     return `${prefix}.group must be text of at most ${GROUP_MAX} characters or null`;
+  }
+  if (item.labels !== undefined) {
+    const err = validateLabelsInput(item.labels, prefix);
+    if (err) return err;
   }
   if (item.pinned !== undefined && typeof item.pinned !== 'boolean') return `${prefix}.pinned must be a boolean`;
   if (item.snoozedUntil !== undefined && item.snoozedUntil !== null) {
@@ -342,7 +518,7 @@ function validateMetadataFields(item: Record<string, unknown>, prefix: string): 
   return undefined;
 }
 
-const COPY_META_FIELDS = ['group', 'pinned', 'snoozedUntil', 'ticket', 'expectedDeliverables'] as const;
+const COPY_META_FIELDS = ['group', 'labels', 'pinned', 'snoozedUntil', 'ticket', 'expectedDeliverables'] as const;
 
 function validateArchiveFlags(raw: Record<string, unknown>, prefix: string): string | undefined {
   if (raw.archive !== undefined && typeof raw.archive !== 'boolean') return `${prefix}.archive must be a boolean`;
@@ -373,6 +549,15 @@ function parseOrganizeItem(raw: unknown, idx: number): { key: string; patch: Rec
   return { key, patch: buildOrganizePatch(raw) };
 }
 
+function hasRoutineLabels(labels: unknown): boolean {
+  if (!Array.isArray(labels)) return false;
+  return labels.some((l) => {
+    const raw = typeof l === 'string' ? l : (isPlainObject(l) ? l.path : undefined);
+    const path = normalizeLabelPath(raw);
+    return path !== undefined && isRoutineLabelPath(path);
+  });
+}
+
 async function archiveBlockReason(opts: SessionClientOpts, key: string, patch: Record<string, unknown>): Promise<string | undefined> {
   if (patch.state !== 'archived') return undefined;
   if (isStandingSession(key)) return 'protected standing session';
@@ -380,6 +565,7 @@ async function archiveBlockReason(opts: SessionClientOpts, key: string, patch: R
   if (!found || (found.status !== 200 && found.status !== 404)) return 'unable to verify session state';
   const s = found.session;
   if (!s) return found.status === 404 ? undefined : 'unable to verify session state';
+  if (hasRoutineLabels(patch.labels !== undefined ? patch.labels : s.labels)) return 'protected routine session';
   if (s.pinned === true && patch.pinned !== false) return 'pinned session';
   if (s.state === 'running') return 'running session';
   if ((s.pendingAsks ?? 0) > 0) return 'has pending asks';

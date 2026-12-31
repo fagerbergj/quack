@@ -155,6 +155,11 @@ export function openAutomationsStore(dbPath: string) {
     setPauseState: (state: PauseState) => setMeta('pause', JSON.stringify(state)),
     getResumedAt: () => getMeta('resumedAt'),
     setResumedAt: (atIso: string) => setMeta('resumedAt', atIso),
+    getAiTriage: (): boolean | undefined => {
+      const raw = getMeta('aiTriage');
+      return raw === null ? undefined : raw === 'true';
+    },
+    setAiTriage: (enabled: boolean) => setMeta('aiTriage', enabled ? 'true' : 'false'),
     close: () => db.close(),
   };
 }

@@ -78,6 +78,30 @@ function text(d: QueryDialect, table: Table, alias: string, n: Text): Fragment {
 
 const join = (parts: Fragment[], op: 'and' | 'or'): Fragment => ({ sql: `(${parts.map((p) => p.sql).join(` ${op} `)})`, params: parts.flatMap((p) => p.params) });
 
+function lowercaseLeaf(n: Leaf): Leaf {
+  switch (n.kind) {
+    case 'match': case 'compare': return { ...n, value: String(n.value).toLowerCase() };
+    case 'prefix': return { ...n, value: n.value.toLowerCase() };
+    case 'wildcard': return { ...n, pattern: n.pattern.toLowerCase() };
+    case 'range': return {
+      ...n,
+      ...(n.from && { from: { ...n.from, value: String(n.from.value).toLowerCase() } }),
+      ...(n.to && { to: { ...n.to, value: String(n.to.value).toLowerCase() } }),
+    };
+  }
+}
+
+function labelPredicate(d: QueryDialect, alias: string, n: Leaf): Fragment {
+  const lowered = lowercaseLeaf(n);
+  if (lowered.kind === 'match') {
+    const v = String(lowered.value);
+    // ASCII '/' (0x2F) is immediately followed by '0' (0x30), so [v/, v0) is an index-seekable descendant range.
+    return { sql: `${alias}.key in (select session from catalog_session_labels where path = ? or (path >= ? and path < ?))`, params: [v, `${v}/`, `${v}0`] };
+  }
+  const inner = leaf(d, 'path', lowered);
+  return { sql: `${alias}.key in (select session from catalog_session_labels where ${inner.sql})`, params: inner.params };
+}
+
 /** The WHERE fragment of one list; leaves inside NOT are coalesced to false so NOT keeps rows whose field is absent, while positive predicates stay index-seekable. */
 export function compileWhere(d: QueryDialect, table: Table, alias: string, n: Ast, underNot = false): Fragment {
   switch (n.kind) {
@@ -91,6 +115,10 @@ export function compileWhere(d: QueryDialect, table: Table, alias: string, n: As
       const f = text(d, table, alias, n);
       return underNot ? wrap(d, f) : f;
     }
+  }
+  if (table === 'sessions' && n.field === 'label') {
+    const f = labelPredicate(d, alias, n);
+    return underNot ? wrap(d, f) : f;
   }
   const col = COLUMNS[table][n.field];
   if (!col) throw new Error(`catalog: ${table} has no field ${n.field}; the core validates fields, so this is a core bug`);

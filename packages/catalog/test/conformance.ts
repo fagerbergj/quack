@@ -94,6 +94,8 @@ export async function corpus(catalog: Catalog): Promise<string[]> {
     if (i % 3 === 0) await catalog.updateMetadata(key, { group: i % 6 === 0 ? 'Web UI' : 'Infra', pinned: i % 6 === 0 });
     if (i % 5 === 0) await catalog.updateMetadata(key, { snoozedUntil: T0 + 3_600_000 * (i + 1) });
     if (i % 4 === 1) await catalog.updateMetadata(key, { ticket: { ref: `github.issue:acme/app#${i}`, url: `https://github.com/acme/app/issues/${i}` } });
+    if (i % 4 === 0) await catalog.updateMetadata(key, { labels: [{ path: i % 8 === 0 ? 'quack' : 'quack/prs', source: 'rule', rule: 'corpus' }] });
+    if (i % 4 === 2) await catalog.updateMetadata(key, { labels: [{ path: 'quack2/prs', source: 'user', locked: true }, { path: 'home-server/ops', source: 'rule' }] });
   }));
   return keys;
 }
@@ -297,6 +299,8 @@ export function conformance(name: string, fresh: Fresh, skip?: string | false) {
         ['sessions', 'pendingAsks:>0'], ['sessions', 'pendingAsks:0'], ['sessions', 'oldestAskAt:<="2026-11-01T00:00:00.200Z"'], ['sessions', 'lastRun.outcome:failed'], ['sessions', '-lastRun.outcome:succeeded'],
         ['sessions', 'group:"Web UI"'], ['sessions', 'group:Inf*'], ['sessions', 'pinned:true'], ['sessions', 'pinned:false'],
         ['sessions', 'snoozedUntil:>0'], ['sessions', '-snoozedUntil:>0'], ['sessions', 'ticket.ref:"github.issue:acme/app#1"'], ['sessions', String.raw`ticket.ref:github.issue\:*`],
+        ['sessions', 'label:quack'], ['sessions', 'label:quack/prs'], ['sessions', '-label:quack'], ['sessions', 'label:home-server'], ['sessions', 'label:quack*'],
+        ['sessions', 'label:Quack'], ['sessions', 'label:Quack/*'], ['sessions', 'label:*PRs'], ['sessions', 'label:["Quack" TO "Quack/z"]'],
         ['sessions', 'lineup'], ['sessions', 'rotation'], ['sessions', '"matchday 3"'], ['sessions', 'mono*'], ['sessions', 'st?rters'], ['sessions', 'café'], ['sessions', 'review AND NOT pendingAsks:0'],
         ['asks', ''], ['asks', 'state:pending'], ['asks', 'type:approval'], ['asks', String.raw`session:sleeper\:*`], ['asks', 'tool:merge?pr'], ['asks', 'tool:submit*'], ['asks', 'resolvedAt:>"2026-11-01T00:00:00Z"'],
         ['asks', 'createdAt:["2026-11-01T00:00:00Z" TO "2026-11-01T00:00:00.150Z"]'], ['asks', 'starter'], ['asks', '"tired starter"'], ['asks', 'merge'], ['asks', '-state:pending'],
@@ -480,7 +484,7 @@ export function conformance(name: string, fresh: Fresh, skip?: string | false) {
       s.next('artifact.delivered', { kind: 'github.pr', version: 1, where: 'github', link: 'https://github.com/acme/app/pull/7', at: T0 + 25_000 }, 'del:pr:2');
       await catalog.publish('meta:1', s.events.slice(-3));
       assert.deepEqual((await store.getSession('meta:1'))?.expectedDeliverables, [
-        { kind: 'github.pr', deliveredAt: T0 + 21_000 },
+        { kind: 'github.pr', status: 'delivered', url: 'https://github.com/acme/app/pull/7', deliveredAt: T0 + 21_000 },
         { kind: 'review.report' },
       ]);
 
@@ -497,6 +501,66 @@ export function conformance(name: string, fresh: Fresh, skip?: string | false) {
       assert.equal((await store.getSession('home:main'))?.pinned, false);
       await catalog.rebuild('home:main', hs.events);
       assert.equal((await store.getSession('home:main'))?.pinned, false);
+    });
+
+    test('multi-label paths, suggestions, dismissed labels, widened deliverables, label: hierarchy queries, and rebuild replay', async () => {
+      const { store, catalog } = await fresh();
+      const s1 = stream('lbl:1');
+      const s2 = stream('lbl:2');
+      const s3 = stream('lbl:3');
+      await catalog.publish('lbl:1', s1.events);
+      await catalog.publish('lbl:2', s2.events);
+      await catalog.publish('lbl:3', s3.events);
+
+      await catalog.updateMetadata('lbl:1', {
+        labels: [{ path: 'quack', source: 'user', locked: true }],
+        labelSuggestions: [{ path: 'quack/ops', reason: 'mentions deploy' }],
+        dismissedLabels: ['homelab'],
+        expectedDeliverables: [
+          { kind: 'github.pr', ref: 'acme/quack#10', url: 'https://github.com/acme/quack/pull/10', status: 'open' },
+          { kind: 'github.issue', ref: 'acme/quack#5', url: 'https://github.com/acme/quack/issues/5', status: 'closed', deliveredAt: T0 + 5000 },
+        ],
+      });
+      await catalog.updateMetadata('lbl:2', {
+        labels: [{ path: 'quack/prs', source: 'rule', rule: 'session key (github PR review)' }, { path: 'home-server/ops', source: 'model' }],
+      });
+      await catalog.updateMetadata('lbl:3', {
+        labels: [{ path: 'quack2', source: 'rule' }, { path: 'quack2/prs', source: 'rule' }],
+      });
+
+      const row1 = await store.getSession('lbl:1');
+      assert.deepEqual(row1?.labels, [{ path: 'quack', source: 'user', locked: true }]);
+      assert.deepEqual(row1?.labelSuggestions, [{ path: 'quack/ops', reason: 'mentions deploy' }]);
+      assert.deepEqual(row1?.dismissedLabels, ['homelab']);
+      assert.deepEqual(row1?.expectedDeliverables, [
+        { kind: 'github.pr', ref: 'acme/quack#10', url: 'https://github.com/acme/quack/pull/10', status: 'open' },
+        { kind: 'github.issue', ref: 'acme/quack#5', url: 'https://github.com/acme/quack/issues/5', status: 'closed', deliveredAt: T0 + 5000 },
+      ]);
+
+      const queryKeys = async (q: string) => (await catalog.listSessions({ q, pageSize: 100 })).rows.map((r) => r.key).sort();
+      assert.deepEqual(await queryKeys('label:quack'), ['lbl:1', 'lbl:2'], 'label:quack matches exact and descendant, NOT quack2');
+      assert.deepEqual(await queryKeys('label:Quack'), ['lbl:1', 'lbl:2'], 'label:Quack matches case-insensitively');
+      assert.deepEqual(await queryKeys('label:Quack/*'), ['lbl:2'], 'label:Quack/* prefix matches case-insensitively');
+      assert.deepEqual(await queryKeys('label:*PRs'), ['lbl:2', 'lbl:3'], 'label:*PRs wildcard matches case-insensitively');
+      assert.deepEqual(await queryKeys('label:quack/prs'), ['lbl:2'], 'label:quack/prs matches only quack/prs');
+      assert.deepEqual(await queryKeys('-label:quack'), ['lbl:3'], 'negated label excludes exact and descendants');
+
+      // Updating labels replaces index rows atomically.
+      await catalog.updateMetadata('lbl:2', { labels: [{ path: 'home-server/ops', source: 'user', locked: true }] });
+      assert.deepEqual(await queryKeys('label:quack'), ['lbl:1']);
+      assert.deepEqual(await queryKeys('label:quack/prs'), []);
+
+      // Rebuild replays metadata updates and preserves both row columns and query index rows.
+      const live1 = await snapshot(store, 'lbl:1');
+      await catalog.rebuild('lbl:1', s1.events);
+      assert.deepEqual(await snapshot(store, 'lbl:1'), live1);
+      assert.deepEqual(await queryKeys('label:quack'), ['lbl:1']);
+
+      // Clearing labels, suggestions, and dismissedLabels removes index rows too.
+      await catalog.updateMetadata('lbl:1', { labels: null, labelSuggestions: null, dismissedLabels: null });
+      const cleared = await store.getSession('lbl:1');
+      assert.deepEqual([cleared?.labels, cleared?.labelSuggestions, cleared?.dismissedLabels], [undefined, undefined, undefined]);
+      assert.deepEqual(await queryKeys('label:quack'), []);
     });
 
     test("a default title set under each change's own id never covers a person's rename, live or rebuilt", async () => {
