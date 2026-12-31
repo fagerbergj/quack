@@ -81,7 +81,7 @@ test('the session list is one keyset page of v8 rows: Money as a decimal string,
   assert.deepEqual(rows.map((r) => r.key), ['review:monorepo', 'sleeper:platinum:2']);
   assert.deepEqual(rows[1], {
     key: 'sleeper:platinum:2', agent: 'quack', title: 'Title 1', state: 'idle', createdAt: '2026-11-01T00:00:00.001Z', lastActivity: '2026-11-01T00:00:00.001Z',
-    cost: { currencyCode: 'USD', amountMicros: '9007199254740993' }, tokens: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 }, pendingAsks: 0, checkingAsks: 0,
+    cost: { currencyCode: 'USD', amountMicros: '9007199254740993' }, tokens: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 }, pendingAsks: 0, checkingAsks: 0, pinned: false,
   });
   const next = await call('GET', `/sessions?pageSize=2&orderBy=createdAt&pageToken=${first.body.nextPageToken as string}`);
   assert.deepEqual((next.body.sessions as Array<{ key: string }>).map((r) => r.key), ['sleeper:platinum:1']);
@@ -314,4 +314,64 @@ test('PATCH /sessions/:key/asks/:id supports Idempotency-Key replay and 409 conf
 
   const conflict = await call('PATCH', path, { body: { resolution: { choice: 'reject' } }, headers: { 'idempotency-key': 'ask-retry-1' } });
   assert.deepEqual([conflict.status, conflict.type, conflict.body.code], [409, 'application/problem+json', 'idempotency_conflict']);
+});
+
+test('PATCH /sessions/:key updates and clears thread metadata, validates inputs, updates ETag, and queries match', async () => {
+  const path = `/sessions/${k('sleeper:platinum:1')}`;
+  const before = await call('GET', path);
+  assert.equal(before.body.pinned, false);
+
+  const patched = await call('PATCH', path, {
+    headers: { 'if-match': before.etag! },
+    body: {
+      group: '  Web UI  ',
+      pinned: true,
+      snoozedUntil: '2026-12-01T10:00:00.000Z',
+      ticket: { ref: 'github.issue:acme/app#7', url: 'https://github.com/acme/app/issues/7' },
+      expectedDeliverables: ['github.pr', { kind: 'review.report', deliveredAt: '2026-11-01T01:00:00.000Z' }],
+    },
+  });
+  assert.equal(patched.status, 200);
+  assert.ok(patched.etag && patched.etag !== before.etag);
+  assert.equal(patched.body.group, 'Web UI');
+  assert.equal(patched.body.pinned, true);
+  assert.equal(patched.body.snoozedUntil, '2026-12-01T10:00:00.000Z');
+  assert.deepEqual(patched.body.ticket, { ref: 'github.issue:acme/app#7', url: 'https://github.com/acme/app/issues/7' });
+  assert.deepEqual(patched.body.expectedDeliverables, [
+    { kind: 'github.pr' },
+    { kind: 'review.report', deliveredAt: '2026-11-01T01:00:00.000Z' },
+  ]);
+
+  // Querying by new fields via HTTP works end to end.
+  for (const q of ['group:"Web UI"', 'pinned:true', 'snoozedUntil:>0', 'ticket.ref:"github.issue:acme/app#7"', String.raw`ticket.ref:github.issue\:*`]) {
+    const r = await call('GET', `/sessions?q=${encodeURIComponent(q)}`);
+    assert.deepEqual((r.body.sessions as Array<{ key: string }>).map((s) => s.key), ['sleeper:platinum:1'], q);
+  }
+
+  // Clearing metadata fields with null / empty string.
+  const cleared = await call('PATCH', path, {
+    headers: { 'if-match': patched.etag! },
+    body: { group: '', pinned: false, snoozedUntil: null, ticket: null, expectedDeliverables: null },
+  });
+  assert.equal(cleared.status, 200);
+  assert.deepEqual([cleared.body.group, cleared.body.pinned, cleared.body.snoozedUntil, cleared.body.ticket, cleared.body.expectedDeliverables], [undefined, false, undefined, undefined, undefined]);
+
+  // Validation rejects bad metadata payloads with 400.
+  for (const bad of [
+    { group: 'x'.repeat(61) },
+    { group: 123 },
+    { pinned: 'yes' },
+    { snoozedUntil: 'not-a-date' },
+    { snoozedUntil: '2026-12-01T10:00:00' },
+    { ticket: { ref: '' } },
+    { ticket: { ref: 'x'.repeat(161) } },
+    { ticket: { ref: 'ok', url: 'x'.repeat(501) } },
+    { expectedDeliverables: 'github.pr' },
+    { expectedDeliverables: [''] },
+    { expectedDeliverables: ['x'.repeat(81)] },
+    { expectedDeliverables: Array.from({ length: 21 }, (_, i) => `k${i}`) },
+    { expectedDeliverables: [{ kind: 'a', deliveredAt: 'nope' }] },
+  ]) {
+    assert.equal((await call('PATCH', path, { body: bad })).status, 400, JSON.stringify(bad));
+  }
 });

@@ -1,7 +1,8 @@
 import { compileWhere, ftsText, type Ast, type Param, type QueryDialect, type Table } from './compile.ts';
 import { keyset } from './keyset.ts';
 import type {
-  ActionWrite, ArtifactRow, AskRow, EventWrite, ListOptions, ListPage, Principal, RunOutcome, SessionCatalogStore, SessionRow, SessionState, Write,
+  ActionWrite, ArtifactRow, AskRow, EventWrite, ListOptions, ListPage, Principal, RunOutcome, SessionCatalogStore,
+  SessionDeliverable, SessionMetadataPatch, SessionRow, SessionState, Write,
 } from './port.ts';
 
 type Row = Record<string, unknown>;
@@ -17,7 +18,8 @@ export type Driver = QueryDialect & {
 };
 
 const SESSION_COLS = 's.key, s.incarnation, s.agent, s.title, s.default_title, s.custom_title, s.state, s.created_at, s.last_activity, s.currency, cast(s.cost_micros as text) as cost_text, '
-  + 's.tokens_input, s.tokens_output, s.tokens_cache_read, s.tokens_cache_write, s.pending_asks, s.checking_asks, s.oldest_ask_at, s.last_outcome, s.last_ended_at, s.failed_steps, s.last_message, s.watermark';
+  + 's.tokens_input, s.tokens_output, s.tokens_cache_read, s.tokens_cache_write, s.pending_asks, s.checking_asks, s.oldest_ask_at, s.last_outcome, s.last_ended_at, s.failed_steps, s.last_message, s.watermark, '
+  + 's.group_name, s.pinned, s.snoozed_until, s.ticket_ref, s.ticket_url, s.expected_deliverables';
 const ASK_COLS = 'a.session, a.id, a.type, a.state, a.created_at, a.resolved_at, a.resolution, a.tool, a.args, a.prompt';
 const ARTIFACT_COLS = 'r.session, r.kind, r.version, r.hash, r.content, r.sealed_at, r.summary, r.deliveries';
 
@@ -28,6 +30,7 @@ const opt = (v: unknown) => (v === null || v === undefined ? undefined : v);
 const json = (v: unknown) => (typeof v === 'string' ? JSON.parse(v) : undefined);
 
 function sessionRow(r: Row): SessionRow {
+  const deliverables = json(r.expected_deliverables) as SessionDeliverable[] | undefined;
   return {
     key: String(r.key), agent: String(r.agent), ...(opt(r.title) !== undefined && { title: String(r.title) }), state: r.state as SessionState,
     createdAt: num(r.created_at), lastActivity: num(r.last_activity), cost: { currencyCode: String(r.currency), amountMicros: BigInt(String(r.cost_text)) },
@@ -35,7 +38,29 @@ function sessionRow(r: Row): SessionRow {
     pendingAsks: num(r.pending_asks), checkingAsks: num(r.checking_asks), ...(opt(r.oldest_ask_at) !== undefined && { oldestAskAt: num(r.oldest_ask_at) }),
     ...(opt(r.last_outcome) !== undefined && { lastRun: { outcome: r.last_outcome as RunOutcome, endedAt: num(r.last_ended_at), failedSteps: json(r.failed_steps) ?? [] } }),
     ...(opt(r.last_message) !== undefined && { lastMessage: String(r.last_message) }),
+    ...(opt(r.group_name) !== undefined && { group: String(r.group_name) }),
+    pinned: num(r.pinned) !== 0,
+    ...(opt(r.snoozed_until) !== undefined && { snoozedUntil: num(r.snoozed_until) }),
+    ...(opt(r.ticket_ref) !== undefined && { ticket: { ref: String(r.ticket_ref), ...(opt(r.ticket_url) !== undefined && { url: String(r.ticket_url) }) } }),
+    ...(deliverables?.length && { expectedDeliverables: deliverables }),
   };
+}
+
+function metadataUpdateClause(c: SessionMetadataPatch): { sets: string[]; params: Param[] } {
+  const sets: string[] = [];
+  const params: Param[] = [];
+  if (c.group !== undefined) { sets.push('group_name = ?'); params.push(c.group); }
+  if (c.pinned !== undefined) { sets.push('pinned = ?'); params.push(c.pinned ? 1 : 0); }
+  if (c.snoozedUntil !== undefined) { sets.push('snoozed_until = ?'); params.push(c.snoozedUntil); }
+  if (c.ticket !== undefined) {
+    sets.push('ticket_ref = ?', 'ticket_url = ?');
+    params.push(c.ticket ? c.ticket.ref : null, c.ticket?.url ?? null);
+  }
+  if (c.expectedDeliverables !== undefined) {
+    sets.push('expected_deliverables = ?');
+    params.push(c.expectedDeliverables && c.expectedDeliverables.length > 0 ? JSON.stringify(c.expectedDeliverables) : null);
+  }
+  return { sets, params };
 }
 
 function askRow(r: Row): AskRow {
@@ -161,8 +186,8 @@ export function sqlStore(driver: Driver, opts: { currency: string }): SessionCat
 
     transitionSession(w: Write, { key, to }: { key: string; to: SessionState }) {
       return onWrite(key, w, { applied: false } as { applied: boolean; state?: SessionState }, async (sql, row, repeat) => {
-        // A run going (started or resumed) is newer than the last one's end, which may wait days on an approval before its own.
-        if (to === 'running') await sql.run('update catalog_sessions set last_outcome = null, last_ended_at = null, failed_steps = null where key = ?', [key]);
+        // A run going (started or resumed) is newer than the last one's end, and wakes any active snooze.
+        if (to === 'running') await sql.run('update catalog_sessions set last_outcome = null, last_ended_at = null, failed_steps = null, snoozed_until = null where key = ?', [key]);
         return move(sql, row, to, repeat);
       });
     },
@@ -176,6 +201,16 @@ export function sqlStore(driver: Driver, opts: { currency: string }): SessionCat
       });
     },
 
+    updateMetadata(w, change) {
+      return onAction<{ applied: boolean }>(change.key, w, { applied: false }, async (sql, _row, repeat) => {
+        if (repeat) return { applied: false };
+        const { sets, params } = metadataUpdateClause(change);
+        if (!sets.length) return { applied: false };
+        await sql.run(`update catalog_sessions set ${sets.join(', ')} where key = ?`, [...params, change.key]);
+        return { applied: true };
+      });
+    },
+
     archiveSession(w, { key }) {
       return onAction<{ applied: boolean; state?: SessionState }>(key, w, { applied: false }, (sql, row, repeat) => move(sql, row, 'archived', repeat));
     },
@@ -186,7 +221,8 @@ export function sqlStore(driver: Driver, opts: { currency: string }): SessionCat
 
     recordRunOutcome(w, o) {
       return onEvent(o.key, w, undefined, async (sql, row) => {
-        await sql.run('update catalog_sessions set last_outcome = ?, last_ended_at = ?, failed_steps = ?, last_activity = ?, last_message = ? where key = ?',
+        const wake = o.outcome === 'failed' ? ', snoozed_until = null' : '';
+        await sql.run(`update catalog_sessions set last_outcome = ?, last_ended_at = ?, failed_steps = ?, last_activity = ?, last_message = ?${wake} where key = ?`,
           [o.outcome, o.endedAt, JSON.stringify(o.failedSteps), o.endedAt, (o.lastMessage ?? opt(row.last_message) ?? null) as string | null, o.key]);
         await refreshText(sql, o.key);
       });
@@ -240,8 +276,9 @@ export function sqlStore(driver: Driver, opts: { currency: string }): SessionCat
           on conflict (session, id) do update set type = excluded.type, created_at = excluded.created_at, tool = excluded.tool, args = excluded.args, prompt = excluded.prompt, fts_text = excluded.fts_text`,
         [ask.key, ask.id, ...values]);
         await recount(sql, ask.key);
-        // Waiting on a person is running.
-        if (row.state !== 'running') await setState(sql, ask.key, 'running');
+        // Waiting on a person is running, and wakes any active snooze.
+        if (row.state !== 'running') await sql.run("update catalog_sessions set state = 'running', snoozed_until = null where key = ?", [ask.key]);
+        else if (opt(row.snoozed_until) !== undefined) await sql.run('update catalog_sessions set snoozed_until = null where key = ?', [ask.key]);
       });
     },
 
@@ -290,7 +327,7 @@ export function sqlStore(driver: Driver, opts: { currency: string }): SessionCat
     },
 
     recordArtifactDelivery(w, d) {
-      return onEvent(d.key, w, undefined, async (sql) => {
+      return onEvent(d.key, w, undefined, async (sql, row) => {
         const old = await loadArtifact(sql, d.key, d.kind, d.version);
         if (!old) return;
         // Once per event id, whatever its seq: a superseding revision of the same delivery never appends again.
@@ -299,6 +336,11 @@ export function sqlStore(driver: Driver, opts: { currency: string }): SessionCat
         await sql.run('insert into catalog_deliveries (session, event_id) values (?, ?)', [d.key, w.id]);
         const deliveries = [...((json(old.deliveries) as unknown[]) ?? []), { where: d.where, link: d.link, at: d.at }];
         await sql.run('update catalog_artifacts set deliveries = ? where session = ? and kind = ? and version = ?', [JSON.stringify(deliveries), d.key, d.kind, d.version]);
+        const expected = json(row.expected_deliverables) as SessionDeliverable[] | undefined;
+        if (expected?.some((item) => item.kind === d.kind && item.deliveredAt === undefined)) {
+          const stamped = expected.map((item) => (item.kind === d.kind && item.deliveredAt === undefined ? { ...item, deliveredAt: d.at } : item));
+          await sql.run('update catalog_sessions set expected_deliverables = ? where key = ?', [JSON.stringify(stamped), d.key]);
+        }
       });
     },
 
@@ -350,3 +392,18 @@ export const SESSION_FILTER_INDEXES = `
   create index if not exists catalog_sessions_state_activity on catalog_sessions (state, last_activity desc, key);
   create index if not exists catalog_sessions_agent_activity on catalog_sessions (agent, last_activity desc, key)
 `;
+
+/** Migration 4: thread organization metadata, ticket linkage, snooze, and goal-driven deliverables. */
+export function sessionMetadataDdl(types: { text: string; int: string }): string {
+  const { text: t, int: i } = types;
+  return `
+    alter table catalog_sessions add column group_name ${t};
+    alter table catalog_sessions add column pinned ${i} not null default 0;
+    alter table catalog_sessions add column snoozed_until ${i};
+    alter table catalog_sessions add column ticket_ref ${t};
+    alter table catalog_sessions add column ticket_url ${t};
+    alter table catalog_sessions add column expected_deliverables ${t};
+    create index if not exists catalog_sessions_pinned_group on catalog_sessions (pinned, group_name);
+    create index if not exists catalog_sessions_ticket_ref on catalog_sessions (ticket_ref)
+  `;
+}

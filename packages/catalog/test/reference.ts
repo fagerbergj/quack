@@ -13,6 +13,7 @@ const FIELDS: Record<Listed, Record<string, (r: Row) => unknown>> = {
     'tokens.input': (r) => (r as SessionRow).tokens.input, 'tokens.output': (r) => (r as SessionRow).tokens.output,
     'tokens.cacheRead': (r) => (r as SessionRow).tokens.cacheRead, 'tokens.cacheWrite': (r) => (r as SessionRow).tokens.cacheWrite,
     pendingAsks: (r) => r.pendingAsks, oldestAskAt: (r) => r.oldestAskAt, 'lastRun.outcome': (r) => (r as SessionRow).lastRun?.outcome,
+    group: (r) => r.group, pinned: (r) => r.pinned, snoozedUntil: (r) => r.snoozedUntil, 'ticket.ref': (r) => (r as SessionRow).ticket?.ref,
   },
   asks: { session: (r) => r.session, type: (r) => r.type, state: (r) => r.state, createdAt: (r) => r.createdAt, resolvedAt: (r) => r.resolvedAt, tool: (r) => (r as AskRow).toolCall?.tool },
   artifacts: { session: (r) => r.session, kind: (r) => r.kind, version: (r) => r.version, sealedAt: (r) => r.sealedAt },

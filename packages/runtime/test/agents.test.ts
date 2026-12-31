@@ -52,7 +52,7 @@ test('the single shipped quack bundle runs in public trust environment with zero
   ]) {
     assert.ok(pubNames.includes(name), `${name} in ${pubNames.join(', ')}`);
   }
-  for (const forbidden of ['gmail_search', 'homelab_deploy_stack', 'start', 'read_session', 'automations_list', 'remarkable_list']) assert.ok(!pubNames.includes(forbidden));
+  for (const forbidden of ['gmail_search', 'homelab_deploy_stack', 'start', 'read_session', 'automations_list', 'sessions_list', 'sessions_organize', 'remarkable_list']) assert.ok(!pubNames.includes(forbidden));
 
   const session = await openSession({ dir: dirs.make('quack-public-env-open-'), models: buildModels(deployment), agent: pub });
   await session.close();
@@ -118,7 +118,7 @@ test('the shipped quack definition loads with the home tools, offering every ext
     'checkout_pr', 'checkout_repo', 'checkout_task', 'codemode', 'deliver', 'deliver_artifact', 'dependabot_alerts', 'discard_draft', 'dismiss_dependabot_alert', 'doctor_dismiss_signal', 'doctor_record_diagnosis', 'doctor_run_checks', 'doctor_signals', 'doctor_status', 'edit', 'extract_contract', 'find_sessions', 'gmail_create_draft', 'gmail_create_filter', 'gmail_create_label', 'gmail_delete_filter', 'gmail_list_filters', 'gmail_list_labels', 'gmail_modify_labels', 'gmail_read', 'gmail_search', 'gmail_trash', 'gmail_unsubscribe',
     'google_accounts', 'homelab_apply_safe_update', 'homelab_check_updates', 'homelab_container_action', 'homelab_container_logs', 'homelab_containers', 'homelab_deploy_stack', 'homelab_get_stack', 'homelab_get_update', 'homelab_overview', 'homelab_pull_stack', 'homelab_restart_stack', 'homelab_update_stack_config', 'homelab_updates', 'list_repos', 'list_sessions', 'load_skill', 'news_add_source', 'news_latest_report', 'news_list_sources', 'news_poll_candidates', 'news_publish_report', 'news_run', 'news_update_interests', 'propose_contract',
     'read', 'read_archive', 'read_guide', 'read_session', 'read_source', 'remarkable_ingest', 'remarkable_list', 'render_ui', 'reply_comment', 'run_again',
-    'search_artifacts', 'search_sessions', 'search_tool_results', 'send_message',
+    'search_artifacts', 'search_sessions', 'search_tool_results', 'send_message', 'sessions_list', 'sessions_organize',
     'sleeper_info', 'sleeper_run_job', 'sleeper_snapshots', 'start', 'stop_session', 'subagent', 'submit_contract', 'submit_mockup', 'submit_plan', 'submit_report', 'submit_review', 'tool_search',
     'web_fetch', 'web_search', 'write',
   ]);
@@ -126,7 +126,7 @@ test('the shipped quack definition loads with the home tools, offering every ext
   // Service MCP and domain tools are deferred on quack so they load on demand via load_skill or tool_search.
   for (const name of [
     'checkout_pr', 'checkout_repo', 'checkout_task', 'deliver', 'dependabot_alerts', 'dismiss_dependabot_alert', 'doctor_status', 'doctor_run_checks', 'doctor_signals', 'doctor_dismiss_signal', 'doctor_record_diagnosis', 'list_repos', 'submit_review', 'submit_plan',
-    'gmail_search', 'gmail_list_filters', 'gmail_create_label', 'gmail_create_filter', 'gmail_delete_filter', 'gmail_trash', 'gmail_unsubscribe', 'homelab_overview', 'homelab_deploy_stack', 'list_sessions', 'search_sessions', 'search_tool_results', 'automations_list', 'automations_upsert',
+    'gmail_search', 'gmail_list_filters', 'gmail_create_label', 'gmail_create_filter', 'gmail_delete_filter', 'gmail_trash', 'gmail_unsubscribe', 'homelab_overview', 'homelab_deploy_stack', 'list_sessions', 'search_sessions', 'search_tool_results', 'automations_list', 'automations_upsert', 'sessions_list', 'sessions_organize',
     'sleeper_info', 'sleeper_run_job', 'remarkable_list', 'remarkable_ingest', 'news_list_sources', 'news_add_source', 'news_run', 'news_latest_report', 'news_update_interests', 'news_poll_candidates', 'news_publish_report',
     'web_search', 'ask_design_question', 'ask_question', 'browser_fetch', 'browser_interact', 'browser_screenshot', 'read_guide', 'extract_contract', 'submit_report', 'submit_mockup', 'submit_contract',
   ]) {

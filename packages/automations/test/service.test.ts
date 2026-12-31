@@ -283,6 +283,7 @@ test('the retention sweep deletes only sessions idle past their agent retention,
     { key: 'recent', agent: 'reviewer', state: 'idle', pendingAsks: 0, lastActivity: '2026-01-20T00:00:00Z' },
     { key: 'keep-forever', agent: 'researcher', state: 'stopped', pendingAsks: 0, lastActivity: '2025-01-01T00:00:00Z' },
     { key: 'home:main', agent: 'reviewer', state: 'stopped', pendingAsks: 0, lastActivity: '2025-01-01T00:00:00Z' },
+    { key: 'pinned-old', agent: 'reviewer', state: 'stopped', pendingAsks: 0, pinned: true, lastActivity: '2025-01-01T00:00:00Z' },
     { key: 'running', agent: 'reviewer', state: 'running', pendingAsks: 0, lastActivity: '2026-01-01T00:00:00Z' },
   ];
   const deletes: string[] = [];
@@ -293,6 +294,7 @@ test('the retention sweep deletes only sessions idle past their agent retention,
   const { svc } = h.start({
     distributorToken: 'admin',
     retentionSweep: true,
+    autoArchive: false,
     now: () => clock,
     fetch: (async (url: string, init?: { method?: string }) => {
       const agent = /\/agents\/([^/?]+)$/.exec(url);
@@ -315,7 +317,7 @@ test('the retention sweep deletes only sessions idle past their agent retention,
   });
   await svc.tick();
   assert.deepEqual(deletes, ['old']);
-  assert.deepEqual(asked, ['-state:running AND pendingAsks:0', '-state:running AND pendingAsks:0']);
+  assert.deepEqual(asked, ['-state:running AND pendingAsks:0', '-state:running AND pendingAsks:0', '-state:running AND pendingAsks:0']);
   assert.deepEqual(agentsRead.sort(), ['researcher', 'reviewer']);
   await svc.tick();
   assert.deepEqual(deletes, ['old'], 'the automatic sweep runs once a day');
@@ -329,6 +331,7 @@ test('a retention sweep whose distributor fetch fails is retried next tick, then
   const { svc } = h.start({
     distributorToken: 'admin',
     retentionSweep: true,
+    autoArchive: false,
     now: () => clock,
     fetch: (async () => {
       listings++;

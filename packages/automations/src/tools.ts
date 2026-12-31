@@ -1,5 +1,6 @@
 import { appMcpExtension, type McpToolDef, type McpToolInfo } from '@quack/sdk';
 import { AUTOMATION_FIELDS, parseScalarParams, type ActionParams, type EventTrigger, type RunNowResult } from './automation.ts';
+import type { McpToolResult } from './sessions-lifecycle.ts';
 import type { PauseState } from './store.ts';
 
 export type AutomationsMcpDeps = {
@@ -10,6 +11,8 @@ export type AutomationsMcpDeps = {
   pause: (reason?: string) => PauseState;
   resume: () => PauseState;
   runNow: (id: string, overrideParams?: ActionParams) => Promise<RunNowResult>;
+  listSessions: (args: Record<string, unknown>) => Promise<McpToolResult>;
+  organizeSessions: (args: Record<string, unknown>) => Promise<McpToolResult>;
 };
 
 export const AUTOMATIONS_MCP_INFO: readonly McpToolInfo[] = [
@@ -86,11 +89,55 @@ export const AUTOMATIONS_MCP_INFO: readonly McpToolInfo[] = [
     },
     annotations: { destructiveHint: true },
   },
+  {
+    name: 'sessions_list',
+    description: 'List sessions with compact organization metadata (key, title, state, group, pinned, snoozedUntil, ticket, expectedDeliverables, pendingAsks, lastActivity).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        q: { type: 'string', description: 'Optional catalog query (e.g. "-state:archived", "pinned:true", "group:\\"Web UI\\"")' },
+        limit: { type: 'number', description: 'Maximum sessions to return (1-100, default 50)' },
+      },
+      additionalProperties: true,
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'sessions_organize',
+    description: 'Batch-organize up to 50 sessions (archive, unarchive, group, pin/unpin, snooze, link ticket, or set expected deliverables).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        updates: {
+          type: 'array',
+          description: 'Up to 50 per-session metadata/archive updates',
+          items: {
+            type: 'object',
+            properties: {
+              key: { type: 'string', description: 'Session key to update' },
+              archive: { type: 'boolean', description: 'Set true to archive (mutually exclusive with unarchive)' },
+              unarchive: { type: 'boolean', description: 'Set true to unarchive (mutually exclusive with archive)' },
+              group: { type: ['string', 'null'], description: 'Group name (<= 60 chars) or null/"" to clear' },
+              pinned: { type: 'boolean', description: 'Pin or unpin the session' },
+              snoozedUntil: { type: ['string', 'null'], description: 'ISO-8601 snooze timestamp or null to clear' },
+              ticket: { type: ['object', 'null'], description: 'Linked ticket { ref, url? } or null to clear' },
+              expectedDeliverables: { type: ['array', 'null'], description: 'Expected deliverable kinds or { kind, deliveredAt? }, or null to clear' },
+            },
+            required: ['key'],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ['updates'],
+      additionalProperties: true,
+    },
+    annotations: { destructiveHint: true },
+  },
 ];
 
 /** Builds the MCP tool definitions served by `/apps/automations/mcp`. */
 export function automationsMcpTools(deps: AutomationsMcpDeps): McpToolDef[] {
-  const [listInfo, upsertInfo, deleteInfo, setPausedInfo, runNowInfo] = AUTOMATIONS_MCP_INFO;
+  const [listInfo, upsertInfo, deleteInfo, setPausedInfo, runNowInfo, sessionsListInfo, sessionsOrganizeInfo] = AUTOMATIONS_MCP_INFO;
   return [
     {
       ...listInfo!,
@@ -165,6 +212,14 @@ export function automationsMcpTools(deps: AutomationsMcpDeps): McpToolDef[] {
         const summary = `${body.ok ? 'Ran' : 'Failed'} automation "${id}": ${parts.join(' | ')}`;
         return body.ok && res.status < 400 ? { text: summary } : { text: summary, isError: true };
       },
+    },
+    {
+      ...sessionsListInfo!,
+      execute: (args) => deps.listSessions(args),
+    },
+    {
+      ...sessionsOrganizeInfo!,
+      execute: (args) => deps.organizeSessions(args),
     },
   ];
 }

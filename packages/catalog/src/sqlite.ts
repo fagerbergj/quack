@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { prepareCache } from '@quack/sdk';
 import type { Param } from './compile.ts';
-import { CHECKING_ASKS, FTS_TABLES, SESSION_FILTER_INDEXES, sqlStore, tablesDdl, type Driver, type Sql } from './sql-store.ts';
+import { CHECKING_ASKS, FTS_TABLES, SESSION_FILTER_INDEXES, sessionMetadataDdl, sqlStore, tablesDdl, type Driver, type Sql } from './sql-store.ts';
 import type { SessionCatalogStore } from './port.ts';
 
 // Append-only: a released migration is never edited. The applied count lives in user_version.
@@ -16,6 +16,7 @@ const MIGRATIONS = [
     end`)].join(';\n'),
   CHECKING_ASKS('integer'),
   SESSION_FILTER_INDEXES,
+  sessionMetadataDdl({ text: 'text', int: 'integer' }),
 ];
 
 const REGEX_CACHE_MAX = 256;

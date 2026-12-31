@@ -7,7 +7,7 @@ import {
 } from '@quack/sdk';
 import type { Catalog, ListRequest } from './core.ts';
 import { CursorError } from './keyset.ts';
-import type { ArtifactRow, AskRow, Principal, SessionRow } from './port.ts';
+import type { ArtifactRow, AskRow, Principal, SessionDeliverable, SessionMetadataPatch, SessionRow, SessionTicket } from './port.ts';
 import { QueryError } from './query.ts';
 import { watchStream, type SetTimer } from './watch.ts';
 
@@ -31,6 +31,12 @@ export { isSessionKey, SESSION_KEY };
 const ASK_ID = /^[A-Za-z0-9._:-]{1,100}$/;
 const TITLE_MAX = 120;
 const MODEL_MAX = 200;
+const GROUP_MAX = 60;
+const TICKET_REF_MAX = 160;
+const TICKET_URL_MAX = 500;
+const DELIVERABLE_KIND_MAX = 80;
+const DELIVERABLES_MAX = 20;
+const ISO_TS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
 const { send, json } = serviceHttp({ maxBody: 64 * 1024 });
 const iso = (ms: number) => new Date(ms).toISOString();
 const WATCH = '/sessions:watch';
@@ -41,6 +47,13 @@ export const sessionWire = (s: SessionRow) => ({
   cost: { currencyCode: s.cost.currencyCode, amountMicros: s.cost.amountMicros.toString() }, tokens: s.tokens, pendingAsks: s.pendingAsks, checkingAsks: s.checkingAsks,
   ...(s.oldestAskAt !== undefined && { oldestAskAt: iso(s.oldestAskAt) }),
   ...(s.lastRun && { lastRun: { outcome: s.lastRun.outcome, endedAt: iso(s.lastRun.endedAt), failedSteps: s.lastRun.failedSteps } }),
+  ...(s.group !== undefined && { group: s.group }),
+  pinned: s.pinned,
+  ...(s.snoozedUntil !== undefined && { snoozedUntil: iso(s.snoozedUntil) }),
+  ...(s.ticket !== undefined && { ticket: s.ticket }),
+  ...(s.expectedDeliverables !== undefined && {
+    expectedDeliverables: s.expectedDeliverables.map((d) => ({ kind: d.kind, ...(d.deliveredAt !== undefined && { deliveredAt: iso(d.deliveredAt) }) })),
+  }),
 });
 
 export const askWire = (a: AskRow) => ({ ...a, createdAt: iso(a.createdAt), ...(a.resolvedAt !== undefined && { resolvedAt: iso(a.resolvedAt) }) });
@@ -106,23 +119,94 @@ async function body(req: IncomingMessage): Promise<Record<string, unknown>> {
 /** A `provider/model` reference as the Sessions API and the settings route take it. */
 export const isModelRef = (v: unknown): v is string => typeof v === 'string' && v.length <= MODEL_MAX && /^[^/]+\/.+$/.test(v);
 
+function parseIsoTimestamp(field: string, v: unknown): number {
+  if (typeof v !== 'string' || !ISO_TS.test(v)) throw badRequest(`${field} must be a valid ISO-8601 timestamp`);
+  const ms = Date.parse(v);
+  if (Number.isNaN(ms)) throw badRequest(`${field} must be a valid ISO-8601 timestamp`);
+  return ms;
+}
+
+function parseGroup(v: unknown): string | null {
+  if (v === null) return null;
+  if (typeof v !== 'string') throw badRequest(`group must be text of at most ${GROUP_MAX} characters or null`);
+  const trimmed = v.trim();
+  if (trimmed.length > GROUP_MAX) throw badRequest(`group must be text of at most ${GROUP_MAX} characters`);
+  return trimmed || null;
+}
+
+function parseTicket(v: unknown): SessionTicket | null {
+  if (v === null) return null;
+  if (!isPlainObject(v) || typeof v.ref !== 'string') throw badRequest('ticket must be { ref, url? } or null');
+  const ref = v.ref.trim();
+  if (!ref || ref.length > TICKET_REF_MAX) throw badRequest(`ticket.ref must be non-empty text of at most ${TICKET_REF_MAX} characters`);
+  if (v.url !== undefined) {
+    if (typeof v.url !== 'string' || v.url.trim().length > TICKET_URL_MAX) throw badRequest(`ticket.url must be text of at most ${TICKET_URL_MAX} characters`);
+    const url = v.url.trim();
+    return url ? { ref, url } : { ref };
+  }
+  return { ref };
+}
+
+function parseDeliverableItem(item: unknown): SessionDeliverable {
+  if (typeof item === 'string') {
+    const kind = item.trim();
+    if (!kind || kind.length > DELIVERABLE_KIND_MAX) throw badRequest(`deliverable kind must be non-empty text of at most ${DELIVERABLE_KIND_MAX} characters`);
+    return { kind };
+  }
+  if (!isPlainObject(item) || typeof item.kind !== 'string') throw badRequest('each expectedDeliverables item must be a kind string or { kind, deliveredAt? }');
+  const kind = item.kind.trim();
+  if (!kind || kind.length > DELIVERABLE_KIND_MAX) throw badRequest(`deliverable kind must be non-empty text of at most ${DELIVERABLE_KIND_MAX} characters`);
+  const deliveredAt = item.deliveredAt === undefined || item.deliveredAt === null ? undefined : parseIsoTimestamp('expectedDeliverables.deliveredAt', item.deliveredAt);
+  return { kind, ...(deliveredAt !== undefined && { deliveredAt }) };
+}
+
+function parseExpectedDeliverables(v: unknown): SessionDeliverable[] | null {
+  if (v === null) return null;
+  if (!Array.isArray(v) || v.length > DELIVERABLES_MAX) throw badRequest(`expectedDeliverables must be an array of at most ${DELIVERABLES_MAX} items or null`);
+  return v.map(parseDeliverableItem);
+}
+
+type SessionPatch = Omit<SessionMetadataPatch, 'key'> & {
+  title?: string | null;
+  state?: 'archived' | 'stopped';
+  model?: string | null;
+  permissions?: PermissionsMode | null;
+};
+
 function validateSessionPatch(b: Record<string, unknown>) {
-  const { title, state, model, permissions } = b;
+  const { title, state, model, permissions, pinned } = b;
   if (model !== undefined && model !== null && !isModelRef(model)) throw badRequest('model must be "provider/model" or null');
   if (permissions !== undefined && permissions !== null && !isPermissionsMode(permissions)) throw badRequest('permissions must be "ask", "auto", or null');
   if (title !== undefined && (typeof title !== 'string' || title.length > TITLE_MAX)) throw badRequest(`title must be text of at most ${TITLE_MAX} characters`);
   if (state !== undefined && state !== 'archived' && state !== 'stopped') throw unprocessable('state may be written only as archived or stopped');
+  if (pinned !== undefined && typeof pinned !== 'boolean') throw badRequest('pinned must be a boolean');
 }
 
-function patchOf(b: Record<string, unknown>): { title?: string | null; state?: 'archived' | 'stopped'; model?: string | null; permissions?: PermissionsMode | null } {
+function patchOf(b: Record<string, unknown>): SessionPatch {
   validateSessionPatch(b);
-  const { title, state, model, permissions } = b;
+  const { title, state, model, permissions, group, pinned, snoozedUntil, ticket, expectedDeliverables } = b;
   return {
     ...(title !== undefined && { title: (title as string).trim() || null }),
     ...(state !== undefined && { state: state as 'archived' | 'stopped' }),
     ...(model !== undefined && { model: model as string | null }),
     ...(permissions !== undefined && { permissions: permissions as PermissionsMode | null }),
+    ...(group !== undefined && { group: parseGroup(group) }),
+    ...(pinned !== undefined && { pinned: pinned as boolean }),
+    ...(snoozedUntil !== undefined && { snoozedUntil: snoozedUntil === null ? null : parseIsoTimestamp('snoozedUntil', snoozedUntil) }),
+    ...(ticket !== undefined && { ticket: parseTicket(ticket) }),
+    ...(expectedDeliverables !== undefined && { expectedDeliverables: parseExpectedDeliverables(expectedDeliverables) }),
   };
+}
+
+function metadataOf(c: SessionPatch): Omit<SessionMetadataPatch, 'key'> | undefined {
+  const meta: Omit<SessionMetadataPatch, 'key'> = {
+    ...(c.group !== undefined && { group: c.group }),
+    ...(c.pinned !== undefined && { pinned: c.pinned }),
+    ...(c.snoozedUntil !== undefined && { snoozedUntil: c.snoozedUntil }),
+    ...(c.ticket !== undefined && { ticket: c.ticket }),
+    ...(c.expectedDeliverables !== undefined && { expectedDeliverables: c.expectedDeliverables }),
+  };
+  return Object.keys(meta).length ? meta : undefined;
 }
 
 function resolutionOf(b: Record<string, unknown>) {
@@ -175,6 +259,8 @@ export function sessionsApi(catalog: Catalog, deps: SessionsApiDeps) {
     if (change.model !== undefined) await applyPick(deps.setModel ? () => deps.setModel!(key, change.model!) : undefined, 'this server does not take a session model');
     if (change.permissions !== undefined) await applyPick(deps.setPermissions ? () => deps.setPermissions!(key, change.permissions!) : undefined, 'this server does not take session permissions');
     if (change.title !== undefined) await catalog.rename(key, change.title);
+    const meta = metadataOf(change);
+    if (meta) await catalog.updateMetadata(key, meta);
     if (change.state === 'archived') await catalog.archive(key);
     if (change.state === 'stopped') await catalog.unarchive(key);
     console.log(`session ${key} changed by ${by.kind === 'person' ? by.id : 'the tailnet'}`);

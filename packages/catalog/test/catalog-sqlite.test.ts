@@ -41,6 +41,8 @@ test('positive catalog queries seek SQLite indexes and FTS5 rowids rather than s
     assert.match(plan('asks', 'a', 'state:pending'), /SEARCH a USING (COVERING )?INDEX catalog_asks_state/);
     assert.match(plan('asks', 'a', 'session:s1'), /SEARCH a USING (COVERING )?INDEX sqlite_autoindex_catalog_asks_1/);
     assert.match(plan('sessions', 's', 'agent:coder'), /SEARCH s USING (COVERING )?INDEX catalog_sessions_agent_activity/);
+    assert.match(plan('sessions', 's', 'pinned:true'), /SEARCH s USING (COVERING )?INDEX catalog_sessions_pinned_group/);
+    assert.match(plan('sessions', 's', 'ticket.ref:"github.issue:acme/app#1"'), /SEARCH s USING (COVERING )?INDEX catalog_sessions_ticket_ref/);
     assert.match(plan('sessions', 's', 'refactor'), /SEARCH s USING INTEGER PRIMARY KEY/);
   } finally {
     db.close();

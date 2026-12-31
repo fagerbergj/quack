@@ -14,12 +14,14 @@ test('automations service exposes /mcp and automationsSessionExtensions marks mu
     const appFetch = inProcessFetch((req, res) => svc.handle(req, res));
     const client = createMcpClient({ url: 'http://auto.test/mcp', fetch: appFetch });
     const listed = await client.listTools();
-    assert.deepEqual(listed.map((t) => t.name), ['automations_list', 'automations_upsert', 'automations_delete', 'automations_set_paused', 'automations_run_now']);
+    assert.deepEqual(listed.map((t) => t.name), ['automations_list', 'automations_upsert', 'automations_delete', 'automations_set_paused', 'automations_run_now', 'sessions_list', 'sessions_organize']);
     assert.equal(listed[0]!.annotations?.readOnlyHint, true);
     assert.equal(listed[1]!.annotations?.destructiveHint, true);
     assert.equal(listed[2]!.annotations?.destructiveHint, true);
     assert.equal(listed[3]!.annotations?.destructiveHint, true);
     assert.equal(listed[4]!.annotations?.destructiveHint, true);
+    assert.equal(listed[5]!.annotations?.readOnlyHint, true);
+    assert.equal(listed[6]!.annotations?.destructiveHint, true);
 
     assert.match((await client.callTool('automations_list', {})).text, /No automations configured/);
 
@@ -48,7 +50,9 @@ test('automations service exposes /mcp and automationsSessionExtensions marks mu
     assert.match(tools.find((t) => t.name === 'automations_delete')!.description, /Requires person approval/);
     assert.match(tools.find((t) => t.name === 'automations_set_paused')!.description, /Requires person approval/);
     assert.match(tools.find((t) => t.name === 'automations_run_now')!.description, /Requires person approval/);
+    assert.match(tools.find((t) => t.name === 'sessions_organize')!.description, /Requires person approval/);
     assert.doesNotMatch(tools.find((t) => t.name === 'automations_list')!.description, /Requires person approval/);
+    assert.doesNotMatch(tools.find((t) => t.name === 'sessions_list')!.description, /Requires person approval/);
 
     const pausedRes = await client.callTool('automations_set_paused', { paused: true, reason: 'deploy' });
     assert.equal(pausedRes.isError, false);
@@ -122,6 +126,92 @@ test('automations_run_now MCP tool runs action schedules with param overrides an
     const badParams = await client.callTool('automations_run_now', { id: 'sdlc/test-audit', params: { nested: { x: 1 } } });
     assert.equal(badParams.isError, true);
     assert.match(badParams.text, /must be a string, number, or boolean/);
+  } finally {
+    await svc.stop();
+  }
+});
+
+test('sessions_list and sessions_organize MCP tools list compact metadata and validate/apply batch updates', async () => {
+  const patches: Array<{ key: string; body: Record<string, unknown> }> = [];
+  const listQueries: string[] = [];
+  const svc = createAutomationsService({
+    distributorUrl: 'http://dist.test',
+    dbPath: ':memory:',
+    distributorToken: 'admin-tok',
+    now: () => new Date('2026-12-11T08:00:00Z'),
+    fetch: (async (url: string, init?: RequestInit) => {
+      const u = new URL(url);
+      if (init?.method === 'PATCH') {
+        const key = decodeURIComponent(u.pathname.slice('/sessions/'.length));
+        const body = JSON.parse(typeof init.body === 'string' ? init.body : '{}') as Record<string, unknown>;
+        patches.push({ key, body });
+        if (key === 'running:1') return new Response(JSON.stringify({ detail: 'a running session cannot be archived' }), { status: 409 });
+        return new Response(JSON.stringify({ key }), { status: 200 });
+      }
+      listQueries.push(u.search);
+      return new Response(JSON.stringify({
+        sessions: [
+          {
+            key: 'impl:acme/app#7', title: 'Fix bug', state: 'idle', group: 'Backend', pinned: true,
+            snoozedUntil: '2026-12-12T00:00:00.000Z', ticket: { ref: 'github.issue:acme/app#7', url: 'https://github.com/acme/app/issues/7' },
+            expectedDeliverables: [{ kind: 'github.pr' }], pendingAsks: 0, lastActivity: '2026-12-11T07:00:00.000Z',
+            cost: { currencyCode: 'USD', amountMicros: '100' }, tokens: { input: 10 },
+          },
+        ],
+        nextPageToken: 'tok-next',
+      }), { status: 200 });
+    }) as typeof fetch,
+  });
+  try {
+    const client = createMcpClient({ url: 'http://auto.test/mcp', fetch: inProcessFetch((req, res) => svc.handle(req, res)) });
+
+    const listed = await client.callTool('sessions_list', { q: 'pinned:true', limit: 25 });
+    assert.equal(listed.isError, false);
+    assert.equal(listQueries[0], '?pageSize=25&q=pinned%3Atrue');
+    const parsedList = JSON.parse(listed.text) as { sessions: Array<Record<string, unknown>>; hasMore?: boolean };
+    assert.equal(parsedList.hasMore, true);
+    assert.deepEqual(parsedList.sessions, [{
+      key: 'impl:acme/app#7', title: 'Fix bug', state: 'idle', group: 'Backend', pinned: true,
+      snoozedUntil: '2026-12-12T00:00:00.000Z', ticket: { ref: 'github.issue:acme/app#7', url: 'https://github.com/acme/app/issues/7' },
+      expectedDeliverables: [{ kind: 'github.pr' }], pendingAsks: 0, lastActivity: '2026-12-11T07:00:00.000Z',
+    }]);
+
+    assert.equal((await client.callTool('sessions_list', { limit: 101 })).isError, true);
+
+    // Up-front validation rejects bad batch without issuing any PATCH calls.
+    for (const bad of [
+      { updates: [] },
+      { updates: Array.from({ length: 51 }, (_, i) => ({ key: `s:${i}`, pinned: true })) },
+      { updates: [{ key: 'ok:1', archive: true, unarchive: true }] },
+      { updates: [{ key: 'ok:1', group: 'x'.repeat(61) }] },
+      { updates: [{ key: 'ok:1', snoozedUntil: 'not-iso' }] },
+      { updates: [{ key: 'ok:1', unknownField: 1 }] },
+    ]) {
+      const res = await client.callTool('sessions_organize', bad);
+      assert.equal(res.isError, true, JSON.stringify(bad));
+    }
+    assert.equal(patches.length, 0);
+
+    // Mixed batch: applied, skipped, and server-side error.
+    const org = await client.callTool('sessions_organize', {
+      updates: [
+        { key: 'impl:acme/app#7', group: 'Web UI', pinned: true, ticket: { ref: 'github.issue:acme/app#7' }, expectedDeliverables: ['github.pr'] },
+        { key: 'done:1', archive: true },
+        { key: 'revive:1', unarchive: true },
+        { key: 'noop:1' },
+        { key: 'running:1', archive: true },
+      ],
+    });
+    assert.equal(org.isError, false);
+    assert.match(org.text, /3 applied, 1 skipped, 1 error/);
+    assert.match(org.text, /noop:1: skipped/);
+    assert.match(org.text, /running:1: error \(409:/);
+    assert.deepEqual(patches, [
+      { key: 'impl:acme/app#7', body: { group: 'Web UI', pinned: true, ticket: { ref: 'github.issue:acme/app#7' }, expectedDeliverables: ['github.pr'] } },
+      { key: 'done:1', body: { state: 'archived' } },
+      { key: 'revive:1', body: { state: 'stopped' } },
+      { key: 'running:1', body: { state: 'archived' } },
+    ]);
   } finally {
     await svc.stop();
   }

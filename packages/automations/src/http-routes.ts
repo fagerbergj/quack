@@ -4,8 +4,11 @@ import {
   sendError, sendProblem, serviceHttp, unprocessable, type DomainEvent, type ExtensionManifest, type LoopEvent,
 } from '@quack/sdk';
 import { AUTOMATION_FIELDS, nextAfter, parseScalarParams, validate, type ActionParams, type Automation, type EventTrigger, type RunNowResult } from './automation.ts';
+import type { McpToolResult } from './sessions-lifecycle.ts';
 import { PENDING_TTL_MS, type AutomationRow, type AutomationsStore, type PauseState, type PendingTrigger, type RunsCursor } from './store.ts';
 import { automationsMcpTools } from './tools.ts';
+
+export { sweepAutoArchive } from './sessions-lifecycle.ts';
 
 const DAY_MS = 86_400_000;
 const RUNS_DEFAULT_LIMIT = 50;
@@ -158,7 +161,7 @@ function buildCatalog(manifests: readonly ExtensionManifest[] | undefined) {
 
 export async function sweepIdleRetention(opts: { distributorUrl: string; distributorToken?: string; doFetch: typeof fetch; now: () => Date }) {
   const { distributorUrl, distributorToken, doFetch, now } = opts;
-  const sessions: Array<{ key: string; agent: string; lastActivity: string }> = [];
+  const sessions: Array<{ key: string; agent: string; lastActivity: string; pinned?: boolean }> = [];
   for (let token = ''; ;) {
     const query = new URLSearchParams({ pageSize: '1000', q: '-state:running AND pendingAsks:0', ...(token && { pageToken: token }) });
     const page = (await (await doFetch(`${distributorUrl}/sessions?${query}`)).json()) as { sessions: typeof sessions; nextPageToken?: string };
@@ -171,8 +174,8 @@ export async function sweepIdleRetention(opts: { distributorUrl: string; distrib
     const d = r.ok ? ((await r.json()) as { definition?: { retention?: { idleDays?: unknown } } }).definition?.retention?.idleDays : undefined;
     return [name, typeof d === 'number' ? d : undefined] as const;
   })));
-  // home:main is the standing Home conversation and must outlive any idle stretch.
-  const due = sessions.filter((s) => s.key !== 'home:main' && days.get(s.agent) !== undefined && +now() - Date.parse(s.lastActivity) > days.get(s.agent)! * DAY_MS).map((s) => s.key);
+  // home:main and pinned threads outlive any idle stretch.
+  const due = sessions.filter((s) => s.key !== 'home:main' && s.pinned !== true && days.get(s.agent) !== undefined && +now() - Date.parse(s.lastActivity) > days.get(s.agent)! * DAY_MS).map((s) => s.key);
   const deleted: string[] = [];
   const refused: Array<{ key: string; status: number }> = [];
   const headers = distributorToken ? { authorization: `Bearer ${distributorToken}` } : undefined;
@@ -200,8 +203,10 @@ export function createAutomationsRouter(deps: {
   pause: (reason?: string) => PauseState;
   resume: () => PauseState;
   runNow: (id: string, overrideParams?: ActionParams) => Promise<RunNowResult>;
+  listSessions: (args: Record<string, unknown>) => Promise<McpToolResult>;
+  organizeSessions: (args: Record<string, unknown>) => Promise<McpToolResult>;
 }) {
-  const { store, manifests, now, dispatchEvent, pause, resume, runNow } = deps;
+  const { store, manifests, now, dispatchEvent, pause, resume, runNow, listSessions, organizeSessions } = deps;
 
   const view = (r: AutomationRow) => {
     const s = JSON.parse(r.def) as Automation;
@@ -252,7 +257,7 @@ export function createAutomationsRouter(deps: {
     name: 'quack-automations', version: '1.0.0',
     tools: automationsMcpTools({
       list: () => store.rows().map(view), register, remove: (id) => store.remove(id),
-      getPauseState: () => store.getPauseState(), pause, resume, runNow,
+      getPauseState: () => store.getPauseState(), pause, resume, runNow, listSessions, organizeSessions,
     }),
   });
 
