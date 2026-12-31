@@ -30,7 +30,11 @@ export type RunOutcome = 'succeeded' | 'denied' | 'failed' | 'aborted';
 
 export type FailedStep = { step: string; error: string };
 
-export type SessionDeliverable = { kind: string; deliveredAt?: number };
+export type SessionLabelSource = 'rule' | 'model' | 'user';
+export type SessionLabel = { path: string; source: SessionLabelSource; rule?: string; locked?: boolean };
+export type SessionLabelSuggestion = { path: string; reason: string };
+export type DeliverableStatus = 'open' | 'merged' | 'closed' | 'delivered';
+export type SessionDeliverable = { kind: string; ref?: string; url?: string; status?: DeliverableStatus; deliveredAt?: number };
 export type SessionTicket = { ref: string; url?: string };
 export type SessionMetadataPatch = {
   key: string;
@@ -39,6 +43,9 @@ export type SessionMetadataPatch = {
   snoozedUntil?: number | null;
   ticket?: SessionTicket | null;
   expectedDeliverables?: SessionDeliverable[] | null;
+  labels?: SessionLabel[] | null;
+  labelSuggestions?: SessionLabelSuggestion[] | null;
+  dismissedLabels?: string[] | null;
 };
 
 /** One session's catalog row; dates are epoch ms. */
@@ -63,6 +70,9 @@ export type SessionRow = {
   snoozedUntil?: number;
   ticket?: SessionTicket;
   expectedDeliverables?: SessionDeliverable[];
+  labels?: SessionLabel[];
+  labelSuggestions?: SessionLabelSuggestion[];
+  dismissedLabels?: string[];
 };
 
 export type AskType = 'approval' | 'question';
@@ -108,7 +118,7 @@ export type ArtifactRow = {
   deliveries?: Array<{ where: string; link: string; at: number }>;
 };
 
-export type SessionField = 'key' | 'agent' | 'title' | 'state' | 'createdAt' | 'lastActivity' | 'cost.currencyCode' | 'cost.amountMicros' | 'tokens.input' | 'tokens.output' | 'tokens.cacheRead' | 'tokens.cacheWrite' | 'pendingAsks' | 'oldestAskAt' | 'lastRun.outcome' | 'group' | 'pinned' | 'snoozedUntil' | 'ticket.ref';
+export type SessionField = 'key' | 'agent' | 'title' | 'state' | 'createdAt' | 'lastActivity' | 'cost.currencyCode' | 'cost.amountMicros' | 'tokens.input' | 'tokens.output' | 'tokens.cacheRead' | 'tokens.cacheWrite' | 'pendingAsks' | 'oldestAskAt' | 'lastRun.outcome' | 'group' | 'pinned' | 'snoozedUntil' | 'ticket.ref' | 'label';
 
 export type AskField = 'session' | 'type' | 'state' | 'createdAt' | 'resolvedAt' | 'tool';
 
@@ -120,7 +130,7 @@ type SessionValues = {
   'cost.currencyCode': string; 'cost.amountMicros': bigint;
   'tokens.input': number; 'tokens.output': number; 'tokens.cacheRead': number; 'tokens.cacheWrite': number;
   pendingAsks: number; oldestAskAt: number; 'lastRun.outcome': RunOutcome;
-  group: string; pinned: boolean; snoozedUntil: number; 'ticket.ref': string;
+  group: string; pinned: boolean; snoozedUntil: number; 'ticket.ref': string; label: string;
 };
 type AskValues = {
   session: string; type: AskType; state: AskState;
@@ -139,7 +149,7 @@ type LeafOf<V, F extends string, T extends string> = F extends keyof V
     | { kind: 'compare'; field: F; op: 'gt' | 'gte' | 'lt' | 'le'; value: V[F] }
     | { kind: 'range'; field: F; from?: { value: V[F]; inclusive: boolean }; to?: { value: V[F]; inclusive: boolean } }
   : never;
-type SessionLeaf<F extends string> = LeafOf<SessionValues, F, 'key' | 'agent' | 'title' | 'group' | 'ticket.ref'>;
+type SessionLeaf<F extends string> = LeafOf<SessionValues, F, 'key' | 'agent' | 'title' | 'group' | 'ticket.ref' | 'label'>;
 type AskLeaf<F extends string> = LeafOf<AskValues, F, 'session' | 'tool'>;
 type ArtifactLeaf<F extends string> = LeafOf<ArtifactValues, F, 'session' | 'kind'>;
 type FieldLeaf<F extends string> =

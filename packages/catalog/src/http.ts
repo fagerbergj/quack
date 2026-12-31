@@ -1,13 +1,18 @@
 // The Sessions API's HTTP adapter (approved v9): the catalog's reads and a person's writes, in the approved wire shapes.
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
-  badRequest, conflict, HttpError, IdempotencyCache, idempotencyKeyOf, ifMatchFails, isPermissionsMode, isPlainObject,
-  isSessionKey, notFound, safeDecode, sendError, sendProblem, serviceHttp, SESSION_KEY, tooLarge, unprocessable,
-  weakEtag, withdrawnText, type PermissionsMode, type Withdrawal,
+  badRequest, conflict, DELIVERABLE_KIND_MAX, DELIVERABLE_REF_MAX, DELIVERABLE_URL_MAX, DELIVERABLES_MAX,
+  DISMISSED_LABELS_MAX, HttpError, IdempotencyCache, idempotencyKeyOf, ifMatchFails, isDeliverableStatus,
+  isHttpUrl, isLabelSource, isPermissionsMode, isPlainObject, isSessionKey, LABEL_REASON_MAX, LABEL_RULE_MAX,
+  LABEL_SUGGESTIONS_MAX, LABELS_MAX, normalizeLabelPath, notFound, safeDecode, sendError, sendProblem,
+  serviceHttp, SESSION_KEY, tooLarge, unprocessable, weakEtag, withdrawnText, type PermissionsMode, type Withdrawal,
 } from '@quack/sdk';
 import type { Catalog, ListRequest } from './core.ts';
 import { CursorError } from './keyset.ts';
-import type { ArtifactRow, AskRow, Principal, SessionDeliverable, SessionMetadataPatch, SessionRow, SessionTicket } from './port.ts';
+import type {
+  ArtifactRow, AskRow, Principal, SessionDeliverable, SessionLabel, SessionLabelSuggestion,
+  SessionMetadataPatch, SessionRow, SessionTicket,
+} from './port.ts';
 import { QueryError } from './query.ts';
 import { watchStream, type SetTimer } from './watch.ts';
 
@@ -34,8 +39,6 @@ const MODEL_MAX = 200;
 const GROUP_MAX = 60;
 const TICKET_REF_MAX = 160;
 const TICKET_URL_MAX = 500;
-const DELIVERABLE_KIND_MAX = 80;
-const DELIVERABLES_MAX = 20;
 const ISO_TS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
 const { send, json } = serviceHttp({ maxBody: 64 * 1024 });
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -52,8 +55,17 @@ export const sessionWire = (s: SessionRow) => ({
   ...(s.snoozedUntil !== undefined && { snoozedUntil: iso(s.snoozedUntil) }),
   ...(s.ticket !== undefined && { ticket: s.ticket }),
   ...(s.expectedDeliverables !== undefined && {
-    expectedDeliverables: s.expectedDeliverables.map((d) => ({ kind: d.kind, ...(d.deliveredAt !== undefined && { deliveredAt: iso(d.deliveredAt) }) })),
+    expectedDeliverables: s.expectedDeliverables.map((d) => ({
+      kind: d.kind,
+      ...(d.ref !== undefined && { ref: d.ref }),
+      ...(d.url !== undefined && { url: d.url }),
+      ...(d.status !== undefined && { status: d.status }),
+      ...(d.deliveredAt !== undefined && { deliveredAt: iso(d.deliveredAt) }),
+    })),
   }),
+  ...(s.labels !== undefined && { labels: s.labels }),
+  ...(s.labelSuggestions !== undefined && { labelSuggestions: s.labelSuggestions }),
+  ...(s.dismissedLabels !== undefined && { dismissedLabels: s.dismissedLabels }),
 });
 
 export const askWire = (a: AskRow) => ({ ...a, createdAt: iso(a.createdAt), ...(a.resolvedAt !== undefined && { resolvedAt: iso(a.resolvedAt) }) });
@@ -147,23 +159,113 @@ function parseTicket(v: unknown): SessionTicket | null {
   return { ref };
 }
 
+function parseDeliverableRef(v: unknown): string | undefined {
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== 'string' || v.trim().length > DELIVERABLE_REF_MAX) {
+    throw badRequest(`expectedDeliverables.ref must be text of at most ${DELIVERABLE_REF_MAX} characters`);
+  }
+  return v.trim() || undefined;
+}
+
+function parseDeliverableUrl(v: unknown): string | undefined {
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== 'string') throw badRequest(`expectedDeliverables.url must be an http(s) URL of at most ${DELIVERABLE_URL_MAX} characters`);
+  const trimmed = v.trim();
+  if (trimmed && !isHttpUrl(trimmed, DELIVERABLE_URL_MAX)) throw badRequest(`expectedDeliverables.url must be an http(s) URL of at most ${DELIVERABLE_URL_MAX} characters`);
+  return trimmed || undefined;
+}
+
+function parseDeliverableStatus(v: unknown): SessionDeliverable['status'] {
+  if (v === undefined || v === null) return undefined;
+  if (!isDeliverableStatus(v)) throw badRequest('expectedDeliverables.status must be open, merged, closed, or delivered');
+  return v;
+}
+
+function parseOptionalDeliverableFields(item: Record<string, unknown>): Omit<SessionDeliverable, 'kind'> {
+  const ref = parseDeliverableRef(item.ref);
+  const url = parseDeliverableUrl(item.url);
+  const status = parseDeliverableStatus(item.status);
+  const deliveredAt = item.deliveredAt === undefined || item.deliveredAt === null ? undefined : parseIsoTimestamp('expectedDeliverables.deliveredAt', item.deliveredAt);
+  return { ...(ref && { ref }), ...(url && { url }), ...(status && { status }), ...(deliveredAt !== undefined && { deliveredAt }) };
+}
+
 function parseDeliverableItem(item: unknown): SessionDeliverable {
   if (typeof item === 'string') {
     const kind = item.trim();
     if (!kind || kind.length > DELIVERABLE_KIND_MAX) throw badRequest(`deliverable kind must be non-empty text of at most ${DELIVERABLE_KIND_MAX} characters`);
     return { kind };
   }
-  if (!isPlainObject(item) || typeof item.kind !== 'string') throw badRequest('each expectedDeliverables item must be a kind string or { kind, deliveredAt? }');
+  if (!isPlainObject(item) || typeof item.kind !== 'string') throw badRequest('each expectedDeliverables item must be a kind string or { kind, ref?, url?, status?, deliveredAt? }');
   const kind = item.kind.trim();
   if (!kind || kind.length > DELIVERABLE_KIND_MAX) throw badRequest(`deliverable kind must be non-empty text of at most ${DELIVERABLE_KIND_MAX} characters`);
-  const deliveredAt = item.deliveredAt === undefined || item.deliveredAt === null ? undefined : parseIsoTimestamp('expectedDeliverables.deliveredAt', item.deliveredAt);
-  return { kind, ...(deliveredAt !== undefined && { deliveredAt }) };
+  return { kind, ...parseOptionalDeliverableFields(item) };
 }
 
 function parseExpectedDeliverables(v: unknown): SessionDeliverable[] | null {
   if (v === null) return null;
   if (!Array.isArray(v) || v.length > DELIVERABLES_MAX) throw badRequest(`expectedDeliverables must be an array of at most ${DELIVERABLES_MAX} items or null`);
   return v.map(parseDeliverableItem);
+}
+
+function parseLabelObject(item: Record<string, unknown>): SessionLabel {
+  const path = normalizeLabelPath(item.path);
+  if (!path) throw badRequest('each label path must be normalized [a-z0-9._/-] text of at most 80 characters');
+  const source = item.source === undefined ? 'user' : item.source;
+  if (!isLabelSource(source)) throw badRequest('label source must be rule, model, or user');
+  if (item.rule !== undefined && (typeof item.rule !== 'string' || item.rule.trim().length > LABEL_RULE_MAX)) {
+    throw badRequest(`label rule must be text of at most ${LABEL_RULE_MAX} characters`);
+  }
+  if (item.locked !== undefined && typeof item.locked !== 'boolean') throw badRequest('label locked must be a boolean');
+  const rule = typeof item.rule === 'string' ? item.rule.trim() || undefined : undefined;
+  return { path, source, ...(rule && { rule }), ...(item.locked !== undefined && { locked: item.locked }) };
+}
+
+function parseLabelItem(item: unknown): SessionLabel {
+  if (typeof item === 'string') {
+    const path = normalizeLabelPath(item);
+    if (!path) throw badRequest('each label path must be normalized [a-z0-9._/-] text of at most 80 characters');
+    return { path, source: 'user', locked: true };
+  }
+  if (!isPlainObject(item)) throw badRequest('each labels item must be a path string or { path, source?, rule?, locked? }');
+  return parseLabelObject(item);
+}
+
+function parseLabels(v: unknown): SessionLabel[] | null {
+  if (v === null) return null;
+  if (!Array.isArray(v) || v.length > LABELS_MAX) throw badRequest(`labels must be an array of at most ${LABELS_MAX} items or null`);
+  const byPath = new Map<string, SessionLabel>();
+  for (const raw of v) {
+    const label = parseLabelItem(raw);
+    byPath.set(label.path, label);
+  }
+  return [...byPath.values()];
+}
+
+function parseLabelSuggestions(v: unknown): SessionLabelSuggestion[] | null {
+  if (v === null) return null;
+  if (!Array.isArray(v) || v.length > LABEL_SUGGESTIONS_MAX) throw badRequest(`labelSuggestions must be an array of at most ${LABEL_SUGGESTIONS_MAX} items or null`);
+  const byPath = new Map<string, SessionLabelSuggestion>();
+  for (const item of v) {
+    if (!isPlainObject(item)) throw badRequest('each labelSuggestions item must be { path, reason }');
+    const path = normalizeLabelPath(item.path);
+    if (!path) throw badRequest('labelSuggestions.path must be a valid label path');
+    const reason = typeof item.reason === 'string' ? item.reason.trim() : '';
+    if (!reason || reason.length > LABEL_REASON_MAX) throw badRequest(`labelSuggestions.reason must be non-empty text of at most ${LABEL_REASON_MAX} characters`);
+    byPath.set(path, { path, reason });
+  }
+  return [...byPath.values()];
+}
+
+function parseDismissedLabels(v: unknown): string[] | null {
+  if (v === null) return null;
+  if (!Array.isArray(v) || v.length > DISMISSED_LABELS_MAX) throw badRequest(`dismissedLabels must be an array of at most ${DISMISSED_LABELS_MAX} items or null`);
+  const paths = new Set<string>();
+  for (const item of v) {
+    const path = normalizeLabelPath(item);
+    if (!path) throw badRequest('each dismissedLabels item must be a valid label path');
+    paths.add(path);
+  }
+  return [...paths];
 }
 
 type SessionPatch = Omit<SessionMetadataPatch, 'key'> & {
@@ -184,7 +286,7 @@ function validateSessionPatch(b: Record<string, unknown>) {
 
 function patchOf(b: Record<string, unknown>): SessionPatch {
   validateSessionPatch(b);
-  const { title, state, model, permissions, group, pinned, snoozedUntil, ticket, expectedDeliverables } = b;
+  const { title, state, model, permissions, group, pinned, snoozedUntil, ticket, expectedDeliverables, labels, labelSuggestions, dismissedLabels } = b;
   return {
     ...(title !== undefined && { title: (title as string).trim() || null }),
     ...(state !== undefined && { state: state as 'archived' | 'stopped' }),
@@ -195,18 +297,17 @@ function patchOf(b: Record<string, unknown>): SessionPatch {
     ...(snoozedUntil !== undefined && { snoozedUntil: snoozedUntil === null ? null : parseIsoTimestamp('snoozedUntil', snoozedUntil) }),
     ...(ticket !== undefined && { ticket: parseTicket(ticket) }),
     ...(expectedDeliverables !== undefined && { expectedDeliverables: parseExpectedDeliverables(expectedDeliverables) }),
+    ...(labels !== undefined && { labels: parseLabels(labels) }),
+    ...(labelSuggestions !== undefined && { labelSuggestions: parseLabelSuggestions(labelSuggestions) }),
+    ...(dismissedLabels !== undefined && { dismissedLabels: parseDismissedLabels(dismissedLabels) }),
   };
 }
 
+const METADATA_KEYS = ['group', 'pinned', 'snoozedUntil', 'ticket', 'expectedDeliverables', 'labels', 'labelSuggestions', 'dismissedLabels'] as const;
+
 function metadataOf(c: SessionPatch): Omit<SessionMetadataPatch, 'key'> | undefined {
-  const meta: Omit<SessionMetadataPatch, 'key'> = {
-    ...(c.group !== undefined && { group: c.group }),
-    ...(c.pinned !== undefined && { pinned: c.pinned }),
-    ...(c.snoozedUntil !== undefined && { snoozedUntil: c.snoozedUntil }),
-    ...(c.ticket !== undefined && { ticket: c.ticket }),
-    ...(c.expectedDeliverables !== undefined && { expectedDeliverables: c.expectedDeliverables }),
-  };
-  return Object.keys(meta).length ? meta : undefined;
+  const entries = METADATA_KEYS.filter((k) => c[k] !== undefined).map((k) => [k, c[k]] as const);
+  return entries.length ? (Object.fromEntries(entries) as Omit<SessionMetadataPatch, 'key'>) : undefined;
 }
 
 function resolutionOf(b: Record<string, unknown>) {

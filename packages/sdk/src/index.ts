@@ -19,6 +19,26 @@ export { createAsyncJobManager, escapeHtml, isPlainObject, mapLimit, parseModelR
 export { checkedSettings, extensionDbPath, extensionEntry, readDeploymentFile, storeFor, type DeploymentFile, type ExtensionEntry, type StoreChoice, type StoreEntry } from './extensions.ts';
 export { PageError, pageCursor } from './page.ts';
 export { isPlanningSessionKey, isSessionKey, SESSION_KEY } from './session-key.ts';
+export {
+  DELIVERABLE_KIND_MAX,
+  DELIVERABLE_REF_MAX,
+  DELIVERABLE_STATUSES,
+  DELIVERABLE_URL_MAX,
+  DELIVERABLES_MAX,
+  DISMISSED_LABELS_MAX,
+  isDeliverableStatus,
+  isHttpUrl,
+  isLabelSource,
+  LABEL_PATH_MAX,
+  LABEL_REASON_MAX,
+  LABEL_RULE_MAX,
+  LABEL_SOURCES,
+  LABEL_SUGGESTIONS_MAX,
+  LABELS_MAX,
+  normalizeLabelPath,
+  type DeliverableStatus,
+  type LabelSource,
+} from './labels.ts';
 export { escapeTerm, unescapeTerm } from './query.ts';
 export { approvalOpenedData, artifactDeliveredData, artifactSealedData, assertSealFits, eventBytes, EVENT_MAX_BYTES } from './channel.ts';
 export { SessionTitle, setDefaultSessionTitle, type SessionTitleDoc } from './title.ts';

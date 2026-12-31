@@ -151,6 +151,7 @@ test('sessions_list and sessions_organize MCP tools list compact metadata and va
       if (u.pathname.startsWith('/sessions/')) {
         const key = decodeURIComponent(u.pathname.slice('/sessions/'.length));
         if (key === 'pinned:1') return new Response(JSON.stringify({ key, state: 'idle', pinned: true, pendingAsks: 0, lastActivity: '2026-12-11T07:00:00.000Z' }), { status: 200 });
+        if (key === 'routine:1') return new Response(JSON.stringify({ key, state: 'idle', pinned: false, pendingAsks: 0, labels: [{ path: 'quack/routines', source: 'rule' }], lastActivity: '2026-12-11T07:00:00.000Z' }), { status: 200 });
         if (key === 'flaky:1') return new Response(JSON.stringify({ detail: 'db unavailable' }), { status: 503 });
         if (key === 'malformed:1') return new Response('{}', { status: 200 });
         return new Response(JSON.stringify({ key, state: 'idle', pinned: false, pendingAsks: 0, lastActivity: '2026-12-11T07:00:00.000Z' }), { status: 200 });
@@ -161,7 +162,10 @@ test('sessions_list and sessions_organize MCP tools list compact metadata and va
           {
             key: 'impl:acme/app#7', title: 'Fix bug', state: 'idle', group: 'Backend', pinned: true,
             snoozedUntil: '2026-12-12T00:00:00.000Z', ticket: { ref: 'github.issue:acme/app#7', url: 'https://github.com/acme/app/issues/7' },
-            expectedDeliverables: [{ kind: 'github.pr' }], pendingAsks: 0, lastActivity: '2026-12-11T07:00:00.000Z',
+            expectedDeliverables: [{ kind: 'github.pr', ref: 'acme/app#7', status: 'open' }],
+            labels: [{ path: 'app/issues', source: 'rule', rule: 'key' }],
+            labelSuggestions: [{ path: 'app/prs', reason: 'mentions PR' }],
+            pendingAsks: 0, lastActivity: '2026-12-11T07:00:00.000Z',
             cost: { currencyCode: 'USD', amountMicros: '100' }, tokens: { input: 10 },
           },
         ],
@@ -180,7 +184,10 @@ test('sessions_list and sessions_organize MCP tools list compact metadata and va
     assert.deepEqual(parsedList.sessions, [{
       key: 'impl:acme/app#7', title: 'Fix bug', state: 'idle', group: 'Backend', pinned: true,
       snoozedUntil: '2026-12-12T00:00:00.000Z', ticket: { ref: 'github.issue:acme/app#7', url: 'https://github.com/acme/app/issues/7' },
-      expectedDeliverables: [{ kind: 'github.pr' }], pendingAsks: 0, lastActivity: '2026-12-11T07:00:00.000Z',
+      expectedDeliverables: [{ kind: 'github.pr', ref: 'acme/app#7', status: 'open' }],
+      labels: [{ path: 'app/issues', source: 'rule', rule: 'key' }],
+      labelSuggestions: [{ path: 'app/prs', reason: 'mentions PR' }],
+      pendingAsks: 0, lastActivity: '2026-12-11T07:00:00.000Z',
     }]);
 
     assert.equal((await client.callTool('sessions_list', { limit: 101 })).isError, true);
@@ -192,6 +199,8 @@ test('sessions_list and sessions_organize MCP tools list compact metadata and va
       { updates: [{ key: 'ok:1', archive: true, unarchive: true }] },
       { updates: [{ key: 'ok:1', group: 'x'.repeat(61) }] },
       { updates: [{ key: 'ok:1', snoozedUntil: 'not-iso' }] },
+      { updates: [{ key: 'ok:1', labels: ['bad label!'] }] },
+      { updates: [{ key: 'ok:1', expectedDeliverables: [{ kind: 'github.pr', url: 'javascript:alert(1)' }] }] },
       { updates: [{ key: 'ok:1', unknownField: 1 }] },
     ]) {
       const res = await client.callTool('sessions_organize', bad);
@@ -202,27 +211,29 @@ test('sessions_list and sessions_organize MCP tools list compact metadata and va
     // Mixed batch: applied, skipped (including standing/pinned archive protection), and server-side error.
     const org = await client.callTool('sessions_organize', {
       updates: [
-        { key: 'impl:acme/app#7', group: 'Web UI', pinned: true, ticket: { ref: 'github.issue:acme/app#7' }, expectedDeliverables: ['github.pr'] },
+        { key: 'impl:acme/app#7', group: 'Web UI', pinned: true, ticket: { ref: 'github.issue:acme/app#7' }, expectedDeliverables: ['github.pr', { kind: 'github.issue', ref: 'acme/app#7', url: 'https://github.com/acme/app/issues/7', status: 'open' }], labels: ['app/issues'] },
         { key: 'done:1', archive: true },
         { key: 'revive:1', unarchive: true },
         { key: 'noop:1' },
         { key: 'home:main', archive: true },
         { key: 'pinned:1', archive: true },
+        { key: 'routine:1', archive: true },
         { key: 'flaky:1', archive: true },
         { key: 'malformed:1', archive: true },
         { key: 'running:1', archive: true },
       ],
     });
     assert.equal(org.isError, false);
-    assert.match(org.text, /3 applied, 5 skipped, 1 error/);
+    assert.match(org.text, /3 applied, 6 skipped, 1 error/);
     assert.match(org.text, /noop:1: skipped/);
     assert.match(org.text, /home:main: skipped \(protected standing session\)/);
     assert.match(org.text, /pinned:1: skipped \(pinned session\)/);
+    assert.match(org.text, /routine:1: skipped \(protected routine session\)/);
     assert.match(org.text, /flaky:1: skipped \(unable to verify session state\)/);
     assert.match(org.text, /malformed:1: skipped \(unable to verify session state\)/);
     assert.match(org.text, /running:1: error \(409:/);
     assert.deepEqual(patches, [
-      { key: 'impl:acme/app#7', body: { group: 'Web UI', pinned: true, ticket: { ref: 'github.issue:acme/app#7' }, expectedDeliverables: ['github.pr'] } },
+      { key: 'impl:acme/app#7', body: { group: 'Web UI', pinned: true, ticket: { ref: 'github.issue:acme/app#7' }, expectedDeliverables: ['github.pr', { kind: 'github.issue', ref: 'acme/app#7', url: 'https://github.com/acme/app/issues/7', status: 'open' }], labels: ['app/issues'] } },
       { key: 'done:1', body: { state: 'archived' } },
       { key: 'revive:1', body: { state: 'stopped' } },
       { key: 'running:1', body: { state: 'archived' } },

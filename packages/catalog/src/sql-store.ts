@@ -2,7 +2,7 @@ import { compileWhere, ftsText, type Ast, type Param, type QueryDialect, type Ta
 import { keyset } from './keyset.ts';
 import type {
   ActionWrite, ArtifactRow, AskRow, EventWrite, ListOptions, ListPage, Principal, RunOutcome, SessionCatalogStore,
-  SessionDeliverable, SessionMetadataPatch, SessionRow, SessionState, Write,
+  SessionDeliverable, SessionLabel, SessionLabelSuggestion, SessionMetadataPatch, SessionRow, SessionState, Write,
 } from './port.ts';
 
 type Row = Record<string, unknown>;
@@ -19,7 +19,7 @@ export type Driver = QueryDialect & {
 
 const SESSION_COLS = 's.key, s.incarnation, s.agent, s.title, s.default_title, s.custom_title, s.state, s.created_at, s.last_activity, s.currency, cast(s.cost_micros as text) as cost_text, '
   + 's.tokens_input, s.tokens_output, s.tokens_cache_read, s.tokens_cache_write, s.pending_asks, s.checking_asks, s.oldest_ask_at, s.last_outcome, s.last_ended_at, s.failed_steps, s.last_message, s.watermark, '
-  + 's.group_name, s.pinned, s.snoozed_until, s.ticket_ref, s.ticket_url, s.expected_deliverables';
+  + 's.group_name, s.pinned, s.snoozed_until, s.ticket_ref, s.ticket_url, s.expected_deliverables, s.labels, s.label_suggestions, s.dismissed_labels';
 const ASK_COLS = 'a.session, a.id, a.type, a.state, a.created_at, a.resolved_at, a.resolution, a.tool, a.args, a.prompt';
 const ARTIFACT_COLS = 'r.session, r.kind, r.version, r.hash, r.content, r.sealed_at, r.summary, r.deliveries';
 
@@ -31,6 +31,9 @@ const json = (v: unknown) => (typeof v === 'string' ? JSON.parse(v) : undefined)
 
 function sessionRow(r: Row): SessionRow {
   const deliverables = json(r.expected_deliverables) as SessionDeliverable[] | undefined;
+  const labels = json(r.labels) as SessionLabel[] | undefined;
+  const labelSuggestions = json(r.label_suggestions) as SessionLabelSuggestion[] | undefined;
+  const dismissedLabels = json(r.dismissed_labels) as string[] | undefined;
   return {
     key: String(r.key), agent: String(r.agent), ...(opt(r.title) !== undefined && { title: String(r.title) }), state: r.state as SessionState,
     createdAt: num(r.created_at), lastActivity: num(r.last_activity), cost: { currencyCode: String(r.currency), amountMicros: BigInt(String(r.cost_text)) },
@@ -43,8 +46,13 @@ function sessionRow(r: Row): SessionRow {
     ...(opt(r.snoozed_until) !== undefined && { snoozedUntil: num(r.snoozed_until) }),
     ...(opt(r.ticket_ref) !== undefined && { ticket: { ref: String(r.ticket_ref), ...(opt(r.ticket_url) !== undefined && { url: String(r.ticket_url) }) } }),
     ...(deliverables?.length && { expectedDeliverables: deliverables }),
+    ...(labels?.length && { labels }),
+    ...(labelSuggestions?.length && { labelSuggestions }),
+    ...(dismissedLabels?.length && { dismissedLabels }),
   };
 }
+
+const jsonArrayParam = (arr: unknown[] | null): string | null => (arr && arr.length > 0 ? JSON.stringify(arr) : null);
 
 function metadataUpdateClause(c: SessionMetadataPatch): { sets: string[]; params: Param[] } {
   const sets: string[] = [];
@@ -56,10 +64,10 @@ function metadataUpdateClause(c: SessionMetadataPatch): { sets: string[]; params
     sets.push('ticket_ref = ?', 'ticket_url = ?');
     params.push(c.ticket ? c.ticket.ref : null, c.ticket?.url ?? null);
   }
-  if (c.expectedDeliverables !== undefined) {
-    sets.push('expected_deliverables = ?');
-    params.push(c.expectedDeliverables && c.expectedDeliverables.length > 0 ? JSON.stringify(c.expectedDeliverables) : null);
-  }
+  if (c.expectedDeliverables !== undefined) { sets.push('expected_deliverables = ?'); params.push(jsonArrayParam(c.expectedDeliverables)); }
+  if (c.labels !== undefined) { sets.push('labels = ?'); params.push(jsonArrayParam(c.labels)); }
+  if (c.labelSuggestions !== undefined) { sets.push('label_suggestions = ?'); params.push(jsonArrayParam(c.labelSuggestions)); }
+  if (c.dismissedLabels !== undefined) { sets.push('dismissed_labels = ?'); params.push(jsonArrayParam(c.dismissedLabels)); }
   return { sets, params };
 }
 
@@ -142,8 +150,14 @@ export function sqlStore(driver: Driver, opts: { currency: string }): SessionCat
   }
 
   async function removeRows(sql: Sql, key: string) {
-    for (const table of ['catalog_asks', 'catalog_artifacts', 'catalog_actions', 'catalog_deliveries']) await sql.run(`delete from ${table} where session = ?`, [key]);
+    for (const table of ['catalog_asks', 'catalog_artifacts', 'catalog_actions', 'catalog_deliveries', 'catalog_session_labels']) await sql.run(`delete from ${table} where session = ?`, [key]);
     await sql.run('delete from catalog_sessions where key = ?', [key]);
+  }
+
+  async function syncSessionLabels(sql: Sql, key: string, labels: SessionLabel[] | null) {
+    await sql.run('delete from catalog_session_labels where session = ?', [key]);
+    const unique = new Set((labels ?? []).map((l) => l.path));
+    for (const path of unique) await sql.run('insert into catalog_session_labels (session, path) values (?, ?)', [key, path]);
   }
 
   async function list<T>(table: Table, alias: string, cols: string, options: ListOptions<string, { field: string; direction: 'newest' | 'oldest' }>, map: (r: Row) => T): Promise<ListPage<T>> {
@@ -207,6 +221,7 @@ export function sqlStore(driver: Driver, opts: { currency: string }): SessionCat
         const { sets, params } = metadataUpdateClause(change);
         if (!sets.length) return { applied: false };
         await sql.run(`update catalog_sessions set ${sets.join(', ')} where key = ?`, [...params, change.key]);
+        if (change.labels !== undefined) await syncSessionLabels(sql, change.key, change.labels);
         return { applied: true };
       });
     },
@@ -337,8 +352,12 @@ export function sqlStore(driver: Driver, opts: { currency: string }): SessionCat
         const deliveries = [...((json(old.deliveries) as unknown[]) ?? []), { where: d.where, link: d.link, at: d.at }];
         await sql.run('update catalog_artifacts set deliveries = ? where session = ? and kind = ? and version = ?', [JSON.stringify(deliveries), d.key, d.kind, d.version]);
         const expected = json(row.expected_deliverables) as SessionDeliverable[] | undefined;
-        if (expected?.some((item) => item.kind === d.kind && item.deliveredAt === undefined)) {
-          const stamped = expected.map((item) => (item.kind === d.kind && item.deliveredAt === undefined ? { ...item, deliveredAt: d.at } : item));
+        const canStamp = (item: SessionDeliverable) =>
+          item.kind === d.kind && item.deliveredAt === undefined && (item.status === undefined || item.status === 'open');
+        if (expected?.some(canStamp)) {
+          const stamped = expected.map((item) => (canStamp(item)
+            ? { ...item, status: 'delivered' as const, ...(item.url === undefined && d.link && { url: d.link }), deliveredAt: d.at }
+            : item));
           await sql.run('update catalog_sessions set expected_deliverables = ? where key = ?', [JSON.stringify(stamped), d.key]);
         }
       });
@@ -405,5 +424,21 @@ export function sessionMetadataDdl(types: { text: string; int: string }): string
     alter table catalog_sessions add column expected_deliverables ${t};
     create index if not exists catalog_sessions_pinned_group on catalog_sessions (pinned, group_name);
     create index if not exists catalog_sessions_ticket_ref on catalog_sessions (ticket_ref)
+  `;
+}
+
+/** Migration 5: multi-label paths, label suggestions, dismissed labels, and label hierarchy query index. */
+export function sessionLabelsDdl(types: { text: string; int: string }): string {
+  const { text: t } = types;
+  return `
+    alter table catalog_sessions add column labels ${t};
+    alter table catalog_sessions add column label_suggestions ${t};
+    alter table catalog_sessions add column dismissed_labels ${t};
+    create table if not exists catalog_session_labels (
+      session ${t} not null,
+      path ${t} not null,
+      primary key (session, path)
+    );
+    create index if not exists catalog_session_labels_path on catalog_session_labels (path, session)
   `;
 }

@@ -16,7 +16,7 @@ const SESSIONS: Record<SessionField, ValueKind> = {
   key: 'text', agent: 'text', title: 'text', state: ['running', 'idle', 'stopped', 'archived'], createdAt: 'date', lastActivity: 'date',
   'cost.currencyCode': 'string', 'cost.amountMicros': 'micros', 'tokens.input': 'int', 'tokens.output': 'int', 'tokens.cacheRead': 'int', 'tokens.cacheWrite': 'int',
   pendingAsks: 'int', oldestAskAt: 'date', 'lastRun.outcome': ['succeeded', 'denied', 'failed', 'aborted'],
-  group: 'text', pinned: 'bool', snoozedUntil: 'timestamp', 'ticket.ref': 'text',
+  group: 'text', pinned: 'bool', snoozedUntil: 'timestamp', 'ticket.ref': 'text', label: 'text',
 };
 const ASKS: Record<AskField, ValueKind> = { session: 'text', type: ['approval', 'question'], state: ['pending', 'checking', 'resolved', 'cancelled'], createdAt: 'date', resolvedAt: 'date', tool: 'text' };
 const ARTIFACTS: Record<ArtifactField, ValueKind> = { session: 'text', kind: 'text', version: 'int', sealedAt: 'date' };
@@ -135,14 +135,20 @@ function convert(q: string, fields: Record<string, ValueKind>, node: LiqeQuery):
   }
 }
 
+// Allows unquoted hierarchical label paths like `label:quack/prs` while keeping `label:/regex/` rejected.
+const escapeLabelSlashes = (q: string) =>
+  q.replace(/"(?:\\.|[^"\\])*"|((?:^|[\s(+-])label:)([^"/[{<>\s()][^\s()]*)/g, (m, pfx?: string, val?: string) =>
+    (pfx && val ? `${pfx}${val.replace(/\\.|(\/)/g, (t, slash?: string) => (slash ? '\\/' : t))}` : m));
+
 /** Parses one list's q with liqe into the port's AST, checked against that list's field set; throws QueryError. */
 export function parseQuery<L extends ListName>(list: L, q: string | null | undefined): QueryAst<FieldOf<L>> {
   if (!q?.trim()) return { kind: 'all' };
+  const prepared = list === 'sessions' ? escapeLabelSlashes(q) : q;
   let ast: LiqeQuery;
   try {
-    ast = parse(q);
+    ast = parse(prepared);
   } catch (err) {
     throw new QueryError(`${err instanceof Error ? err.message : String(err)}: escape a reserved character in a value with a backslash (key:a\\:b) or quote the value (key:"a:b")`);
   }
-  return convert(q, LISTS[list], ast) as QueryAst<FieldOf<L>>;
+  return convert(prepared, LISTS[list], ast) as QueryAst<FieldOf<L>>;
 }

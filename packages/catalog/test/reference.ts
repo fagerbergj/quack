@@ -52,7 +52,27 @@ function textMatch(list: Listed, r: Row, n: Node): boolean {
   return doc.some((_w, i) => want.every((w, k) => (trailing && k === want.length - 1 ? doc[i + k]?.startsWith(w) : doc[i + k] === w)));
 }
 
+function labelLeaf(r: Row, n: Node): boolean {
+  const labels = (r as SessionRow).labels;
+  if (!labels?.length) return false;
+  return labels.some(({ path }) => {
+    switch (n.kind) {
+      case 'match': {
+        const want = String(n.value).toLowerCase();
+        return path === want || path.startsWith(`${want}/`);
+      }
+      case 'prefix': return path.startsWith(String(n.value));
+      case 'wildcard': return glob(n.pattern!, path);
+      case 'compare': return { gt: path > String(n.value), gte: path >= String(n.value), lt: path < String(n.value), le: path <= String(n.value) }[n.op as 'gt']!;
+      case 'range': return (!n.from || (n.from.inclusive ? path >= String(n.from.value) : path > String(n.from.value)))
+        && (!n.to || (n.to.inclusive ? path <= String(n.to.value) : path < String(n.to.value)));
+    }
+    return false;
+  });
+}
+
 function leaf(list: Listed, r: Row, n: Node): boolean {
+  if (list === 'sessions' && n.field === 'label') return labelLeaf(r, n);
   const v = FIELDS[list][n.field!]!(r) as string | number | bigint | boolean | undefined;
   if (v === undefined) return false;
   const want = n.value as typeof v;
