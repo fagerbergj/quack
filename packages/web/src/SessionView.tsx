@@ -1,6 +1,7 @@
 import { Suspense, useCallback, useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
-import { abortRun, archiveSession, deleteSession, exportUrl, getMeta, renameSession, type Approval, type ModelWait, type Question, type SealedArtifact, type Spend } from './api.ts';
+import { abortRun, archiveSession, deleteSession, exportUrl, getMeta, renameSession, updateSessionMetadata, type Approval, type ModelWait, type Question, type SealedArtifact, type SessionDeliverable, type SessionTicket, type Spend } from './api.ts';
 import { DeleteDialog, RenameDialog } from './Housekeeping.tsx';
+import { GroupDialog, TicketDeliverablesDialog } from './SessionOrgDialogs.tsx';
 import { ApprovalCards, useApprovals } from './Approvals.tsx';
 import { SessionQuestions } from './Questions.tsx';
 import { SessionFailures } from './Failures.tsx';
@@ -28,7 +29,24 @@ import { Composer } from './SessionComposer.tsx';
 import { Header, More, statusOf, type ArtifactToggle, type Tone } from './SessionHeader.tsx';
 import { useSessionSocket, type Send } from './useSessionSocket.ts';
 
-type Manage = { archived: boolean; changed: () => void };
+type Manage = {
+  archived: boolean;
+  pinned?: boolean;
+  group?: string;
+  ticket?: SessionTicket;
+  expectedDeliverables?: SessionDeliverable[];
+  groups?: string[];
+  changed: () => void;
+};
+type About = {
+  agent: string;
+  created: string;
+  activity: string;
+  group?: string;
+  ticket?: SessionTicket;
+  expectedDeliverables?: SessionDeliverable[];
+};
+type ManageDialogKind = 'rename' | 'delete' | 'group' | 'ticket' | null;
 type Tab = 'pane' | 'chat';
 
 function Running({ view, waiting, active, queued }: { view: View; waiting: boolean; active: boolean; queued?: ModelWait }) {
@@ -127,21 +145,26 @@ function JumpToLatest({ away, onClick }: { away: boolean; onClick: () => void })
 }
 
 function ManageDialogs({ sessionKey, name, queued, manage, dialog, onClose }: {
-  sessionKey: string; name: string; queued: number; manage?: Manage; dialog: 'rename' | 'delete' | null; onClose: () => void;
+  sessionKey: string; name: string; queued: number; manage?: Manage; dialog: ManageDialogKind; onClose: () => void;
 }) {
   if (!manage || !dialog) return null;
   if (dialog === 'rename') return <RenameDialog current={name} save={(t) => renameSession(sessionKey, t).then(manage.changed)} onClose={onClose} />;
+  if (dialog === 'group') return <GroupDialog current={manage.group} existing={manage.groups ?? []} save={(g) => updateSessionMetadata(sessionKey, { group: g }).then(manage.changed)} onClose={onClose} />;
+  if (dialog === 'ticket') return <TicketDeliverablesDialog ticket={manage.ticket} expectedDeliverables={manage.expectedDeliverables} save={(patch) => updateSessionMetadata(sessionKey, patch).then(manage.changed)} onClose={onClose} />;
   return <DeleteDialog name={name} queued={queued} remove={() => deleteSession(sessionKey)} onClose={onClose} onDone={() => { location.hash = '#/'; manage.changed(); }} />;
 }
 
 const backLink = (key: string) => (key.startsWith('home:') ? { href: '#/', label: 'Home' } : { href: '#/sessions', label: 'Sessions' });
 const chatClass = (live: Live) => [live.paneOpen && 'lg:w-(--chat-w) lg:max-w-[calc(100%-360px)] lg:min-w-[320px] lg:flex-none', live.label && live.tab !== 'chat' && 'max-lg:hidden'].filter(Boolean).join(' ');
 
-export function SessionView({ sessionKey, agent, name, spend, manage, about }: { sessionKey: string; agent?: string; name: SessionTitle; spend?: Spend; manage?: Manage; about?: { agent: string; created: string; activity: string } }) {
+export function SessionView({ sessionKey, agent, name, spend, manage, about }: { sessionKey: string; agent?: string; name: SessionTitle; spend?: Spend; manage?: Manage; about?: About }) {
   const { view, state, error, setError, standing, artifacts: items, queued, wait, send, unqueue, load } = useSessionSocket(sessionKey, agent);
-  const [dialog, setDialog] = useState<'rename' | 'delete' | null>(null);
+  const [dialog, setDialog] = useState<ManageDialogKind>(null);
   const stopRun = useCallback(() => abortRun(sessionKey), [sessionKey]);
   const abort = () => stopRun().catch((e) => setError(errMsg(e)));
+  const togglePin = manage && (() => {
+    void updateSessionMetadata(sessionKey, { pinned: !manage.pinned }).then(manage.changed, (e) => setError(errMsg(e)));
+  });
   const pending = useApprovals(standing.approvals);
   const approvals = pending.items;
   const waiting = approvals.filter((a) => !a.approving).length + standing.questions.length;
@@ -158,8 +181,8 @@ export function SessionView({ sessionKey, agent, name, spend, manage, about }: {
   const rail = { sessionKey, title: name.text, view, meta, items, approvals, questions: standing.questions, spend: spend ?? view.spend, agent, about, markOf };
   return (
     <div style={paneStyle} className="group/pane flex h-(--ws-h) min-h-0 flex-col lg:h-auto lg:flex-1">
-      <Header sessionKey={sessionKey} name={name} back={backLink(sessionKey)} status={status} tone={tone} spend={spend ?? view.spend} archived={manage?.archived} artifact={live.headerToggle} artifactRef={live.toggleRef} onDetails={details.show}>
-        <More link={externalLink(sessionKey)} running={state === 'open' && view.running} onAbort={abort} manage={manage && { archived: manage.archived, exportHref: exportUrl(sessionKey), rename: () => setDialog('rename'), remove: () => setDialog('delete'), archive: () => { void archiveSession(sessionKey, !manage.archived).then(manage.changed, (e) => setError(errMsg(e))); } }} />
+      <Header sessionKey={sessionKey} name={name} back={backLink(sessionKey)} status={status} tone={tone} spend={spend ?? view.spend} archived={manage?.archived} group={manage?.group} ticket={manage?.ticket} artifact={live.headerToggle} artifactRef={live.toggleRef} onDetails={details.show} pin={manage && togglePin ? { pinned: Boolean(manage.pinned), toggle: togglePin } : undefined}>
+        <More link={externalLink(sessionKey)} running={state === 'open' && view.running} onAbort={abort} manage={manage && { archived: manage.archived, pinned: Boolean(manage.pinned), exportHref: exportUrl(sessionKey), pin: togglePin, group: () => setDialog('group'), ticket: () => setDialog('ticket'), rename: () => setDialog('rename'), remove: () => setDialog('delete'), archive: () => { void archiveSession(sessionKey, !manage.archived).then(manage.changed, (e) => setError(errMsg(e))); } }} />
       </Header>
       <ManageDialogs sessionKey={sessionKey} name={name.full} queued={queued.length} manage={manage} dialog={dialog} onClose={() => setDialog(null)} />
       <PaneTabs live={live} />

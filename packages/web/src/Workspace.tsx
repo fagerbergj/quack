@@ -4,6 +4,7 @@ import { errMsg } from './format.ts';
 import { Home } from './Home.tsx';
 import { sessionTitle } from './kinds.ts';
 import { multiScope, rowOf, type Row } from './sessions.ts';
+import { customGroupsOf } from './sessionTree.ts';
 import { SessionView } from './SessionView.tsx';
 
 // Relative times ("3m") move on without a write; this redraws them and reads nothing.
@@ -83,10 +84,19 @@ function headerName(key: string, s: Parameters<typeof sessionTitle>[0]) {
 export function Workspace({ data, selected, home, list }: { data: WorkspaceData; selected?: { key: string; agent?: string }; home: boolean; list?: ReactNode }) {
   if (list && !selected && !home) return <>{list}</>;
   const row = data.rows?.find((r) => r.key === selected?.key);
+  const groups = data.rows ? customGroupsOf(data.rows) : [];
   return (
     <div className="flex min-h-0 min-w-0 flex-col lg:h-dvh">
       {selected ? (
-        <SessionView key={selected.key} sessionKey={selected.key} agent={selected.agent} spend={row?.spend} about={row && { agent: row.agent, created: row.createdAt, activity: row.lastActivity }} manage={row && { archived: row.state === 'archived', changed: data.reload }} name={headerName(selected.key, row ?? { key: selected.key, agent: selected.agent ?? '' })} />
+        <SessionView
+          key={selected.key}
+          sessionKey={selected.key}
+          agent={selected.agent}
+          spend={row?.spend}
+          about={row && { agent: row.agent, created: row.createdAt, activity: row.lastActivity, group: row.group, ticket: row.ticket, expectedDeliverables: row.expectedDeliverables }}
+          manage={row && { archived: row.state === 'archived', pinned: Boolean(row.pinned), group: row.group, ticket: row.ticket, expectedDeliverables: row.expectedDeliverables, groups, changed: data.reload }}
+          name={headerName(selected.key, row ?? { key: selected.key, agent: selected.agent ?? '' })}
+        />
       ) : (
         <div className="overflow-y-auto">
           <Home rows={data.rows?.filter((r) => r.state !== 'archived')} error={data.error} now={data.now} reload={data.reload} />

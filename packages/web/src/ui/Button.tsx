@@ -17,7 +17,7 @@ const SIZES: Record<ButtonSize, string> = {
   sm: 'min-h-11 px-2.5 text-xs sm:min-h-[30px]',
 };
 
-const ICON_SIZES = { sm: 'h-11 w-11 sm:h-9 sm:w-9', md: 'h-11 w-11' } as const;
+const ICON_SIZES = { xs: 'h-7 w-7 lg:h-6 lg:w-6', sm: 'h-11 w-11 sm:h-9 sm:w-9', md: 'h-11 w-11' } as const;
 
 /** Standard action button with mobile-first touch targets and Mallard semantic variants. */
 export function Button({ variant = 'secondary', size = 'md', type = 'button', className = '', ...rest }: {

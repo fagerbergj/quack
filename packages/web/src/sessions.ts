@@ -28,10 +28,11 @@ export function startOf(key: string): string {
   return prefix === 'ui' ? 'You' : (EXTENSIONS.find((e) => e.start?.prefix === prefix)?.start?.label ?? prefix);
 }
 
-/** The Sessions list's q: `start` is a key prefix, and the default view leaves archived sessions out. */
+/** The Sessions list's q: `start` is a key prefix, `group` matches a custom group, and client-only `layout` is never sent. */
 export function sessionQuery(text: string, f: FilterValues): string {
   return [
     f.view === 'archived' ? 'state:archived' : 'NOT state:archived',
+    ...(f.group ? [`group:${escapeTerm(f.group)}`] : []),
     ...(f.agent ? [`agent:${escapeTerm(f.agent)}`] : []),
     ...(f.start ? [`key:${escapeTerm(`${f.start}:`)}*`] : []),
     ...searchTerms(text),

@@ -104,7 +104,7 @@ export function App() {
     }, () => {});
   }, []);
   const desktop = useDesktop();
-  const list = <SessionList rows={data.rows} selected={session?.key} error={data.error} now={data.now} />;
+  const list = <SessionList rows={data.rows} selected={session?.key} error={data.error} now={data.now} onChanged={data.reload} />;
   const inSidebar = listInSidebar(desktop, nav, Boolean(session));
   return (
     <SessionNamingContext.Provider value={NAMING}>

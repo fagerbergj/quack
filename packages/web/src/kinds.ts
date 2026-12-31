@@ -2,6 +2,7 @@ import type { ModelWait } from './api.ts';
 import { BLUE, plain, type Nameable, type SessionKind, type Words } from './extension.ts';
 import { EXTENSIONS } from './extensions/index.ts';
 import { failedLine, type Row } from './sessions.ts';
+import { deliverableLine } from './sessionTree.ts';
 
 export type Tone = 'muted' | 'warn' | 'bad';
 
@@ -49,6 +50,10 @@ function shown(r: Row, w: Words | undefined): Pick<Look, 'line' | 'tone' | 'wait
   if (r.checkingAsks) return APPROVING;
   if (r.waiting && (r.state === 'running' || r.waiting.error)) return { line: 'Waiting…', tone: 'muted', wait: r.waiting };
   if (interrupted(r)) return INTERRUPTED;
+  if (r.state !== 'running') {
+    const progress = deliverableLine(r);
+    if (progress) return { line: progress, tone: 'muted' };
+  }
   return w ? state(r, w) : { line: r.agent, tone: 'muted' };
 }
 
