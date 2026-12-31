@@ -283,7 +283,7 @@ export function ScheduleEditModal({ item, onClose, onSaved }: { item: Automation
   const isAction = draft.target.startsWith('action:');
   const selectedAction = isAction ? catalog.actions.find((a) => `action:${a.id}` === draft.target) : undefined;
   const { busy, error: submitError, go } = useAction(
-    () => upsertAutomation(item.id, buildEditedSchedulePayload(item, draft, selectedAction, hasTimes)),
+    async () => upsertAutomation(item.id, buildEditedSchedulePayload(item, draft, selectedAction, hasTimes)),
     onSaved,
   );
 
@@ -348,6 +348,7 @@ export function RunNowModal({ item, onClose, onCompleted }: { item: AutomationIt
 
   const submit = async () => {
     setError('');
+    setResult(undefined);
     let overrides: ActionParamMap | undefined;
     try {
       overrides = isFanout
