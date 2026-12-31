@@ -241,3 +241,78 @@ export function validateConfigValue(def: ConfigFieldDef, value: unknown): string
   if (value === undefined || value === null || value === '') return def.required ? `${def.label} is required` : undefined;
   return KIND_CHECKS[def.kind]?.(def, value);
 }
+
+const ALLOWED_PROVIDER_APIS = new Set<string>(PROVIDER_APIS);
+
+export type StoredProviderRow = {
+  id: string;
+  base_url: string;
+  api: string | null;
+  capacity: number | null;
+  models_json: string;
+  hide_json: string;
+};
+
+export type DeploymentProviderEntry = {
+  baseUrl: string;
+  apiKeyEnv?: string;
+  api?: ProviderApi;
+  apis?: ProviderApi[];
+  capacity?: number;
+  models?: Record<string, ProviderModelDef>;
+  hide?: string[];
+};
+
+/** Returns true when a config map key could pollute `Object.prototype`. */
+export const isReservedConfigKey = (key: string): boolean => RESERVED_KEYS.has(key);
+
+/** Synthetic process env var name injected for a provider's resolved API key. */
+export const providerApiKeyEnvName = (id: string): string =>
+  `QUACK_PROVIDER_${id.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_API_KEY`;
+
+/** Copies own enumerable entries from a plain object while stripping prototype-polluting keys. */
+export function sanitizeConfigMap<T>(raw: unknown): Record<string, T> {
+  const out: Record<string, T> = Object.create(null);
+  if (raw !== null && typeof raw === 'object' && !Array.isArray(raw)) {
+    for (const [k, v] of Object.entries(raw)) if (!RESERVED_KEYS.has(k)) out[k] = v as T;
+  }
+  return { ...out };
+}
+
+/** Parses a comma-separated `providers.api` column into validated wire protocols (defaulting to `openai-completions`). */
+export function parseStoredProviderApis(raw: string | null): ProviderApi[] {
+  const list = (raw ?? '').split(',').map((s) => s.trim()).filter((s): s is ProviderApi => ALLOWED_PROVIDER_APIS.has(s));
+  return list.length ? [...new Set(list)] : ['openai-completions'];
+}
+
+/** Merges non-secret schema defaults with persisted `extension_settings` values. */
+export function mergedExtensionValues(schema: readonly ConfigFieldDef[], stored: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = Object.create(null);
+  for (const def of schema) if (def.kind !== 'secret' && def.default !== undefined && !RESERVED_KEYS.has(def.key)) out[def.key] = def.default;
+  for (const [k, v] of Object.entries(stored)) if (!RESERVED_KEYS.has(k)) out[k] = v;
+  return { ...out };
+}
+
+/** Strips secret and `envOnly` fields so only deployment `settings` remain. */
+export function settingsOnlyExtensionValues(schema: readonly ConfigFieldDef[], values: Record<string, unknown>): Record<string, unknown> {
+  const excluded = new Set(schema.filter((f) => f.kind === 'secret' || f.envOnly).map((f) => f.key));
+  const out: Record<string, unknown> = Object.create(null);
+  for (const [k, v] of Object.entries(values)) if (!RESERVED_KEYS.has(k) && !excluded.has(k)) out[k] = v;
+  return { ...out };
+}
+
+/** Synthesizes one `deployment.providers[id]` entry from a `providers` table row. */
+export function buildDeploymentProviderEntry(row: StoredProviderRow, hasApiKey: boolean): DeploymentProviderEntry {
+  const models = sanitizeConfigMap<ProviderModelDef>(JSON.parse(row.models_json));
+  const parsedHide = JSON.parse(row.hide_json) as unknown;
+  const hide = Array.isArray(parsedHide) ? (parsedHide as string[]) : [];
+  const apis = parseStoredProviderApis(row.api);
+  return {
+    baseUrl: row.base_url,
+    ...(apis.length > 1 ? { apis } : row.api ? { api: apis[0] } : {}),
+    ...(row.capacity !== null ? { capacity: row.capacity } : {}),
+    ...(Object.keys(models).length ? { models } : {}),
+    ...(hide.length ? { hide } : {}),
+    ...(hasApiKey ? { apiKeyEnv: providerApiKeyEnvName(row.id) } : {}),
+  };
+}
