@@ -139,19 +139,26 @@ test('web_search and web_fetch work end-to-end offline against @quack/eval seman
   }
 });
 
-test('browser_fetch shares SourcesDoc with read_source and passes submit_report links_retrieved gate', async () => {
-  const fullMarkdown = `${'Intro section. '.repeat(3)}TAIL_MARKER_FROM_READ_SOURCE`;
+test('browser_fetch and browser_interact share SourcesDoc with read_source and pass submit_report links_retrieved gate', async () => {
+  const fetchMd = `${'Intro section. '.repeat(3)}TAIL_MARKER_FROM_READ_SOURCE`;
+  const interactMd = `${'Interactive tab content. '.repeat(3)}INTERACT_TAIL_MARKER`;
   const toolOutputs: string[] = [];
+  const capture = (ctx: { messages: Array<{ role: string; content: unknown }> }, next: ReturnType<typeof call>) => {
+    const last = ctx.messages.at(-1);
+    if (last?.role === 'toolResult') toolOutputs.push((last.content as Array<{ text?: string }>).map((c) => c.text ?? '').join('\n'));
+    return next;
+  };
   const report = [
     '## Summary',
-    'The rendered SPA documentation confirms TAIL_MARKER_FROM_READ_SOURCE [s1].',
+    'The rendered SPA docs confirm TAIL_MARKER_FROM_READ_SOURCE [s1] and INTERACT_TAIL_MARKER [s2].',
     '',
     '## Assumptions',
-    'The SPA requires headless browser rendering to populate its content.',
+    'The SPA requires headless browser rendering and clicking the API tab.',
     '',
     '## Findings',
     '- The final page at https://spa.example/docs/v2 exposes the rendered guide [s1].',
     '- Redirecting from https://spa.example/docs reaches the same page [s1].',
+    '- The interactive page at https://spa.example/docs?tab=api exposes the tab content [s2].',
     '',
   ].join('\n');
 
@@ -159,106 +166,49 @@ test('browser_fetch shares SourcesDoc with read_source and passes submit_report 
     dir: dirs.make('quack-research-browser-'),
     extra: browserSessionExtensions({
       endpoint: { url: 'http://dist.local', token: 'tok' },
-      fetch: async () => jsonRes({ url: 'https://spa.example/docs/v2', markdown: fullMarkdown, chars: fullMarkdown.length, truncated: false }),
+      fetch: async (input) => ((typeof input === 'string' ? input : input instanceof URL ? input.href : input.url).endsWith('/interact')
+        ? jsonRes({
+            url: 'https://spa.example/docs?tab=api',
+            markdown: interactMd,
+            chars: interactMd.length,
+            truncated: false,
+            stepsExecuted: 2,
+            links: [{ href: 'https://spa.example/docs?tab=sdk', text: 'SDK' }],
+          })
+        : jsonRes({ url: 'https://spa.example/docs/v2', markdown: fetchMd, chars: fetchMd.length, truncated: false })),
     }),
     steps: [
       call('browser_fetch', { url: 'https://spa.example/docs', maxChars: 20 }),
-      (ctx) => {
-        const last = ctx.messages.at(-1);
-        if (last?.role === 'toolResult') toolOutputs.push(last.content.map((c) => ('text' in c ? c.text : '')).join('\n'));
-        return call('read_source', { id: 's1', offset: 20 });
-      },
-      (ctx) => {
-        const last = ctx.messages.at(-1);
-        if (last?.role === 'toolResult') toolOutputs.push(last.content.map((c) => ('text' in c ? c.text : '')).join('\n'));
-        return call('write', { path: 'artifacts/report.md', content: report });
-      },
+      (ctx) => capture(ctx, call('read_source', { id: 's1', offset: 20 })),
+      (ctx) => capture(ctx, call('browser_interact', { url: 'https://spa.example/docs', steps: [{ type: 'click', selector: '#tab-api' }, { type: 'wait', ms: 200 }], maxChars: 24 })),
+      (ctx) => capture(ctx, call('read_source', { id: 's2', offset: 24 })),
+      (ctx) => capture(ctx, call('write', { path: 'artifacts/report.md', content: report })),
       call('submit_report', {}),
-      fauxAssistantMessage('Delivered cited SPA report.'),
+      fauxAssistantMessage('Delivered cited browser report.'),
     ],
   });
 
   try {
-    const done = await session.submit('Summarize the SPA docs.', 'r-browser', true);
-    assert.equal(done.status === 'done' && done.answer, 'Delivered cited SPA report.');
+    const done = await session.submit('Summarize the SPA docs and API tab.', 'r-browser', true);
+    assert.equal(done.status === 'done' && done.answer, 'Delivered cited browser report.');
     assert.match(toolOutputs[0] ?? '', /^\[s1\] https:\/\/spa\.example\/docs\/v2\n\n/);
     assert.match(toolOutputs[0] ?? '', /read_source id "s1" offset 20/);
     assert.match(toolOutputs[1] ?? '', /TAIL_MARKER_FROM_READ_SOURCE/);
+    assert.match(toolOutputs[2] ?? '', /^\[s2\] https:\/\/spa\.example\/docs\?tab=api\n\n/);
+    assert.match(toolOutputs[2] ?? '', /Links:\n- SDK: https:\/\/spa\.example\/docs\?tab=sdk/);
+    assert.match(toolOutputs[3] ?? '', /INTERACT_TAIL_MARKER/);
 
     const sources = await session.harness.snapshot(SourcesDoc, session.root.id, BACKGROUND_CONTEXT);
-    assert.equal(sources?.sources.length, 1);
     assert.deepEqual(
-      { id: sources?.sources[0]?.id, url: sources?.sources[0]?.url, asked: sources?.sources[0]?.asked },
-      { id: 's1', url: 'https://spa.example/docs/v2', asked: 'https://spa.example/docs' },
+      sources?.sources.map(({ id, url, asked }) => ({ id, url, asked })),
+      [
+        { id: 's1', url: 'https://spa.example/docs/v2', asked: 'https://spa.example/docs' },
+        { id: 's2', url: 'https://spa.example/docs?tab=api', asked: 'https://spa.example/docs' },
+      ],
     );
 
     const artifacts = await session.harness.snapshot(Artifacts, session.root.id, BACKGROUND_CONTEXT);
-    const sealed = latestSealed(artifacts, 'research.report');
-    assert.equal(sealed?.verdict?.passed, true);
-  } finally {
-    await session.close();
-  }
-});
-
-test('browser_interact shares SourcesDoc with read_source and passes submit_report links_retrieved gate', async () => {
-  const fullMarkdown = `${'Interactive tab content. '.repeat(3)}INTERACT_TAIL_MARKER`;
-  const toolOutputs: string[] = [];
-  const report = [
-    '## Summary',
-    'The interactive API tab confirms INTERACT_TAIL_MARKER [s1].',
-    '',
-    '## Assumptions',
-    'The page requires clicking the API tab before its content renders.',
-    '',
-    '## Findings',
-    '- The final page at https://spa.example/docs?tab=api exposes the tab content [s1].',
-    '',
-  ].join('\n');
-
-  const { session } = await openResearchSession({
-    dir: dirs.make('quack-research-interact-'),
-    extra: browserSessionExtensions({
-      endpoint: { url: 'http://dist.local', token: 'tok' },
-      fetch: async () => jsonRes({
-        url: 'https://spa.example/docs?tab=api',
-        markdown: fullMarkdown,
-        chars: fullMarkdown.length,
-        truncated: false,
-        stepsExecuted: 2,
-        links: [{ href: 'https://spa.example/docs?tab=sdk', text: 'SDK' }],
-      }),
-    }),
-    steps: [
-      call('browser_interact', { url: 'https://spa.example/docs', steps: [{ type: 'click', selector: '#tab-api' }, { type: 'wait', ms: 200 }], maxChars: 24 }),
-      (ctx) => {
-        const last = ctx.messages.at(-1);
-        if (last?.role === 'toolResult') toolOutputs.push(last.content.map((c) => ('text' in c ? c.text : '')).join('\n'));
-        return call('read_source', { id: 's1', offset: 24 });
-      },
-      (ctx) => {
-        const last = ctx.messages.at(-1);
-        if (last?.role === 'toolResult') toolOutputs.push(last.content.map((c) => ('text' in c ? c.text : '')).join('\n'));
-        return call('write', { path: 'artifacts/report.md', content: report });
-      },
-      call('submit_report', {}),
-      fauxAssistantMessage('Delivered cited interactive report.'),
-    ],
-  });
-
-  try {
-    const done = await session.submit('Inspect the API tab.', 'r-interact', true);
-    assert.equal(done.status === 'done' && done.answer, 'Delivered cited interactive report.');
-    assert.match(toolOutputs[0] ?? '', /^\[s1\] https:\/\/spa\.example\/docs\?tab=api\n\n/);
-    assert.match(toolOutputs[0] ?? '', /Links:\n- SDK: https:\/\/spa\.example\/docs\?tab=sdk/);
-    assert.match(toolOutputs[1] ?? '', /INTERACT_TAIL_MARKER/);
-
-    const sources = await session.harness.snapshot(SourcesDoc, session.root.id, BACKGROUND_CONTEXT);
-    assert.equal(sources?.sources.length, 1);
-    assert.equal(sources?.sources[0]?.asked, 'https://spa.example/docs');
-
-    const artifacts = await session.harness.snapshot(Artifacts, session.root.id, BACKGROUND_CONTEXT);
-    const sealed = latestSealed(artifacts, 'research.report');
-    assert.equal(sealed?.verdict?.passed, true);
+    assert.equal(latestSealed(artifacts, 'research.report')?.verdict?.passed, true);
   } finally {
     await session.close();
   }

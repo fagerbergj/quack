@@ -23,7 +23,16 @@ const write = (spec: () => ContractSpec): Step => (c) => call('write', { path: '
 const jf = { kind: 'person', name: 'jf' } as const;
 
 const judge = { says: 'yes', asked: 0, held: undefined as Promise<void> | undefined, asking: undefined as (() => void) | undefined };
-const held = (reply: ReturnType<typeof judgeReply>) => (reply && judge.held ? (judge.asking?.(), judge.held.then(() => reply)) : reply);
+const held = (reply: ReturnType<typeof judgeReply>, signal?: AbortSignal) => {
+  if (!reply || !judge.held) return reply;
+  judge.asking?.();
+  return new Promise<NonNullable<ReturnType<typeof judgeReply>>>((resolve, reject) => {
+    const abort = () => reject(signal!.reason ?? new Error('aborted'));
+    if (signal?.aborted) return abort();
+    signal?.addEventListener('abort', abort, { once: true });
+    void judge.held!.then(() => { signal?.removeEventListener('abort', abort); resolve(reply); });
+  });
+};
 const judgeReply = (p: string) => {
   const answer = (q: string) => ({ choice: /implement the non-goal/.test(q) ? 'no' : judge.says, confidence: 1, reason: judge.says === 'yes' ? 'fine' : 'no field carries it' });
   if (/^(Decision|Evidence):/.test(p)) judge.asked++;
@@ -37,7 +46,7 @@ async function open(script: Step[], maxRevisions = 2, inputs?: ReturnType<typeof
   await copyRepoFiles(join(dir, 'workspace'), ['packages/sleeper/src/service.ts', 'packages/web/src/extensions/sleeper/api.ts']);
   return openStubSession({
     dir,
-    replies: Array.from({ length: 80 }, () => (c: Msgs) => held(judgeReply(text(c))) ?? queue.shift()!(c)),
+    replies: Array.from({ length: 80 }, () => (c: Msgs, o?: { signal?: AbortSignal }) => held(judgeReply(text(c)), o?.signal) ?? queue.shift()!(c)),
     extensions: [CodingTools, ...(await judgeManifest.session!({ maxRevisions }, {}, [])), ...contractsSessionExtensions(inputs)],
   });
 }
@@ -88,20 +97,31 @@ async function defineV1(s: Open) {
   return { run, q1, q2 };
 }
 
-test('the question flow asks one at a time and seals version 1 only after the answers', async () => {
-  const s = await open(v1Script);
+test('the question flow asks one at a time, seals and proposes version 1 after the answers, and approving records that exact artifact', async () => {
+  let seen = '';
+  const s = await open([...v1Script.slice(0, -1), (c) => ((seen = text(c)), fauxAssistantMessage('Version 1 is approved.'))]);
   const { run, q1, q2 } = await defineV1(s);
-  await approve(s);
+  const item = await nextProposal(s);
+  assert.equal(await sessionTitle(s), 'Sleeper schedule endpoint', 'the passed spec names the session before the person is asked');
+  const [v1] = await versions(s);
+  assert.deepEqual([item.args.summary, item.args.version, item.args.artifact, item.args.hash], ['Approve GET /apps/sleeper/schedule v1', 1, 1, v1.hash]);
+  assert.ok(Array.isArray(item.args.findings) && Array.isArray(item.args.breaks));
+  assert.equal((await kindOf(s, 'contract.approved')).length, 0, 'nothing is approved before the person says so');
+  assert.equal(await resolveApproval(s.root, item.id, { decision: 'approve', by: jf }, ctx), true);
+  assert.equal(await resolveApproval(s.root, item.id, { decision: 'approve', by: jf }, ctx), false, 'a second tab finds it decided');
   const done = await run;
   assert.match(received.versioning, /^Answer: Keep the existing unversioned route\. Note: Keep it boring\.\n/);
   assert.match(received.time, /^Answer in their own words: ISO 8601, always UTC\n/);
   assert.equal(done.status === 'done' && done.answer, 'Version 1 is approved.');
-  const [v1] = await versions(s);
+  assert.match(seen, /passed\.[\s\S]*Version 1 is approved\./);
   assert.equal(v1.summary, 'Sleeper schedule endpoint, version 1');
   assert.equal(v1.outcome, 'v1');
   assert.equal((v1.verdict as { passed: boolean }).passed, true);
   const spec = JSON.parse(v1.content) as ContractSpec;
   assert.deepEqual(spec.choices.flatMap((c) => c.why.filter((w) => w.source === 'answer').map((w) => w.ref)), [q1.question, q2.question]);
+  const [approved] = await kindOf(s, 'contract.approved');
+  assert.deepEqual([approved.outcome, approved.summary], ['v1', 'Approved version 1']);
+  assert.deepEqual(JSON.parse(approved.content), { version: 1, artifact: 1, hash: v1.hash, note: 'Approved version 1', approval: item.id });
   await s.close();
 });
 
@@ -188,26 +208,6 @@ test('end to end: version 1, then a version 2 that names the Sleeper page, each 
   assert.deepEqual(sealed.map((got) => (JSON.parse(got.facts) as { breaking: unknown[] }).breaking.length > 0), [false, true, true]);
 });
 
-test('a version that passes is put up for approval in the same submit, and approving records that exact artifact', async () => {
-  let seen = '';
-  const s = await open([...v1Script.slice(0, -1), (c) => ((seen = text(c)), fauxAssistantMessage('Version 1 is approved.'))]);
-  const { run } = await defineV1(s);
-  const item = await nextProposal(s);
-  assert.equal(await sessionTitle(s), 'Sleeper schedule endpoint', 'the passed spec names the session before the person is asked');
-  const [v1] = await versions(s);
-  assert.deepEqual([item.args.summary, item.args.version, item.args.artifact, item.args.hash], ['Approve GET /apps/sleeper/schedule v1', 1, 1, v1.hash]);
-  assert.ok(Array.isArray(item.args.findings) && Array.isArray(item.args.breaks));
-  assert.equal((await kindOf(s, 'contract.approved')).length, 0, 'nothing is approved before the person says so');
-  assert.equal(await resolveApproval(s.root, item.id, { decision: 'approve', by: jf }, ctx), true);
-  assert.equal(await resolveApproval(s.root, item.id, { decision: 'approve', by: jf }, ctx), false, 'a second tab finds it decided');
-  assert.equal((await run).status, 'done');
-  assert.match(seen, /passed\.[\s\S]*Version 1 is approved\./);
-  const [approved] = await kindOf(s, 'contract.approved');
-  assert.deepEqual([approved.outcome, approved.summary], ['v1', 'Approved version 1']);
-  assert.deepEqual(JSON.parse(approved.content), { version: 1, artifact: 1, hash: v1.hash, note: 'Approved version 1', approval: item.id });
-  await s.close();
-});
-
 type Held = { passed: boolean; feedback: string[]; detail: { passed: boolean; checks: Array<{ id: string; met: unknown; notes: string[] }> } };
 const checksOf = (s: Open, id: string) => first(s, Approvals, (v) => ((v as { items?: Record<string, { checks?: Held | null }> } | null)?.items?.[id]?.checks ?? undefined));
 const judgeSays = (t: { after: (fn: () => void) => void }, says: string) => {
@@ -265,14 +265,13 @@ const rowOf = async (s: Open, id: string) => (await s.harness.snapshot(Approvals
 test('Stop during the approve-time checks withdraws the approval at once, leaving no held approve, and a late answer is refused with why', async (t) => {
   judgeSays(t, 'yes');
   const hold = holdJudge();
+  t.after(() => hold.release());
   const s = await settings([() => fauxAssistantMessage('Version 1 is approved.')]);
   const run = s.submit('Define the Sleeper settings file', 'r-1', true);
   const p = await nextProposal(s);
   await resolveApproval(s.root, p.id, { decision: 'approve', by: jf }, ctx);
   await hold.asked;
-  const stopping = s.abort('service');
-  hold.release();
-  await stopping;
+  await s.abort('service');
   assert.equal((await run).status, 'unanswered');
   // The stopped call can act on it no more, so Stop withdraws it: the page drops it rather than reading "Checking", and an answer is refused.
   const row = await rowOf(s, p.id);
@@ -286,14 +285,14 @@ test('Stop during the approve-time checks withdraws the approval at once, leavin
 test('a restart while an approve is being checked recovers: the version is approved once the checks pass', async (t) => {
   judgeSays(t, 'yes');
   const hold = holdJudge();
+  t.after(() => hold.release());
   const s = await settings([() => fauxAssistantMessage('Version 1 is approved.')]);
-  void s.submit('Define the Sleeper settings file', 'r-1', false);
+  const submitted = s.submit('Define the Sleeper settings file', 'r-1', false);
   const p = await nextProposal(s);
+  await submitted;
   await resolveApproval(s.root, p.id, { decision: 'approve', by: jf }, ctx);
   await hold.asked;
-  const closing = s.close();
-  hold.release();
-  await closing;
+  await s.close();
   judge.held = undefined;
   const again = await open([() => fauxAssistantMessage('Version 1 is approved.')], 2, undefined, dirname(s.workspace));
   // The shutdown leaves the approve held (or, if the replay was quick, already recorded); the replayed call runs its checks again.

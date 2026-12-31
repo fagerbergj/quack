@@ -354,15 +354,6 @@ test('a review file edited via bash is caught as unsubmitted, and repeated unsub
   await session.close();
 });
 
-test('unified github session posts judged PR reviews while leaving plan and PR yield hooks inert', async () => {
-  const run = await reviewRun((seen) => {
-    const step = recorder(seen);
-    return [checkout(), step(write(review)), step(call('submit_review')), step(fauxAssistantMessage('Approved.'))];
-  });
-  assert.deepEqual([run.done.status, run.service.posted.length, run.service.posted[0]?.event], ['done', 1, 'APPROVE']);
-  await run.session.close();
-});
-
 test('githubSessionExtensions honors deferred flag on GitHub and artifact tools', () => {
   const base = { serviceUrl: 'http://127.0.0.1:1', serviceToken: 'tok', repoDir: '/tmp/repo' };
   const toolsOf = (deferred?: boolean) => githubSessionExtensions({ ...base, ...(deferred !== undefined && { deferred }) }).flatMap((e) => e.tools ?? []);

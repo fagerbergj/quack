@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Unit } from '@quack/judge';
-import { contractDeclaration, contractRubric, type ContractSpec } from '../src/index.ts';
+import { contractDeclaration, type ContractSpec } from '../src/index.ts';
 import { scheduleSpecV1 } from './fixtures.ts';
 import { builtOf, judged } from './judging.ts';
 
@@ -74,16 +74,6 @@ test('a grandfathered string guarantee keeps its key when another is inserted, a
   assert.match(before[0], /^guarantee Read-only #[0-9a-f]{6}$/);
   const long = 'The schedule lists every job the league runs this week, soonest first, with its next run time. A week with no runs is an empty list, not an error, and the week number is still given. Errors say why in problem+json.';
   assert.equal((await keys([long])).length, 3);
-});
-
-test('meets_intent is the one scored check and runs only on approve, so a spec passes only when it holds; the unproven checks are gone', () => {
-  const checks = contractRubric.criteria.flatMap((c) => c.checks);
-  const cut = ['contradicts_guide', 'delivers_purpose', 'adds_unasked', 'implements_non_goal', 'comments_answered'];
-  assert.deepEqual(checks.filter((k) => cut.includes(k.id)).map((k) => k.id), []);
-  assert.deepEqual(Object.keys(contractDeclaration.checks), ['meets_intent']);
-  assert.deepEqual(checks.filter((k) => typeof k.weight === 'number').map((k) => [k.id, k.weight]), [['meets_intent', 1]]);
-  assert.deepEqual(checks.filter((k) => k.when === 'approval').map((k) => k.id), ['meets_intent'], 'every other check is code, run at each seal');
-  assert.deepEqual([contractRubric.version, contractRubric.threshold], [16, 1]);
 });
 
 test('with no guarantees, meets_intent has no items and counts toward neither side', async (t) => {

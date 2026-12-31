@@ -58,11 +58,18 @@ async function runPlanning(script: Step[], prompt: string, toolsToApprove: strin
   process.env.QUACK_SESSION_KEY = 'impl:acme/widgets#10';
   const faux = fauxProvider({ models: [{ id: 'stub' }] });
   const queue = [...script];
-  faux.setResponses(Array.from({ length: 80 }, () => (c: Msgs) => judgeReply(msgText(c)) ?? queue.shift()!(c)));
+  let session!: Awaited<ReturnType<typeof openSession>>;
+  const titles: Array<string | undefined> = [];
+  faux.setResponses(Array.from({ length: 80 }, () => async (c: Msgs) => {
+    const judge = judgeReply(msgText(c));
+    if (judge) return judge;
+    titles.push((await session.harness.snapshot(SessionTitle, session.root.id, ctx))?.title ?? undefined);
+    return queue.shift()!(c);
+  }));
   const models = buildModels(parseDeployment({ defaultModel: 'unused/m', providers: { unused: { baseUrl: 'http://127.0.0.1:1/v1', models: { m: { contextWindow: 8192, maxTokens: 1024 } } } } }));
   models.setProvider(faux.provider);
   const m = faux.getModel();
-  const session = await openSession({
+  session = await openSession({
     dir: await tmp(),
     models,
     agent: {
@@ -83,8 +90,7 @@ async function runPlanning(script: Step[], prompt: string, toolsToApprove: strin
     }
     const out = await done;
     const docs = await session.harness.snapshot(Artifacts, session.root.id, ctx);
-    const title = (await session.harness.snapshot(SessionTitle, session.root.id, ctx))?.title ?? undefined;
-    return { out, docs, title };
+    return { out, docs, titles };
   } finally {
     await session.close();
     if (prev === undefined) delete process.env.QUACK_SESSION_KEY;
@@ -105,8 +111,8 @@ test('a plan-only session with contracts and mockups loaded submits its plan wit
   assert.deepEqual(sealedVersions(docs, MOCKUP_KIND), []);
 });
 
-test('a planning session seals and settles a contract spec and a mockup, then submit_plan still goes through', async () => {
-  const { out, docs } = await runPlanning(
+test('a planning session seals and settles a contract spec and a mockup without renaming the session, then submit_plan still goes through', async () => {
+  const { out, docs, titles } = await runPlanning(
     [
       stepCall('write', { path: 'artifacts/spec.json', content: JSON.stringify(SPEC, null, 2) }),
       stepCall('submit_contract'),
@@ -120,21 +126,7 @@ test('a planning session seals and settles a contract spec and a mockup, then su
     ['propose_contract', 'propose_mockup', 'propose_plan'],
   );
   assert.equal(out.status, 'done');
+  assert.deepEqual(titles.slice(0, 6), [undefined, undefined, undefined, undefined, undefined, undefined], 'co-artifact seals in a planning session never rename it');
   const spec = latestSealed(docs, CONTRACT_KIND)!;
   assert.deepEqual([spec.version, (spec.verdict as { passed: boolean } | null)?.passed, latestSealed(docs, MOCKUP_KIND)?.version, latestSealed(docs, PLAN_KIND)?.version, latestSealed(docs, PLAN_APPROVED_KIND)?.outcome], [1, true, 1, 1, 'v1']);
-});
-
-test('co-artifact seals in a planning session never rename it', async () => {
-  const { out, docs, title } = await runPlanning(
-    [
-      stepCall('write', { path: 'artifacts/spec.json', content: JSON.stringify(SPEC, null, 2) }),
-      stepCall('submit_contract'),
-      stepCall('write', { path: 'artifacts/mockup.html', content: MOCKUP }),
-      stepCall('submit_mockup'),
-      () => fauxAssistantMessage('Both co-artifacts are approved.'),
-    ],
-    'Co-design the budget tracker',
-    ['propose_contract', 'propose_mockup'],
-  );
-  assert.deepEqual([out.status, latestSealed(docs, CONTRACT_KIND)?.version, latestSealed(docs, MOCKUP_KIND)?.version, title], ['done', 1, 1, undefined]);
 });

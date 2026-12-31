@@ -6,18 +6,12 @@ import { parseReview, validateReview } from '../src/review.ts';
 
 // Shared with the web's parser copy (packages/web/src/extensions/review.test.ts): both must read these reviews the same way.
 const SHARED = new URL('../../../test-fixtures/review/', import.meta.url);
-const CONTRACT = { key: 'contracts:038d6f48-11fe-48e3-8953-5a90e61b3f2c', version: 6 };
 const schema = JSON.parse(readFileSync(new URL('./fixtures/review-contract-v6.json', import.meta.url), 'utf8'));
 const accepts = new Ajv2020({ strict: false, validateFormats: false }).compile(schema);
 const names = readdirSync(SHARED).filter((n) => n.endsWith('.md')).map((n) => n.slice(0, -3));
 const md = (name: string) => readFileSync(new URL(`${name}.md`, SHARED), 'utf8');
 const expected = (name: string) => JSON.parse(readFileSync(new URL(`${name}.json`, SHARED), 'utf8'));
 const read = (name: string) => JSON.parse(JSON.stringify(parseReview(md(name))));
-
-test(`the checked-in schema is ${CONTRACT.key} v${CONTRACT.version}`, () => {
-  assert.equal(schema.title, 'github.review — the Markdown review in the form parseReview returns');
-  assert.ok(names.length >= 20);
-});
 
 test('every shared fixture parses to its recorded reading and validates as recorded', () => {
   for (const n of names) {

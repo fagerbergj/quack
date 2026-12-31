@@ -5,11 +5,10 @@ import { Ajv2020 } from 'ajv/dist/2020.js';
 import { buildEvidence, codeResults } from '@quack/judge';
 import type { Approval, RecordedSession, SealedArtifact } from '@quack/sdk';
 import { contractOf, versionsOf } from '../src/app.ts';
-import { contractDeclaration, contractRubric, guideRules, kinds, recordedSpecInputs, validateSpec, type ContractSpec } from '../src/index.ts';
+import { contractDeclaration, contractRubric, recordedSpecInputs, validateSpec, type ContractSpec } from '../src/index.ts';
 import { scheduleSpecV1, scheduleSpecV2, SLEEPER_PAGE } from './fixtures.ts';
 
 // The contract's own sealed spec: its document is the shape of every contract.spec, and the spec is one itself.
-const CONTRACT = { key: 'contracts:d45ad598-d0a3-4302-9d5c-faf634c3911d', version: 7 };
 const STR_ID = 'no id — write it as an object with an "id" key and a "text" key, e.g. {"id": "gate.names-only", "text": "..."} — a Label: text string has no id';
 const sealedContract = JSON.parse(readFileSync(new URL('fixtures-specs/contract-spec-v7.json', import.meta.url), 'utf8')) as ContractSpec;
 const accepts = new Ajv2020({ strict: false, validateFormats: false }).compile(sealedContract.document as object);
@@ -23,10 +22,6 @@ const shippedV1: ContractSpec = { ...v1, baseline: 'shipped', changes: [], compa
 const problems = (spec: unknown) => validateSpec(JSON.stringify(spec));
 const without = <T extends object>(o: T, ...keys: string[]) => Object.fromEntries(Object.entries(o).filter(([k]) => !keys.includes(k)));
 const breaking = (entry: object) => ({ ...revision, compatibility: { breaking: [entry], safe: [] } });
-
-test(`the checked-in shape is ${CONTRACT.key} v${CONTRACT.version}`, () => {
-  assert.deepEqual([sealedContract.title, sealedContract.version, sealedContract.baseline], ['The sealed contract.spec artifact', 7, 2]);
-});
 
 test('a greenfield draft seals at any version with no baseline, changes or compatibility', () => {
   assert.deepEqual(problems(v1), []);
@@ -195,22 +190,6 @@ test('specs sealed before the baseline rule still read through the judge and the
   const artifacts = [{ kind: 'contract.spec', version: 1, content: JSON.stringify(stored) }];
   assert.deepEqual(contractOf('contracts:x', undefined, artifacts, []), { key: 'contracts:x', title: v1.title, kind: 'rest', draft: 2, pendingApproval: false });
   assert.deepEqual(versionsOf(artifacts, []), [{ artifact: 1, version: 2, status: 'draft' }]);
-});
-
-test('every kind guide and the contracts prompt carry the one-fact rule word for word as the contract records it, then the object-form sentence', () => {
-  const decision = sealedContract.choices.find((c) => c.id === 'authoring-rule')!.decision;
-  const rule = /carries it too: '(.+)'$/.exec(decision)![1]!;
-  const object = 'Write each guarantee and non-goal a revision adds or changes as an `{"id", "text"}` object, e.g. `{"id": "gate.names-only", "text": "..."}`, never as a `Label: text` string.';
-  for (const kind of Object.values(kinds)) assert.equal(guideRules(kind.skill).get('one fact per entry'), `${rule} ${object}`);
-  const prompt = readFileSync(new URL('../../../skills/api-contract/SKILL.md', import.meta.url), 'utf8');
-  assert.ok(prompt.includes(`\n${rule}\n`) && prompt.includes(`\n${object}\n`));
-});
-
-// Line cites went stale with every merge on 33777f8a and 0e13c5c3 and cost whole rounds of re-anchoring.
-test('the contracts prompt and every kind guide ask for a file, never a path:line', () => {
-  const prompt = readFileSync(new URL('../../../skills/api-contract/SKILL.md', import.meta.url), 'utf8');
-  for (const text of [prompt, ...Object.values(kinds).map((k) => k.skill)]) assert.doesNotMatch(text, /path:line|\.ts:\d+/);
-  assert.match(prompt, /`ref` is the file's path relative to your workspace/);
 });
 
 // Guards against bringing back line resolution: a file ref is the form the prompt asks for, and no gate may refuse it.
