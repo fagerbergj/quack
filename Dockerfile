@@ -48,7 +48,7 @@ COPY packages/web packages/web
 RUN npm run build -w packages/web
 
 FROM node:26.15.1-trixie-slim
-RUN --mount=type=cache,target=/var/cache/apt,sharing=locked --mount=type=cache,target=/var/lib/apt/lists,sharing=locked apt-get update && apt-get install -y --no-install-recommends git curl ca-certificates python3 python3-venv
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked --mount=type=cache,target=/var/lib/apt/lists,sharing=locked apt-get update && apt-get install -y --no-install-recommends git curl ca-certificates python3 python3-venv gcc libc6-dev
 # Fallback author identity for sandbox commits; repo config and GIT_AUTHOR_*/GIT_COMMITTER_* override it.
 RUN git config --system user.name "Quack" && git config --system user.email "quack@local"
 # rmc draws reMarkable notebooks (packages/remarkable); its venv comes first on PATH so python3 finds it.

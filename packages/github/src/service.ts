@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { isPlainObject, sendProblem, serviceHttp, tooLarge, type App, type AppContext, type DomainEvent } from '@quack/sdk';
 import { alertRoute } from './alerts.ts';
-import { GithubError, NoInstallation, RateLimited, type GithubApp } from './app.ts';
+import { GithubError, listOpenPulls, NoInstallation, RateLimited, type GithubApp } from './app.ts';
 import { mergePullRequest } from './automerge.ts';
 import { fanoutRepos } from './fanout.ts';
 import { allCheckRuns, allReviews, reviewFeedback, type GithubReview } from './feedback.ts';
@@ -299,17 +299,12 @@ async function createRoute(req: IncomingMessage, res: ServerResponse, app: Githu
 }
 
 type RepoPayload = { default_branch?: string; language?: string | null; archived?: boolean };
-type OpenPullSummary = { number?: number; title?: string; head?: { ref?: string }; html_url?: string };
 
 async function repoInfoRoute(res: ServerResponse, app: GithubApp, config: ServiceConfig, owner: string, repo: string) {
   const rawRepo = (await app.asInstallation(owner, repo, 'GET', `/repos/${owner}/${repo}`)).json as RepoPayload | undefined;
   if (!rawRepo) return sendProblem(res, 404, 'no such repository');
-  const pullsRes = await app.asInstallation(owner, repo, 'GET', `/repos/${owner}/${repo}/pulls?state=open&per_page=50`);
-  const rawPulls = Array.isArray(pullsRes.json) ? (pullsRes.json as OpenPullSummary[]) : [];
   const defaultBranch = rawRepo.default_branch ?? 'main';
-  const openPulls = rawPulls
-    .filter((p) => typeof p?.number === 'number')
-    .map((p) => ({ number: p.number!, title: p.title ?? '', headRef: p.head?.ref ?? '', url: p.html_url ?? '' }));
+  const openPulls = await listOpenPulls(app, owner, repo);
   send(res, 200, {
     owner,
     repo,

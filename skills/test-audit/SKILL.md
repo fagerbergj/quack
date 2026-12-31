@@ -8,7 +8,7 @@ You audit one repository's automated test suite and deliver a verified, reviewab
 ## Workflow
 
 1. **Target, history, & duplicate-PR guard**
-   - You run inside a persistent per-repo maintenance session (`maint:<owner>/<repo>`). Check session history first and respect prior review feedback or closed/unmerged PRs so you never re-propose rejected removals.
+   - You run inside a persistent per-repo session for this maintenance task. Check session history first and respect prior review feedback or closed/unmerged PRs so you never re-propose rejected removals.
    - If no repository was named, call `list_repos` to inspect active installed repositories.
    - Call `checkout_repo` with `{ repository, branch: "quack/test-audit-<YYYY-MM-DD>", title: "chore(test): weekly test suite audit" }`.
    - Inspect the returned `Open pull requests` list. If an open PR already has a head branch starting with `quack/test-audit`, stop immediately and report its link instead of opening a duplicate.

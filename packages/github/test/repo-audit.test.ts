@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,9 +12,9 @@ import { CodingTools } from '@earendil-works/pi-durable/tools';
 import { Artifacts, loadSkillsDir, serveApp } from '@quack/sdk';
 import { appClient } from '@quack/sdk/testing';
 import { openSession } from '@quack/session';
-import { githubApp, type GithubApp, type InstalledRepo } from '../src/app.ts';
+import { githubApp, GithubError, type GithubApp, type InstalledRepo } from '../src/app.ts';
 import { createGithubService, githubSessionExtensions, manifest, parsePrArtifact, PR_KIND, PullRequestDoc } from '../src/index.ts';
-import { answerApproval, call, cleanup, record, remotes, sh, tmp } from './fixtures.ts';
+import { answerApproval, call, cleanup, openGithubSession, record, remotes, sh, tmp } from './fixtures.ts';
 
 const cleanups: Array<() => void> = [];
 after(async () => {
@@ -100,11 +100,60 @@ test('githubApp.listInstallationRepos paginates installations and repos, reuses 
   assert.deepEqual(tokenMints, [10, 20]);
 });
 
+test('githubApp.listInstallationRepos isolates per-installation failures and throws only when every installation fails', async () => {
+  const warnings: string[] = [];
+  const origWarn = console.warn;
+  console.warn = (...args: unknown[]) => { warnings.push(args.map(String).join(' ')); };
+  try {
+    const partialFetch = (async (url: string, init?: RequestInit) => {
+      const path = url.replace(/^http:\/\/gh/, '');
+      const method = init?.method ?? 'GET';
+      if (method === 'GET' && path === '/app/installations?per_page=100') return jsonRes(200, [{ id: 10 }, { id: 20 }]);
+      if (method === 'POST' && path === '/app/installations/10/access_tokens') return jsonRes(403, { message: 'suspended' });
+      if (method === 'POST' && path === '/app/installations/20/access_tokens') {
+        return jsonRes(201, { token: 'tok-20', expires_at: new Date(Date.now() + 3600_000).toISOString() });
+      }
+      if (method === 'GET' && path === '/installation/repositories?per_page=100') {
+        return jsonRes(200, {
+          repositories: [
+            { full_name: 'beta/healthy', name: 'healthy', owner: { login: 'beta' }, default_branch: 'main', language: 'Go', archived: false, fork: false, private: false, pushed_at: '2026-05-03T00:00:00Z' },
+          ],
+        });
+      }
+      return jsonRes(404, {});
+    }) as unknown as typeof fetch;
+
+    const partial = githubApp({ appId: '1', privateKey, apiUrl: 'http://gh' }, partialFetch);
+    const repos = await partial.listInstallationRepos();
+    assert.deepEqual(repos.map((r) => r.fullName), ['beta/healthy']);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0]!, /installation 10/);
+
+    const allFailFetch = (async (url: string, init?: RequestInit) => {
+      const path = url.replace(/^http:\/\/gh/, '');
+      const method = init?.method ?? 'GET';
+      if (method === 'GET' && path === '/app/installations?per_page=100') return jsonRes(200, [{ id: 10 }, { id: 20 }]);
+      return jsonRes(500, { message: 'upstream error' });
+    }) as unknown as typeof fetch;
+    const allFail = githubApp({ appId: '1', privateKey, apiUrl: 'http://gh' }, allFailFetch);
+    await assert.rejects(() => allFail.listInstallationRepos(), (err: unknown) => err instanceof GithubError && err.status === 500);
+
+    const emptyFetch = (async () => jsonRes(200, [])) as unknown as typeof fetch;
+    assert.deepEqual(await githubApp({ appId: '1', privateKey, apiUrl: 'http://gh' }, emptyFetch).listInstallationRepos(), []);
+  } finally {
+    console.warn = origWarn;
+  }
+});
+
+type StubPull = { number: number; title: string; head: { ref: string }; html_url: string };
+
 function fakeApp(opts: {
   repos?: InstalledRepo[];
   listError?: Error;
   repoDetails?: Record<string, { default_branch: string; language: string | null; archived: boolean }>;
-  openPulls?: Record<string, Array<{ number: number; title: string; head: { ref: string }; html_url: string }>>;
+  openPulls?: Record<string, StubPull[]>;
+  openPullPages?: Record<string, StubPull[][]>;
+  pullCalls?: string[];
 }): GithubApp {
   return {
     slug: async () => 'quack-bot',
@@ -122,6 +171,13 @@ function fakeApp(opts: {
         return detail ? { status: 200, json: detail, link: '' } : { status: 404, json: undefined, link: '' };
       }
       if (method === 'GET' && path.startsWith(`/repos/${slug}/pulls?`)) {
+        opts.pullCalls?.push(path);
+        const pages = opts.openPullPages?.[slug];
+        if (pages) {
+          const page = Number(new URL(path, 'http://gh').searchParams.get('page') ?? '1');
+          const link = page < pages.length ? `<http://gh/repos/${slug}/pulls?state=open&per_page=100&page=${page + 1}>; rel="next"` : '';
+          return { status: 200, json: pages[page - 1] ?? [], link };
+        }
         return { status: 200, json: opts.openPulls?.[slug] ?? [], link: '' };
       }
       return { status: 404, json: undefined, link: '' };
@@ -271,6 +327,45 @@ test('github.fanout_repos dispatches deterministic daily sessions, respects excl
   assert.equal(listFail.status, 502);
 });
 
+test('open PR pagination follows Link rel="next" with a 5-page cap in GET /repos/:owner/:repo and fanout_repos', async () => {
+  const pullCalls: string[] = [];
+  const mkPull = (n: number, ref: string): StubPull => ({ number: n, title: `PR ${n}`, head: { ref }, html_url: `https://github.com/acme/r/pull/${n}` });
+  const repos: InstalledRepo[] = [
+    { fullName: 'acme/on-page-2', owner: 'acme', repo: 'on-page-2', defaultBranch: 'main', language: 'TS', archived: false, fork: false, private: false, pushedAt: '2026-05-03T00:00:00Z' },
+    { fullName: 'acme/on-page-1', owner: 'acme', repo: 'on-page-1', defaultBranch: 'main', language: 'TS', archived: false, fork: false, private: false, pushedAt: '2026-05-03T00:00:00Z' },
+    { fullName: 'acme/many', owner: 'acme', repo: 'many', defaultBranch: 'main', language: 'TS', archived: false, fork: false, private: false, pushedAt: '2026-05-03T00:00:00Z' },
+  ];
+  const app = fakeApp({
+    repos,
+    pullCalls,
+    repoDetails: { 'acme/many': { default_branch: 'main', language: 'TS', archived: false } },
+    openPullPages: {
+      'acme/on-page-2': [[mkPull(1, 'feat/one')], [mkPull(2, 'quack/test-audit-2026-05-01')]],
+      'acme/on-page-1': [[mkPull(3, 'quack/test-audit-2026-05-02')], [mkPull(4, 'feat/unfetched')]],
+      'acme/many': Array.from({ length: 6 }, (_, i) => [mkPull(10 + i, `feat/p${i + 1}`)]),
+    },
+  });
+  const submitted: string[] = [];
+  const fetchStub = (async (url: string) => { submitted.push(url); return new Response('{}', { status: 202 }); }) as unknown as typeof fetch;
+  const svc = createGithubService(app, { webhookSecret: 'sec', distributorUrl: 'http://dist', fetch: fetchStub, now: () => Date.parse('2026-05-03T08:00:00Z') });
+  cleanups.push(() => svc.stop());
+
+  // GET /repos/:owner/:repo collects openPulls across Link pages and stops at the 5-page cap.
+  const detail = await appClient(svc).get('/repos/acme/many');
+  assert.equal(detail.status, 200);
+  const pulls = (detail.json as { openPulls: Array<{ number: number }> }).openPulls;
+  assert.deepEqual(pulls.map((p) => p.number), [10, 11, 12, 13, 14]);
+  assert.equal(pullCalls.filter((p) => p.startsWith('/repos/acme/many/pulls')).length, 5);
+
+  // fanout_repos detects matching audit PR on page 2, stops early on page 1 match, and dispatches only acme/many.
+  pullCalls.length = 0;
+  const res = await svc.invokeAction!('fanout_repos', { skill: 'test-audit', sessionPrefix: 'test-audit', branchPrefix: 'quack/test-audit' }, { trust: 'public' });
+  assert.equal(res.ok, true);
+  assert.deepEqual(submitted, ['http://dist/sessions/test-audit%3Aacme%2Fmany/invocations?agent=quack&trust=public']);
+  assert.equal(pullCalls.filter((p) => p.startsWith('/repos/acme/on-page-2/pulls')).length, 2);
+  assert.equal(pullCalls.filter((p) => p.startsWith('/repos/acme/on-page-1/pulls')).length, 1);
+});
+
 test('list_repos and checkout_repo validate targets, open standalone PRs without Closes #0, and cleanly switch repositories', async () => {
   const { base } = await remotes({
     'AGENTS.md': '# Conventions\nComments stay at two lines.\n',
@@ -411,6 +506,34 @@ test('list_repos and checkout_repo validate targets, open standalone PRs without
   assert.equal(prArtifact?.prNumber, 201);
   assert.equal(sealedPr.links?.some((l) => l.label === 'Opened' && l.url === 'https://github.com/acme/widgets/pull/201'), true);
   await session.close();
+});
+
+test('checkoutIssue preserves uncommitted edits and untracked files on re-checkout (cleanWorktree is opt-in to checkoutBranch)', async () => {
+  const issue = {
+    owner: 'acme', repo: 'widgets', number: 12, title: 'Keep local edits',
+    body: 'Verify re-checkout does not wipe work.', author: 'dev', state: 'open', labels: [], baseRef: 'main',
+  };
+  const { session } = await openGithubSession({
+    issue,
+    responses: ({ repo }) => [
+      call('checkout_task', { repository: 'acme/widgets', number: 12 }),
+      async () => {
+        await writeFile(join(repo(), 'app.ts'), 'export const wip = 99;\n');
+        await writeFile(join(repo(), 'notes.txt'), 'untracked wip\n');
+        return call('checkout_task', { repository: 'acme/widgets', number: 12 });
+      },
+      async () => {
+        assert.equal(await readFile(join(repo(), 'app.ts'), 'utf8'), 'export const wip = 99;\n');
+        assert.equal(existsSync(join(repo(), 'notes.txt')), true);
+        return fauxAssistantMessage('Kept uncommitted work.');
+      },
+    ],
+  });
+  try {
+    assert.equal((await session.submit('Work on acme/widgets#12', 'issue-keep-wip', true)).status, 'done');
+  } finally {
+    await session.close();
+  }
 });
 
 test('loadSkillsDir loads test-audit, doc-audit, and code-hygiene cleanly with valid frontmatter and real GitHub tools', () => {

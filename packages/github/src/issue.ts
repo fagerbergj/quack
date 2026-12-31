@@ -35,12 +35,16 @@ export async function fetchIssue(config: SessionConfig, owner: string, repo: str
   return res.json() as Promise<IssueRecord>;
 }
 
-async function ensureWorkClone(api: ToolExecutionApi, config: SessionConfig, dir: string, remote: string, ctx: Context) {
+type CheckoutOpts = { cleanWorktree?: boolean };
+
+async function ensureWorkClone(api: ToolExecutionApi, config: SessionConfig, dir: string, remote: string, ctx: Context, opts: CheckoutOpts = {}) {
   if ((await api.env!.readTextFile(`${dir}/.git/HEAD`, ctx)).ok) {
     const current = await gitExit(api, ['-C', dir, 'remote', 'get-url', 'origin'], config, remote, ctx);
     if (current.code === 0 && current.output.trim() === remote) {
-      await gitExit(api, ['-C', dir, 'reset', '--hard'], config, remote, ctx);
-      await git(api, ['-C', dir, 'clean', '-fd', '-e', 'node_modules'], config, remote, ctx);
+      if (opts.cleanWorktree) {
+        await gitExit(api, ['-C', dir, 'reset', '--hard'], config, remote, ctx);
+        await git(api, ['-C', dir, 'clean', '-fd', '-e', 'node_modules'], config, remote, ctx);
+      }
       return;
     }
     const removed = await api.env!.exec(['rm', '-rf', dir], {}, ctx);
@@ -49,12 +53,22 @@ async function ensureWorkClone(api: ToolExecutionApi, config: SessionConfig, dir
   await git(api, ['clone', '--filter=blob:none', '--no-checkout', remote, dir], config, remote, ctx);
 }
 
-async function checkoutWorkBranch(api: ToolExecutionApi, config: SessionConfig, dir: string, owner: string, repo: string, baseRef: string, branch: string, ctx: Context) {
+async function checkoutWorkBranch(
+  api: ToolExecutionApi,
+  config: SessionConfig,
+  dir: string,
+  owner: string,
+  repo: string,
+  baseRef: string,
+  branch: string,
+  ctx: Context,
+  opts: CheckoutOpts = {},
+) {
   const remote = remoteFor(config, owner, repo);
   const run = (...args: string[]) => git(api, args, config, remote, ctx);
-  await ensureWorkClone(api, config, dir, remote, ctx);
+  await ensureWorkClone(api, config, dir, remote, ctx, opts);
   await run('-C', dir, 'fetch', '--filter=blob:none', 'origin', baseRef);
-  await run('-C', dir, 'checkout', '-f', '-B', branch, `origin/${baseRef}`);
+  await run('-C', dir, 'checkout', ...(opts.cleanWorktree ? ['-f'] : []), '-B', branch, `origin/${baseRef}`);
   await hydrateInEnv(api, dir, config.hydrateFrom ?? process.cwd(), ctx);
   return (await run('-C', dir, 'rev-parse', 'HEAD')).trim();
 }
@@ -98,7 +112,7 @@ export async function checkoutBranch(
   target: { owner: string; repo: string; baseRef: string; branch: string; title: string; body: string },
   ctx: Context,
 ) {
-  const baseSha = await checkoutWorkBranch(api, config, dir, target.owner, target.repo, target.baseRef, target.branch, ctx);
+  const baseSha = await checkoutWorkBranch(api, config, dir, target.owner, target.repo, target.baseRef, target.branch, ctx, { cleanWorktree: true });
   const issue: IssueRecord = {
     owner: target.owner, repo: target.repo, number: 0, title: target.title, body: target.body,
     author: null, state: 'open', labels: [], baseRef: target.baseRef,

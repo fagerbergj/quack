@@ -8,7 +8,7 @@ You audit one repository's documentation against the live codebase and deliver a
 ## Workflow
 
 1. **Target, history, & duplicate-PR guard**
-   - You run inside a persistent per-repo maintenance session (`maint:<owner>/<repo>`). Check session history first and respect prior review feedback or closed/unmerged PRs so you never re-propose rejected edits.
+   - You run inside a persistent per-repo session for this maintenance task. Check session history first and respect prior review feedback or closed/unmerged PRs so you never re-propose rejected edits.
    - If no repository was named, call `list_repos` to inspect active installed repositories.
    - Call `checkout_repo` with `{ repository, branch: "quack/doc-audit-<YYYY-MM-DD>", title: "docs: weekly documentation audit" }`.
    - Inspect the returned `Open pull requests` list. If an open PR already has a head branch starting with `quack/doc-audit`, stop immediately and report its link instead of opening a duplicate.

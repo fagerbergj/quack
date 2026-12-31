@@ -6,7 +6,8 @@ import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
 import { fauxAssistantMessage } from '@earendil-works/pi-ai';
 import type { Verdict } from '@quack/judge';
 import { Artifacts, latestSealed, pendingApprovals } from '@quack/sdk';
-import { extractPlanPaths, hasConcreteVerification, PLAN_KIND, PLAN_PATH } from '../src/index.ts';
+import { extractPlanPaths, hasConcreteVerification, PLAN_KIND, PLAN_PATH, planInputs } from '../src/index.ts';
+import { IssueDoc } from '../src/issue.ts';
 import { answerApproval, call, cleanup, fakeClef, openGithubSession, sh } from './fixtures.ts';
 
 after(cleanup);
@@ -26,6 +27,26 @@ test('extractPlanPaths and hasConcreteVerification parse paths outside fences/UR
   assert.equal(hasConcreteVerification('Run `npm test` after making changes.'), true);
   assert.equal(hasConcreteVerification('Add unit tests in `packages/github/test/plan.test.ts`.'), true);
   assert.equal(hasConcreteVerification('Make sure everything works and passes.'), false);
+});
+
+test('planInputs renders Branch <branch> instead of Issue #0 for standalone branch work', async () => {
+  const work = {
+    kind: 'branch' as const,
+    branch: 'quack/test-audit-2026-05-03',
+    baseSha: 'deadbeef',
+    issue: {
+      owner: 'acme', repo: 'widgets', number: 0, title: 'chore(test): weekly audit',
+      body: 'Clean tautological tests.', author: null, state: 'open', labels: [], baseRef: 'main',
+    },
+  };
+  const api = {
+    conversationId: 'conv-1',
+    snapshot: async (doc: unknown) => (doc === IssueDoc ? { work } : undefined),
+  };
+  const plan = '# Clean tests\n\n## Goal\nRemove tautological tests.\n\n## Approach\nDelete mock assertions.\n\n## Files & Changes\n- `app.test.ts`: remove redundant test.\n\n## Verification\n- `node --test`\n';
+  const inputs = await planInputs('repo')(api as never, { content: plan }, ctx);
+  assert.match(inputs.issue!, /^Branch quack\/test-audit-2026-05-03: chore\(test\): weekly audit/);
+  assert.doesNotMatch(inputs.issue!, /Issue #0/);
 });
 
 test('planRubric code gates reject ungrounded paths before Clef runs, then Clef passes revised plan to human approval', async () => {
