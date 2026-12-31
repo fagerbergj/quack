@@ -129,11 +129,11 @@ export function createAutomationsService(config: ServiceConfig): App & { tick():
     if (!config.invokeAction) return;
     const { res, durationMs, atIso } = await invokeEventAction(payload.action, payload.params, { trust: payload.trust, event: payload.event });
     if (res.ok) {
-      store.deletePending(item.id);
+      if (!store.deletePending(item.id)) return;
       store.updateRunStatus(item.triggerId, payload.dedupeKey, 'fired', atIso, { detail: res.detail ?? payload.action, durationMs });
       if (payload.roundKey) store.incrementRound(item.triggerId, payload.roundKey, atIso);
     } else if ((res.status ?? 500) < 500) {
-      store.deletePending(item.id);
+      if (!store.deletePending(item.id)) return;
       store.updateRunStatus(item.triggerId, payload.dedupeKey, 'dropped', atIso, { detail: res.detail ?? `HTTP ${res.status}`, durationMs });
     }
   }
@@ -144,7 +144,7 @@ export function createAutomationsService(config: ServiceConfig): App & { tick():
       const check = await doFetch(`${config.distributorUrl}/sessions/${encodeURIComponent(submission.key)}`).catch(() => null);
       if (!check || check.status >= 500) return;
       if (!check.ok) {
-        store.deletePending(item.id);
+        if (!store.deletePending(item.id)) return;
         store.updateRunStatus(item.triggerId, dedupeKey, 'dropped', now().toISOString(), { sessionKey: submission.key, title: submission.title, detail: 'session does not exist' });
         return;
       }
@@ -153,11 +153,11 @@ export function createAutomationsService(config: ServiceConfig): App & { tick():
     if (!res) return;
     const atIso = now().toISOString();
     if (res.ok) {
-      store.deletePending(item.id);
+      if (!store.deletePending(item.id)) return;
       store.updateRunStatus(item.triggerId, dedupeKey, 'fired', atIso, { sessionKey: submission.key, title: submission.title, durationMs });
       if (roundKey) store.incrementRound(item.triggerId, roundKey, atIso);
     } else if (res.status < 500 && !(await isRetryableConflict(res))) {
-      store.deletePending(item.id);
+      if (!store.deletePending(item.id)) return;
       store.updateRunStatus(item.triggerId, dedupeKey, 'dropped', atIso, { sessionKey: submission.key, title: submission.title, detail: `HTTP ${res.status}`, durationMs });
     }
   }

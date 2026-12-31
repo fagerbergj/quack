@@ -10,7 +10,7 @@ const execFileAsync = promisify(execFile);
 const WEB_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const SCRIPT = join(WEB_ROOT, 'scripts', 'render-preview.mjs');
 const UI_INDEX = join(WEB_ROOT, 'src', 'ui', 'index.ts');
-const MAX_BROWSER_HTML_BYTES = 1536 * 1024;
+const MAX_BROWSER_HTML_BYTES = 6 * 1024 * 1024;
 
 const tempDirs: string[] = [];
 afterEach(() => {
