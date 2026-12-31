@@ -23,7 +23,7 @@ const PASSWORD = 'hunter2-secret';
 
 let token = '';
 let logins = 0;
-let notes = { version: 3, lastModified: '2026-10-01T10:00:00Z' };
+const INITIAL_NOTES = { version: 3, lastModified: '2026-10-01T10:00:00Z' };
 
 const rm = await listen(async (req, res) => {
   let raw = '';
@@ -38,7 +38,7 @@ const rm = await listen(async (req, res) => {
   if (req.url === '/ui/api/documents') {
     return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
       Entries: [
-        { id: 'n1', name: 'Notes', ...notes },
+        { id: 'n1', name: 'Notes', ...INITIAL_NOTES },
         { id: 'f1', name: 'Work', isFolder: true, lastModified: '2026-09-01T00:00:00Z', children: [{ id: 'n2', name: 'Plan', version: 1, lastModified: '2026-09-02T00:00:00Z' }] },
       ],
     }));
@@ -83,33 +83,49 @@ test('a failed login names the status and leaks neither credential', async () =>
 });
 
 type Seen = { key: string; agent: string | null; body: { input: string; requestId: string; title: string; wait: boolean } };
-const seen: Seen[] = [];
-const gates = new Map<string, (status: number) => void>();
-let autoAnswer: number | undefined = 200;
-let answerBody: unknown = { status: 'done' };
-const arrived = new Set<() => void>();
-const settledDocs: Array<() => void> = [];
-const until = (ready: () => boolean) => new Promise<void>((resolve) => {
-  const check = () => (ready() ? (arrived.delete(check), resolve()) : undefined);
-  arrived.add(check);
-  check();
-});
-const distributor = await listen(async (req, res) => {
-  let raw = '';
-  for await (const c of req) raw += c;
-  const url = new URL(req.url!, 'http://x');
-  const key = decodeURIComponent(url.pathname.split('/')[2]);
-  seen.push({ key, agent: url.searchParams.get('workflow') ?? url.searchParams.get('agent'), body: JSON.parse(raw) });
-  const answer = autoAnswer === undefined ? new Promise<number>((release) => gates.set(key, release)) : autoAnswer;
-  arrived.forEach((f) => f());
-  res.writeHead(await answer).end(JSON.stringify(answerBody));
-});
-
-const service = createRemarkableService({ dbPath: ':memory:', distributorUrl: distributor, workflow: 'remarkable.ingest', client: rmClient(), onSettle: () => settledDocs.shift()?.() });
-const api = appClient(service);
 type TreeNode = { id: string; name: string; version: string; modified: string; folder: boolean; state?: string; error?: string; children?: TreeNode[] };
-const docs = async (c = api) => (await c.get<{ tree: TreeNode[] }>('/')).json.tree.flatMap((e) => (e.folder ? (e.children ?? []) : [e]));
-const doc = async (id: string, c = api) => (await docs(c)).find((d) => d.id === id)!;
+const docs = async (c: ReturnType<typeof appClient>) => (await c.get<{ tree: TreeNode[] }>('/')).json.tree.flatMap((e) => (e.folder ? (e.children ?? []) : [e]));
+const doc = async (id: string, c: ReturnType<typeof appClient>) => (await docs(c)).find((d) => d.id === id)!;
+
+function createHarness(t: { after: (fn: () => void | Promise<void>) => void }) {
+  const seen: Seen[] = [];
+  const gates = new Map<string, (status: number) => void>();
+  const arrived = new Set<() => void>();
+  const settledDocs: Array<() => void> = [];
+  const state = { notes: { ...INITIAL_NOTES }, autoAnswer: 200 as number | undefined, answerBody: { status: 'done' } as unknown };
+  const until = (ready: () => boolean) => new Promise<void>((resolve) => {
+    const check = () => (ready() ? (arrived.delete(check), resolve()) : undefined);
+    arrived.add(check);
+    check();
+  });
+  const distributorFetch = (async (input: string, init?: RequestInit) => {
+    const url = new URL(input);
+    const key = decodeURIComponent(url.pathname.split('/')[2]!);
+    seen.push({ key, agent: url.searchParams.get('workflow') ?? url.searchParams.get('agent'), body: JSON.parse(typeof init?.body === 'string' ? init.body : '{}') });
+    const status = state.autoAnswer === undefined ? new Promise<number>((release) => gates.set(key, release)) : state.autoAnswer;
+    arrived.forEach((f) => f());
+    return new Response(JSON.stringify(state.answerBody), { status: await status, headers: { 'content-type': 'application/json' } });
+  }) as typeof fetch;
+  const client = {
+    tree: async () => [
+      { id: 'n1', name: 'Notes', version: String(state.notes.version), modified: state.notes.lastModified, folder: false },
+      { id: 'f1', name: 'Work', version: '2026-09-01T00:00:00Z', modified: '2026-09-01T00:00:00Z', folder: true, children: [{ id: 'n2', name: 'Plan', version: '1', modified: '2026-09-02T00:00:00Z', folder: false }] },
+    ],
+    documents: async () => [
+      { id: 'n1', name: 'Notes', version: String(state.notes.version), modified: state.notes.lastModified },
+      { id: 'n2', name: 'Plan', version: '1', modified: '2026-09-02T00:00:00Z' },
+    ],
+    downloadPdf: async () => Buffer.from('%PDF-fake'),
+    downloadRmdoc: async () => Buffer.from('PK-fake'),
+  };
+  const service = createRemarkableService({
+    dbPath: ':memory:', distributorUrl: 'http://distributor.test', fetch: distributorFetch,
+    workflow: 'remarkable.ingest', client, onSettle: () => settledDocs.shift()?.(),
+  });
+  t.after(() => service.stop());
+  const api = appClient(service);
+  return { service, api, seen, gates, settledDocs, state, until, docs: () => docs(api), doc: (id: string) => doc(id, api) };
+}
 
 type Problem = { status: number; type: string; title: string; detail: string; error: string; ids?: string[] };
 const checkProblem = (res: JsonReply<unknown>, status: number) => {
@@ -127,78 +143,79 @@ function stub(client: Partial<Parameters<typeof createRemarkableService>[0]['cli
 }
 const listed = (...ids: string[]) => async () => ids.map((id) => ({ id, name: id, version: '1', modified: '' }));
 
-test('picker data carries id, name, version, modified and state', async () => {
+test('picker data carries id, name, version, modified and state', async (t) => {
+  const { api } = createHarness(t);
   const { tree } = (await api.get<{ tree: TreeNode[] }>('/')).json;
   assert.deepEqual(tree[0], { id: 'n1', name: 'Notes', version: '3', modified: '2026-10-01T10:00:00Z', folder: false, state: 'new' });
   assert.equal(tree[1].children![0].name, 'Plan');
 });
 
-test('ingest submits one request per document at remarkable:<id>, and an unchanged document reuses its request id', async () => {
-  seen.length = 0;
+test('ingest submits one request per document at remarkable:<id>, and an unchanged document reuses its request id', async (t) => {
+  const { service, api, seen, state, docs: getDocs } = createHarness(t);
   await api.post('/ingest', { ids: ['n1', 'n2', 'n1'] });
   await service.settled();
   assert.deepEqual(seen.map((s) => [s.key, s.agent, s.body.requestId, s.body.wait]), [['remarkable:n1', 'remarkable.ingest', '3', true], ['remarkable:n2', 'remarkable.ingest', '1', true]]);
   assert.ok(seen.every((s) => s.body.title && s.body.title === JSON.parse(s.body.input).name), 'the session title is the document name');
-  assert.deepEqual((await docs()).map((d) => d.state), ['current', 'current']);
+  assert.deepEqual((await getDocs()).map((d) => d.state), ['current', 'current']);
 
   seen.length = 0;
   await api.post('/ingest', { ids: ['n1'] });
   await service.settled();
   assert.equal(seen[0].body.requestId, '3', 'same version, same request id');
 
-  notes = { version: 4, lastModified: '2026-10-02T10:00:00Z' };
+  state.notes = { version: 4, lastModified: '2026-10-02T10:00:00Z' };
   seen.length = 0;
   await api.post('/ingest', { ids: ['n1'] });
   await service.settled();
   assert.equal(seen[0].body.requestId, '4', 'an edited document is a new request');
 });
 
-test('ingest rejects empty, malformed and unknown selections', async () => {
-  assert.equal((await api.post('/ingest', { ids: [] })).status, 400);
+test('ingest rejects empty, malformed and unknown selections', async (t) => {
+  const { api } = createHarness(t);
+  checkProblem(await api.post('/ingest', { ids: [] }), 400);
   assert.equal((await api.post('/ingest', { ids: [7] })).status, 400);
   assert.deepEqual(checkProblem(await api.post('/ingest', { ids: ['n1', 'ghost'] }), 404).ids, ['ghost']);
-  checkProblem(await api.post('/ingest', { ids: [] }), 400);
   checkProblem(await api.post('/ingest', 'not json'), 400);
 });
 
-test('an unknown id queues nothing, and a closed body refuses unknown fields', async () => {
-  seen.length = 0;
-  const before = await docs();
+test('an unknown id queues nothing, and a closed body refuses unknown fields', async (t) => {
+  const { service, api, seen, docs: getDocs } = createHarness(t);
+  const before = await getDocs();
   await api.post('/ingest', { ids: ['n1', 'ghost'] });
   checkProblem(await api.post('/ingest', { ids: ['n1'], extra: 1 }), 400);
   checkProblem(await api.post('/ingest', { ids: ['n1'], requestId: '' }), 400);
   await service.settled();
   assert.deepEqual(seen, []);
-  assert.deepEqual(await docs(), before);
+  assert.deepEqual(await getDocs(), before);
 });
 
-test('an oversized body is a 413 problem', async () => {
+test('an oversized body is a 413 problem', async (t) => {
+  const { api } = createHarness(t);
   checkProblem(await api.post('/topics', { name: 'x'.repeat(2 << 20) }), 413);
 });
 
-test('a document is current only after its session has answered', async () => {
-  autoAnswer = undefined;
-  gates.clear();
-  seen.length = 0;
+test('a document is current only after its session has answered', async (t) => {
+  const { service, api, gates, settledDocs, state, until, docs: getDocs, doc: getDoc } = createHarness(t);
+  state.autoAnswer = undefined;
   await api.post('/ingest', { ids: ['n1', 'n2'] });
   await until(() => gates.size === 2);
   const first = new Promise<void>((r) => settledDocs.push(r));
   gates.get('remarkable:n1')!(200);
   await first;
-  assert.deepEqual((await docs()).map((d) => d.state), ['current', 'ingesting']);
+  assert.deepEqual((await getDocs()).map((d) => d.state), ['current', 'ingesting']);
 
   gates.get('remarkable:n2')!(200);
   await service.settled();
-  assert.equal((await doc('n2')).state, 'current');
+  assert.equal((await getDoc('n2')).state, 'current');
 });
 
-test('a failed session settles the document failed with the reason', async () => {
-  autoAnswer = 500;
+test('a failed session settles the document failed with the reason', async (t) => {
+  const { service, api, state, doc: getDoc } = createHarness(t);
+  state.autoAnswer = 500;
   await api.post('/ingest', { ids: ['n1'] });
   await service.settled();
-  const done = await doc('n1');
+  const done = await getDoc('n1');
   assert.deepEqual([done.state, done.error], ['failed', 'distributor answered 500']);
-  autoAnswer = 200;
 });
 
 test('a restart resubmits pending items with the same request id and the document completes', async () => {
@@ -271,16 +288,17 @@ test('ingest runs at most `concurrency` documents at once, oldest first, and the
   await second.stop();
 });
 
-test('a 200 whose result is unanswered settles the item failed with the reason', async () => {
-  answerBody = { status: 'unanswered', reason: 'aborted by operator' };
+test('a 200 whose result is unanswered settles the item failed with the reason', async (t) => {
+  const { service, api, state, doc: getDoc } = createHarness(t);
+  state.answerBody = { status: 'unanswered', reason: 'aborted by operator' };
   await api.post('/ingest', { ids: ['n1'] });
   await service.settled();
-  assert.deepEqual(await doc('n1').then((d) => [d.state, d.error]), ['failed', 'session unanswered: aborted by operator']);
-  answerBody = { status: 'done' };
+  assert.deepEqual(await getDoc('n1').then((d) => [d.state, d.error]), ['failed', 'session unanswered: aborted by operator']);
 });
 
-test('an unreachable distributor settles the item failed', async () => {
+test('an unreachable distributor settles the item failed', async (t) => {
   const down = createRemarkableService({ dbPath: ':memory:', distributorUrl: 'http://127.0.0.1:1', agent: 'remarkable-ingest', client: rmClient() });
+  t.after(() => down.stop());
   const downApi = appClient(down);
   await downApi.post('/ingest', { ids: ['n1'] });
   await down.settled();
@@ -289,12 +307,12 @@ test('an unreachable distributor settles the item failed', async () => {
   assert.match(got.error ?? '', /distributor unreachable/);
 });
 
-test('an unanswered session records the workflow failure detail on the document', async () => {
-  answerBody = { status: 'unanswered', reason: 'failed', detail: 'rmfakecloud could not export Notes: status 500' };
+test('an unanswered session records the workflow failure detail on the document', async (t) => {
+  const { service, api, state, doc: getDoc } = createHarness(t);
+  state.answerBody = { status: 'unanswered', reason: 'failed', detail: 'rmfakecloud could not export Notes: status 500' };
   await api.post('/ingest', { ids: ['n1'] });
   await service.settled();
-  assert.equal((await doc('n1')).error, 'session unanswered: failed: rmfakecloud could not export Notes: status 500');
-  answerBody = { status: 'done' };
+  assert.equal((await getDoc('n1')).error, 'session unanswered: failed: rmfakecloud could not export Notes: status 500');
 });
 
 test('the client puts the first line of the rmfakecloud error body in the reason', async () => {
@@ -315,41 +333,38 @@ test('a document the notebook does not list is a 404 problem, not an upstream 50
   assert.equal((await client.get('/documents/d/rmdoc')).status, 200);
 });
 
-test('a malformed document id is a 400, not an upstream error', async () => {
+test('a malformed document id is a 400, not an upstream error', async (t) => {
+  const { api } = createHarness(t);
   assert.equal((await api.get('/documents/%E0%A4%A/pdf')).status, 400);
 });
 
-test('a failed ingest of an unchanged document retries as a new attempt, and a re-ingest after it joins that attempt', async () => {
-  notes = { version: 9, lastModified: '2026-10-09T10:00:00Z' };
-  autoAnswer = 500;
-  seen.length = 0;
+test('a failed ingest retries as a new attempt, a re-ingest joins that attempt, and edits transition state to changed', async (t) => {
+  const { service, api, seen, state, doc: getDoc } = createHarness(t);
+  const stateOf = async (id: string) => (await getDoc(id)).state;
+  assert.equal((await api.get('/documents/x/other')).status, 404);
+  assert.equal((await api.get('/ingest')).status, 404);
+
   await api.post('/ingest', { ids: ['n1'] });
   await service.settled();
-  autoAnswer = 200;
+  assert.equal(await stateOf('n1'), 'current');
+
+  state.notes = { version: 9, lastModified: '2026-10-09T10:00:00Z' };
+  assert.equal(await stateOf('n1'), 'changed');
+  seen.length = 0;
+  state.autoAnswer = 500;
+  await api.post('/ingest', { ids: ['n1'] });
+  await service.settled();
+  assert.equal(await stateOf('n1'), 'failed');
+
+  state.autoAnswer = 200;
   for (let i = 0; i < 2; i++) {
     await api.post('/ingest', { ids: ['n1'] });
     await service.settled();
   }
   assert.deepEqual(seen.map((s) => s.body.requestId), ['9', '9#1', '9#1']);
-});
-
-test('the page routes list notebook states and ingest a failed one as a new attempt', async () => {
-  notes = { version: 11, lastModified: '2026-10-11T10:00:00Z' };
-  const stateOf = async (id: string) => (await doc(id)).state;
-  assert.equal((await api.get('/documents/x/other')).status, 404);
-  assert.equal((await api.get('/ingest')).status, 404);
-  assert.equal(await stateOf('n1'), 'changed', 'edited since earlier tests ingested it');
-  autoAnswer = 500;
-  await api.post('/ingest', { ids: ['n1'] });
-  await service.settled();
-  assert.equal(await stateOf('n1'), 'failed');
-  autoAnswer = 200;
-  seen.length = 0;
-  await api.post('/ingest', { ids: ['n1'] });
-  await service.settled();
-  assert.deepEqual(seen.map((s) => s.body.requestId), ['11#1']);
   assert.equal(await stateOf('n1'), 'current');
-  notes = { version: 12, lastModified: '2026-10-12T10:00:00Z' };
+
+  state.notes = { version: 10, lastModified: '2026-10-10T10:00:00Z' };
   assert.equal(await stateOf('n1'), 'changed');
 });
 

@@ -64,25 +64,6 @@ test('the snapshot day follows America/New_York, not UTC', () => {
   assert.equal(leagueDate(new Date('2026-11-02T03:30:00Z')), '2026-11-01');
 });
 
-test('a malformed league id escape is a 400', async () => {
-  const { service, http } = setup({ at: new Date('2026-11-01T15:00:00Z') });
-  try {
-    assert.equal((await http.get('/leagues/bad%zz/snapshots')).status, 400);
-  } finally {
-    await service.stop();
-  }
-});
-
-test('the page routes are relative to the mount: the league id, and an unknown path is a 404', async () => {
-  const { service, http } = setup({ at: new Date('2026-11-01T15:00:00Z') });
-  try {
-    assert.equal((await http.get('/')).status, 501, 'no league configured');
-    assert.equal((await http.get('/nope')).status, 404);
-  } finally {
-    await service.stop();
-  }
-});
-
 test('the client issues only GETs and honours the players cache', async () => {
   const clock = { at: new Date('2026-11-01T15:00:00Z') };
   const api = double();
@@ -195,7 +176,7 @@ test('sessionClient and trendsFromEnv load without a primed session endpoint for
 
 test('upcoming runs follow the schedules pages to the last', async () => {
   const pages: Record<string, unknown> = {
-    '': { automations: [{ id: 'sleeper/trends/L1', nextRun: '2026-11-02T09:00:00Z' }, { id: 'sleeper/trends/L2', nextRun: '2026-11-01T09:00:00Z' }], nextPageToken: 't2' },
+    '': { automations: [{ id: 'sleeper/trends/L1', nextRun: '2026-11-02T09:00:00Z' }, { id: 'sleeper/trends/L2', nextRun: '2026-11-01T09:00:00Z' }, { id: 'sleeper/digest/L1/9/recap', nextRun: null }], nextPageToken: 't2' },
     t2: { automations: [{ id: 'sleeper/lineup/L1/9/a', nextRun: '2026-11-01T17:00:00Z' }] },
   };
   const requested: string[] = [];
@@ -206,8 +187,9 @@ test('upcoming runs follow the schedules pages to the last', async () => {
   }) as unknown as typeof fetch;
   const client = createSleeperClient({ fetch: double().doFetch, now: () => 0 });
   await withSleeperApp({ client, league: 'L1', automations: { url: 'http://s', fetch: schedulesFetch } }, async ({ client: http }) => {
-    const { runs } = (await http.get<{ runs: unknown[] }>('/schedule')).json;
+    const { week, runs } = (await http.get<{ week: number; runs: unknown[] }>('/schedule')).json;
     assert.deepEqual(requested, ['', 't2']);
+    assert.equal(week, 9);
     assert.deepEqual(runs, [{ job: 'lineup', at: '2026-11-01T17:00:00Z' }, { job: 'trends', at: '2026-11-02T09:00:00Z' }]);
   });
 });

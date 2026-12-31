@@ -37,13 +37,20 @@ type Pages = { fileType: string; pages?: number; error?: { page: number; reason:
 // Bounds a stuck rmc render subprocess (generous for large notebooks) so a corrupt file fails instead of hanging the session.
 const RENDER_TIMEOUT_MS = 300_000;
 
-export type RenderNotebookOptions = { signal?: AbortSignal; timeoutMs?: number };
+type RenderExec = (
+  file: string,
+  args: readonly string[],
+  options: { maxBuffer: number; timeout: number; signal?: AbortSignal },
+) => Promise<{ stdout: string }> & { child?: { stdin?: { on(event: string, listener: () => void): void; end(data: Uint8Array): void } | null } };
+
+export type RenderNotebookOptions = { signal?: AbortSignal; timeoutMs?: number; exec?: RenderExec };
 
 async function draw(rmdoc: Uint8Array, dir: string, opts?: RenderNotebookOptions): Promise<Pages> {
   if (opts?.signal?.aborted) throw opts.signal.reason ?? new Error('aborted');
-  const pending = run('python3', [SCRIPT, dir], { maxBuffer: 1 << 20, timeout: opts?.timeoutMs ?? RENDER_TIMEOUT_MS, signal: opts?.signal });
-  pending.child.stdin!.on('error', () => {});
-  pending.child.stdin!.end(rmdoc);
+  const exec = opts?.exec ?? run;
+  const pending = exec('python3', [SCRIPT, dir], { maxBuffer: 1 << 20, timeout: opts?.timeoutMs ?? RENDER_TIMEOUT_MS, signal: opts?.signal });
+  pending.child?.stdin?.on('error', () => {});
+  pending.child?.stdin?.end(rmdoc);
   try {
     return JSON.parse((await pending).stdout) as Pages;
   } catch (err) {

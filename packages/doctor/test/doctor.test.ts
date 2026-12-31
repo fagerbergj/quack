@@ -611,6 +611,7 @@ test('POST /cleanups/preview scans only reclaimable targets, coalesces concurren
   const staleHash = sessionDirHash('stale:session-preview');
   const memFs = createMemoryFs({
     '/data/eval-sessions/run-1/blob.bin': { size: 5_000_000, mtimeMs: oldMs },
+    '/data/eval-sessions/run-1/deep-dir/nested.bin': { size: 1_000_000, mtimeMs: oldMs },
     '/data/eval-blobs/cache.bin': { size: 50_000_000, mtimeMs: oldMs },
     [`/data/${activeHash}/workspace/live.bin`]: { size: 12_000_000, mtimeMs: oldMs },
     [`/data/${staleHash}/agent-def/def.json`]: { size: 1_000, mtimeMs: oldMs },

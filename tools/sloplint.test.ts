@@ -104,7 +104,7 @@ test('the CLI fails a new import cycle under packages/, passes a move inside one
 test('runSloplint flags 120+ token duplicates across test files while ignoring shorter blocks', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'sloplint-test-dupl-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
+  const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
   const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, env, encoding: 'utf8' });
   const shortBody = Array.from({ length: 8 }, (_, i) => `  const v${i} = step(${i}, 'ok');`).join('\n');
   mkdirSync(join(dir, 'packages/p/test'), { recursive: true });

@@ -42,7 +42,7 @@ const SAMPLE_SCHEDULES = [
 const DEMO_REVIEW = '# Review of PR 42\n\nApprove. The retry backoff now caps at 30 seconds and the tests cover the cap.\n\n- nit: rename `waitMs` to `backoffMs`\n';
 
 /** Binds port 0 and releases it; a collision window remains, so callers start the listener immediately. */
-export function freePort(): Promise<number> {
+function freePort(): Promise<number> {
   return new Promise((ok, fail) => {
     const s = createServer().once('error', fail).listen(0, '127.0.0.1', () => {
       const { port } = s.address() as { port: number };

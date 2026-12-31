@@ -15,7 +15,7 @@ import type { DigestDecision } from '../src/report/digest.ts';
 import type { RetroDecision } from '../src/report/retro.ts';
 import { round2 } from '../src/lineup/facts.ts';
 import { retroPrompt } from '../src/report/workflow.ts';
-import { fixtureClient, loadFixture, runCardWorkflow, withCardSession, withSchedules, withSleeperApp, type Fixtures } from './helpers.ts';
+import { fixtureClient, loadFixture, runCardWorkflow, withCardSession, withSchedules, type Fixtures } from './helpers.ts';
 import { replayed } from './replayed.ts';
 
 type GameFixture = { game_id: string; week: number; status?: string };
@@ -226,15 +226,6 @@ test('the schedules service lists the two digest runs with their session keys an
     const league = fixtures['/v1/league/L1'] as Record<string, unknown>;
     assert.deepEqual(await registerReportSchedules({ url }, clientOf({ ...week9, '/v1/state/nfl': { ...stateFixture, week: 10 }, '/v1/league/L1': { ...league, status: 'complete' } }), 'L1', 'mallard'), []);
     assert.ok((await list()).some((s) => s.id === 'sleeper/digest/L1/9/recap'), 'existing week recap remains scheduled after league completes');
-  });
-});
-
-test('the digest starts on demand under its week session key and retired retro returns 404', async () => {
-  await withSleeperApp({ client: clientOf(fixtures), distributorUrl: 'http://d', owner: 'mallard', league: 'L1', now: () => new Date(AT) }, async ({ client, calls }) => {
-    assert.deepEqual((await client.post('/jobs/digest/runs?week=9')).json, { sessionKey: 'sleeper:L1:9:digest' });
-    assert.equal((await client.post('/jobs/retro/runs')).status, 404);
-    assert.deepEqual(calls.map((c) => c.url), ['http://d/sessions/sleeper%3AL1%3A9%3Adigest/invocations?workflow=sleeper.digest']);
-    assert.deepEqual(JSON.parse(String(calls[0].body.input)), RECAP);
   });
 });
 

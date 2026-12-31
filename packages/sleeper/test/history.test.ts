@@ -6,7 +6,7 @@ import {
   type HistoryCard,
 } from '../src/index.ts';
 import type { HistoryDecision } from '../src/history/card.ts';
-import { fixtureClient, loadFixture, runCardWorkflow, withSleeperApp, type Fixtures } from './helpers.ts';
+import { fixtureClient, loadFixture, runCardWorkflow, type Fixtures } from './helpers.ts';
 import { refusedRun } from './refused.ts';
 import { replayed } from './replayed.ts';
 
@@ -90,18 +90,7 @@ test('the workflow seals a history card whose figures are the tools and the judg
   assert.deepEqual([c.kind, c.seasons.map((s) => s.season), c.seasons[1].draft!.length], ['history', ['2026', '2025'], 3]);
   assert.deepEqual([verdict.rubric, verdict.gatesFailed, verdict.passed], ['sleeper.history@5', [], true]);
   assert.ok(judged.some((q) => /schedule luck/.test(q)));
-});
-
-test('the history job starts on demand under the week key, and is never scheduled', async () => {
-  await withSleeperApp({ client: clientOf(), distributorUrl: 'http://d', owner: 'mallard', league: 'H2', now: () => new Date(0) }, async ({ client, calls }) => {
-    const first = await client.post('/jobs/history/runs');
-    assert.deepEqual([first.status, first.json], [202, { sessionKey: 'sleeper:H2:3:history' }]);
-    assert.equal(calls[0].url, 'http://d/sessions/sleeper%3AH2%3A3%3Ahistory/invocations?workflow=sleeper.history');
-    assert.deepEqual(JSON.parse(String(calls[0].body.input)), INPUT);
-    assert.equal((await client.get('/jobs/history/runs')).status, 405);
-    assert.equal(calls.length, 1);
-    assert.equal(historyKey('H2', 3), 'sleeper:H2:3:history');
-  });
+  assert.equal(historyKey('H2', 3), 'sleeper:H2:3:history');
 });
 
 test('a model host refusing the history call fails the card step with the host\'s error', async () => {

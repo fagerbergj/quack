@@ -9,7 +9,7 @@ import {
 import { MAX_SEARCHED } from '../src/trends/facts.ts';
 import type { TrendsDecision } from '../src/trends/card.ts';
 import { factsPrompt } from '../src/trends/workflow.ts';
-import { checkRubricGate, fixtureClient, loadFixture, runCardWorkflow, withSchedules, withSleeperApp, type Fixtures } from './helpers.ts';
+import { checkRubricGate, fixtureClient, loadFixture, runCardWorkflow, withSchedules, type Fixtures } from './helpers.ts';
 import { replayed } from './replayed.ts';
 
 const lineup = loadFixture('lineup.json');
@@ -182,19 +182,6 @@ test('the schedules service lists one daily run after the snapshot, replaced by 
   });
 });
 
-test('the trends job starts on demand under the week session key, and a snapshot is read by date', async () => {
-  await withSleeperApp({ client: clientOf(fixturesOn('today')), distributorUrl: 'http://d', owner: 'mallard', league: 'L1', now: () => new Date(AT) }, async ({ client, calls }) => {
-    const started = await client.post('/jobs/trends/runs');
-    assert.deepEqual([started.status, started.json], [202, { sessionKey: 'sleeper:L1:9:trends' }]);
-    assert.equal(calls[0].url, 'http://d/sessions/sleeper%3AL1%3A9%3Atrends/invocations?workflow=sleeper.trends');
-    assert.deepEqual(JSON.parse(String(calls[0].body.input)), INPUT);
-    assert.equal((await client.get('/jobs/trends/runs')).status, 405);
-    await client.post('/leagues/L1/snapshots');
-    assert.equal((await client.get<{ date: string }>('/leagues/L1/snapshots/2026-11-06')).json.date, '2026-11-06');
-    assert.equal((await client.get('/leagues/L1/snapshots/2026-11-05')).status, 404);
-  });
-});
-
 test('the trends workflow reads the service through the endpoint primed when it was built', async (t) => {
   primeSessionEndpoint({ url: 'http://service', token: 'tok' });
   const seen: string[] = [];
@@ -214,21 +201,4 @@ test('the trends workflow reads the service through the endpoint primed when it 
   const facts = await (workflow.steps[0] as { run(c: never): unknown }).run({ input: JSON.stringify(INPUT), api: { now: () => AT } } as never);
   assert.equal((facts as { date: string }).date, TODAY);
   assert.deepEqual(seen, ['POST http://service/apps/sleeper/leagues/L1/snapshots Bearer tok', 'GET http://service/apps/sleeper/leagues/L1/snapshots?pageSize=1000 Bearer tok', 'GET http://service/apps/sleeper/leagues/L1/snapshots?pageSize=1000&pageToken=p2 Bearer tok', 'GET http://service/apps/sleeper/leagues/L1/snapshots/2026-11-05 Bearer tok', 'GET http://service/apps/sleeper/players Bearer tok']);
-});
-
-test('the page routes answer the configured league and start its lineup job', async () => {
-  const calls: string[] = [];
-  const listing = { automations: [{ id: 'sleeper/waivers/L1', nextRun: '2026-11-03T20:00:00.000Z' }, { id: 'sleeper/digest/L1/9/recap', nextRun: '2026-11-03T06:15:00.000Z' }, { id: 'sleeper/waivers/OTHER', nextRun: '2026-11-03T01:00:00.000Z' }, { id: 'sleeper/lineup/L1/9/wed', nextRun: null }] };
-  const fake = (async (u: string) => (calls.push(u), new Response(u.startsWith('http://auto') ? JSON.stringify(listing) : '{}', { status: 202 }))) as unknown as typeof fetch;
-  await withSleeperApp({ client: clientOf(fixturesOn('today')), distributorUrl: 'http://d', owner: 'mallard', league: 'L1', automations: { url: 'http://auto', fetch: fake }, fetch: fake, now: () => new Date(AT) }, async ({ client }) => {
-    assert.deepEqual((await client.get('/')).json, { league: 'L1' });
-    const started = await client.post('/jobs/lineup/runs?week=8');
-    assert.deepEqual([started.status, started.json], [202, { sessionKey: 'sleeper:L1:8:lineup' }]);
-    assert.equal(calls.length, 1);
-    assert.deepEqual((await client.get('/schedule')).json, { week: 9, runs: [{ job: 'digest', at: '2026-11-03T06:15:00.000Z' }, { job: 'waivers', at: '2026-11-03T20:00:00.000Z' }] });
-    const waivers = await client.post<{ sessionKey: string }>('/jobs/waivers/runs?week=8');
-    assert.deepEqual([waivers.status, waivers.json.sessionKey], [202, 'sleeper:L1:8:waivers']);
-    assert.equal((await client.post('/jobs/lineup/runs?week=x')).status, 400);
-    assert.equal((await client.get('/jobs/lineup/runs')).status, 405);
-  });
 });

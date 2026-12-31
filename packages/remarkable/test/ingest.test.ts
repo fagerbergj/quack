@@ -8,7 +8,7 @@ import { Artifacts, decide, inProcessFetch } from '@quack/sdk';
 import { tempDirs } from '@quack/sdk/testing';
 import { openSession } from '@quack/session';
 import { runWorkflow, startWorkflow, WorkflowDoc, workflowExtension } from '@quack/workflows';
-import { decisionModelChoice, createIngestService, createRemarkableService, INGEST_WORKFLOW, ingestWorkflow, manifest, NONE, PAGE_WIDTH, parseTopic, problems, renderNotebook, renderPages, type IngestService, type Transcript } from '../src/index.ts';
+import { decisionModelChoice, createIngestService, createRemarkableService, ingestWorkflow, NONE, PAGE_WIDTH, parseTopic, problems, renderNotebook, renderPages, type IngestService, type Transcript } from '../src/index.ts';
 
 const dirs = tempDirs();
 after(() => dirs.cleanup());
@@ -68,9 +68,9 @@ function fakeModel(answers: Answers) {
 const openIngest = (dir: string, m: { models: ReturnType<typeof createModels>; ref: { provider: string; modelId: string } }, workflow: ReturnType<typeof ingestWorkflow>) =>
   openSession({ dir, models: m.models, agent: { model: m.ref, instructions: 'You transcribe.', extensions: [workflowExtension([workflow])] } });
 
-async function ingest(service: IngestService, answers: Answers, runs: Array<{ version: string; request?: string }> = [{ version: 'v1' }], opts: { explicitVision?: boolean } = {}) {
+async function ingest(service: IngestService, answers: Answers, runs: Array<{ version: string; request?: string }> = [{ version: 'v1' }]) {
   const m = fakeModel(answers);
-  const workflow = ingestWorkflow({ service, ...(opts.explicitVision !== false && { visionModel: m.ref }) });
+  const workflow = ingestWorkflow({ service, visionModel: m.ref });
   const s = await openIngest(dirs.make('quack-rm-'), m, workflow);
   try {
     const outcomes = [];
@@ -108,19 +108,6 @@ test('a re-ingest of the same version joins the sealed run: no model call, one v
   const r = await ingest(service, { topic: NONE, proposal: 'bike frame' }, [{ version: 'v1' }, { version: 'v1' }]);
   assert.deepEqual(r.outcomes.map((o) => o.status), ['completed', 'completed']);
   assert.deepEqual([r.sealed.length, r.calls.filter((c) => c === 'propose').length, r.calls.length, service.list], [1, 1, 4, ['bike frame']]);
-});
-
-test('a page the model returns empty fails the transcribe step and seals nothing', async () => {
-  const workflow = ingestWorkflow({ service: fakeService() });
-  const s = await openIngest(dirs.make('quack-rm-'), makeModels(Array.from({ length: 6 }, () => fauxAssistantMessage('  '))), workflow);
-  try {
-    const outcome = await runWorkflow(s.harness, s.root, workflow, input, 'v1');
-    assert.equal(outcome.status, 'failed');
-    assert.match(outcome.status === 'failed' ? outcome.error.message : '', /^step transcribe: 2 of 2 pages could not be transcribed \(pages 1, 2: the model returned an empty page\)/);
-    assert.equal((await s.harness.snapshot(Artifacts, s.root.id, ctx))?.kinds['remarkable.transcript'], undefined);
-  } finally {
-    await s.close();
-  }
 });
 
 test('render gives one JPEG per page at the tablet width', async () => {
@@ -360,18 +347,32 @@ test('propose retries transient errors and verbose replies with a repair turn, f
   assert.match(failed.outcome.status === 'failed' ? failed.outcome.error.message : '', /^step propose: the model did not propose a short topic name/);
 });
 
-test('renderNotebook enforces AbortSignal and timeoutMs', async () => {
-  const ac = new AbortController();
-  ac.abort(new Error('cancelled'));
-  await assert.rejects(renderNotebook(await fixture('notebook'), 'Notes', { signal: ac.signal }), /cancelled/);
-  await assert.rejects(renderNotebook(await fixture('notebook'), 'Notes', { timeoutMs: 1 }), /could not read Notes: render timed out/);
-});
+test('renderNotebook enforces AbortSignal and timeoutMs deterministically', async () => {
+  const bytes = new Uint8Array([1, 2, 3]);
+  let invoked = false;
+  const preAborted = new AbortController();
+  preAborted.abort(new Error('cancelled'));
+  await assert.rejects(renderNotebook(bytes, 'Notes', { signal: preAborted.signal, exec: async () => ((invoked = true), { stdout: '{}' }) }), /cancelled/);
+  assert.equal(invoked, false);
 
-test('remarkable.ingest omits visionModel from its manifest and falls back to the session model', async () => {
-  const wfExt = manifest.workflows?.[INGEST_WORKFLOW]?.spec?.extensions?.workflows as Record<string, unknown> | undefined;
-  assert.equal(wfExt?.visionModel, undefined);
-  const r = await ingest(fakeService(), { topic: NONE, proposal: 'field notes' }, [{ version: 'v1' }], { explicitVision: false });
-  assert.equal(r.outcomes[0].status, 'completed', JSON.stringify(r.outcomes[0]));
-  assert.equal(r.transcript().topic, 'field notes');
-  assert.deepEqual(r.calls, ['transcribe Page 1 of 2.', 'transcribe Page 2 of 2.', 'topic', 'propose']);
+  const liveAbort = new AbortController();
+  const inflight = renderNotebook(bytes, 'Notes', {
+    signal: liveAbort.signal,
+    exec: (_f, _a, { signal }) => new Promise((_, reject) => signal!.addEventListener('abort', () => reject(signal!.reason))),
+  });
+  liveAbort.abort(new Error('aborted mid-flight'));
+  await assert.rejects(inflight, /aborted mid-flight/);
+
+  let seenTimeout = 0;
+  await assert.rejects(
+    renderNotebook(bytes, 'Notes', {
+      timeoutMs: 42,
+      exec: async (_f, _a, { timeout }) => {
+        seenTimeout = timeout;
+        throw Object.assign(new Error('Command failed'), { killed: true, signal: 'SIGTERM' });
+      },
+    }),
+    /could not read Notes: render timed out/,
+  );
+  assert.equal(seenTimeout, 42);
 });

@@ -8,7 +8,9 @@ import { baseSources, cycleFindings } from './cycles.ts';
 
 const P = 'packages/p/src';
 const src = (files: Record<string, string>) => new Map(Object.entries(files).map(([f, text]) => [`${P}/${f}`, text]));
-const gate = (base: Record<string, string>, head: Record<string, string>) => cycleFindings({ sources: src(base), moved: new Map() }, src(head));
+const movedMap = (renames: Record<string, string> = {}) => new Map(Object.entries(renames).map(([from, to]) => [`${P}/${from}`, `${P}/${to}`]));
+const gate = (base: Record<string, string>, head: Record<string, string>, moved?: Record<string, string>) =>
+  cycleFindings({ sources: src(base), moved: movedMap(moved) }, src(head));
 const A = { 'a.ts': "import { b } from './b.ts';\nexport const a = () => b;\n", 'b.ts': 'export const b = 1;\n' };
 
 test('a new runtime cycle fails at the import that closes it, with the way round', () => {
@@ -64,37 +66,39 @@ function branch(t: { after: (f: () => void) => void }, base: Record<string, stri
   return { base: b, found: cycleFindings(b, head) };
 }
 
-test('the base reads back the files the diff changed, added or deleted at the merge base', (t) => {
-  const { base, found } = branch(t, { ...A, 'gone.ts': 'export const gone = 1;\n' }, (git, write) => {
+test('the base reads back changed, added, deleted, and renamed files at the merge base', (t) => {
+  const existingCycle = {
+    'd.ts': "import { e } from './e.ts';\nexport const d = () => e;\n",
+    'e.ts': "import { d } from './d.ts';\nexport const e = d;\n",
+  };
+  const initial = { ...A, ...existingCycle, 'gone.ts': 'export const gone = 1;\n' };
+  const { base, found } = branch(t, initial, (git, write) => {
     git('rm', '-q', `${P}/gone.ts`);
-    write({ ...CYCLE, 'c.ts': 'export const c = 1;\n' });
+    git('mv', `${P}/e.ts`, `${P}/e-moved.ts`);
+    write({ ...CYCLE, 'd.ts': "import { e } from './e-moved.ts';\nexport const d = () => e;\n", 'c.ts': 'export const c = 1;\n' });
   });
-  assert.deepEqual(base.sources, src({ ...A, 'gone.ts': 'export const gone = 1;\n' }));
-  assert.equal(found.length, 1);
+  assert.deepEqual(base.sources, src(initial));
+  assert.deepEqual(base.moved, movedMap({ 'e.ts': 'e-moved.ts' }));
+  assert.deepEqual(found.map((f) => [f.file, f.line]), [[`${P}/b.ts`, 1]]);
 });
 
-test('moving a file inside an existing cycle, with its one import updated, passes', (t) => {
-  const { found } = branch(t, CYCLE, (git, write) => {
-    git('mv', `${P}/b.ts`, `${P}/renamed.ts`);
-    write({ 'a.ts': "import { b } from './renamed.ts';\nexport const a = () => b;\n" });
-  });
-  assert.deepEqual(found, []);
+test('moving a file inside an existing cycle, with its one import updated, passes', () => {
+  const head = { 'a.ts': "import { b } from './renamed.ts';\nexport const a = () => b;\n", 'renamed.ts': CYCLE['b.ts'] };
+  assert.deepEqual(gate(CYCLE, head, { 'b.ts': 'renamed.ts' }), []);
 });
 
-test('renaming a directory that holds an existing cycle passes', (t) => {
+test('renaming a directory that holds an existing cycle passes', () => {
   const lib = { 'lib/a.ts': CYCLE['a.ts'], 'lib/b.ts': CYCLE['b.ts'], 'main.ts': "import { a } from './lib/a.ts';\nexport const m = a;\n" };
-  const { found } = branch(t, lib, (git, write) => {
-    git('mv', `${P}/lib`, `${P}/core`);
-    write({ 'main.ts': "import { a } from './core/a.ts';\nexport const m = a;\n" });
-  });
-  assert.deepEqual(found, []);
+  const head = { 'core/a.ts': CYCLE['a.ts'], 'core/b.ts': CYCLE['b.ts'], 'main.ts': "import { a } from './core/a.ts';\nexport const m = a;\n" };
+  assert.deepEqual(gate(lib, head, { 'lib/a.ts': 'core/a.ts', 'lib/b.ts': 'core/b.ts' }), []);
 });
 
-test('a move that also adds a back edge still fails', (t) => {
+test('a move that also adds a back edge still fails', () => {
   const three = { ...CYCLE, 'c.ts': 'export const c = 1;\n' };
-  const { found } = branch(t, three, (git, write) => {
-    git('mv', `${P}/c.ts`, `${P}/moved.ts`);
-    write({ 'moved.ts': "import { a } from './a.ts';\nexport const c = a;\n", 'b.ts': "import { a } from './a.ts';\nimport { c } from './moved.ts';\nexport const b = a + c;\n" });
-  });
-  assert.deepEqual(found.map((f) => [f.file, f.line]), [[`${P}/b.ts`, 2]]);
+  const head = {
+    'a.ts': CYCLE['a.ts'],
+    'moved.ts': "import { a } from './a.ts';\nexport const c = a;\n",
+    'b.ts': "import { a } from './a.ts';\nimport { c } from './moved.ts';\nexport const b = a + c;\n",
+  };
+  assert.deepEqual(gate(three, head, { 'c.ts': 'moved.ts' }).map((f) => [f.file, f.line]), [[`${P}/b.ts`, 2]]);
 });

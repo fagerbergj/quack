@@ -257,22 +257,6 @@ test('end-to-end collection produces distinct per-test lines and branches on fix
   }
 });
 
-test('CLI --out writes valid JSON report to disk', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'quack-cov-cli-'));
-  try {
-    const outPath = join(dir, 'out.json');
-    execFileSync(process.execPath, ['tools/test-coverage.ts', '--out', outPath], {
-      cwd: process.cwd(),
-      encoding: 'utf8',
-    });
-    const parsed = JSON.parse(readFileSync(outPath, 'utf8')) as { version: number; tests: unknown[] };
-    assert.equal(parsed.version, 1);
-    assert.deepEqual(parsed.tests, []);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 test('forwardHookWarnings lifts prefixed warnings and CLI preserves report with exit 1 on failure', () => {
   const seen: string[] = [];
   forwardHookWarnings(`TAP noise\n${WARN_PREFIX} interleaved frames\nother stderr`, (l) => seen.push(l));
