@@ -66,6 +66,17 @@ test('computeAgreement handles empty/unpaired inputs, perfect kappa=1, chance ka
     pref({ caseId: 'ui1', winner: 'right', source: 'llm', judgeModel: 'local/j1', modality: 'prose' }),
   ]);
   assert.deepEqual(modResolved.byModality.map((m) => [m.modality, m.metrics.pairedCount]), [['code', 1], ['ui', 1]]);
+
+  // Disagreements surface reason chips in humanWhy even when free-text why is null, and combine why + tags cleanly.
+  const tagDisagreements = computeAgreement([
+    pref({ caseId: 'tag-only', winner: 'left', why: null, tags: ['Less clutter', 'Better layout'], modality: 'ui' }),
+    pref({ caseId: 'tag-only', winner: 'right', source: 'llm', judgeModel: 'local/j1', why: 'Right had more detail', modality: 'ui' }),
+    pref({ caseId: 'why-and-tag', winner: 'left', why: 'Cleaner card', tags: ['Clearer hierarchy'], modality: 'ui' }),
+    pref({ caseId: 'why-and-tag', winner: 'right', source: 'llm', judgeModel: 'local/j1', why: 'Right was longer', modality: 'ui' }),
+  ]);
+  const byCase = new Map(tagDisagreements.disagreements?.map((d) => [d.caseId, d.humanWhy]));
+  assert.equal(byCase.get('tag-only'), 'Less clutter, Better layout');
+  assert.equal(byCase.get('why-and-tag'), 'Cleaner card — Clearer hierarchy');
 });
 
 test('GET /comparisons/:id/agreement and GET /agreement compute Cohen kappa with orientation normalization', async () => {

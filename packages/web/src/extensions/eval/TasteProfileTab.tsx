@@ -99,6 +99,7 @@ function PreferenceRow({ trait, expanded, editing, evidence, onStartEdit, onSave
             <div key={ev.id} className="border-b border-dashed border-line py-1.5 last:border-b-0">
               <strong className="font-mono text-ink">{ev.caseId}</strong>
               {ev.why && <div className="mt-0.5 text-ink-2">“{ev.why}”</div>}
+              {Boolean(ev.tags?.length) && <div className="mt-0.5 text-muted">{ev.tags!.join(', ')}</div>}
             </div>
           ))}
         </div>

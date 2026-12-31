@@ -79,7 +79,7 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
     },
     'GET /apps/eval/taste-profile/traits/tr_1/evidence': {
       traitId: 'tr_1', nextCursor: null,
-      data: [{ id: 'pref_ui_1', datasetId: 'ds-ui', caseId: 'UI-007', leftRunId: 'r2', rightRunId: 'r1', winner: 'right', score: 0.5, why: 'One clear Save button', blind: true }],
+      data: [{ id: 'pref_ui_1', datasetId: 'ds-ui', caseId: 'UI-007', leftRunId: 'r2', rightRunId: 'r1', winner: 'right', score: 0.5, why: 'One clear Save button', tags: ['Less clutter', 'Better layout'], blind: true }],
     },
     'POST /apps/eval/taste-profile/traits': { id: 'tr_2', text: 'Lead with takeaway', modalities: ['prose'], domains: [], pinned: false, origin: 'manual', importance: 'medium', evidenceVoteIds: [], createdAt: '2026-12-24T00:00:00Z', updatedAt: '2026-12-24T00:00:00Z' },
     'POST /apps/eval/agreement/check': { id: 'abjob_1', jobId: 'abjob_1', status: 'completed', judgeModel: 'local/clef + local/sonnet', progress: { total: 1, completed: 1, evaluated: 1, skipped: 0, errors: 0 } },
@@ -164,10 +164,23 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
     expect(await screen.findByText('<h1>Model A HTML</h1>')).toBeInTheDocument();
     expect(screen.getByText('<h1>Model B HTML</h1>')).toBeInTheDocument();
 
+    // 1-tap UI reason chips render directly in the vote bar without opening Note and submit in tags.
+    const quickReasons = screen.getByRole('group', { name: 'Quick reasons' });
+    expect(screen.queryByLabelText('Why did you prefer this output?')).toBeNull();
+    const layoutChip = within(quickReasons).getByRole('button', { name: 'Better layout' });
+    const clutterChip = within(quickReasons).getByRole('button', { name: 'Less clutter' });
+    expect(within(quickReasons).queryByRole('button', { name: 'Caught real defect' })).toBeNull();
+    fireEvent.click(layoutChip);
+    fireEvent.click(clutterChip);
+    expect(layoutChip).toHaveAttribute('aria-pressed', 'true');
+
     fireEvent.change(screen.getByRole('slider', { name: /Preference between Model A and Model B/i }), { target: { value: '0.5' } });
     expect(screen.getByText('Lean B')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Submit vote/ }));
     expect(await screen.findByText(/Vote recorded/i)).toBeInTheDocument();
+    const voteCall = fetchMock.mock.calls.find(([u]) => String(u).includes('apps/eval/arena/ap_ui_1/vote'));
+    expect(voteCall).toBeDefined();
+    expect(JSON.parse(String((voteCall?.[1] as { body?: string })?.body ?? '{}')).tags).toEqual(['Better layout', 'Less clutter']);
     expect(screen.getByText(/Model B — local\/sonnet/)).toBeInTheDocument();
     expect(screen.getByText('Your pick')).toBeInTheDocument();
   });
@@ -187,6 +200,7 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
 
     fireEvent.click(screen.getByRole('button', { name: /Show evidence for Calm UI over clutter/ }));
     expect(await screen.findByText(/One clear Save button/)).toBeInTheDocument();
+    expect(screen.getByText('Less clutter, Better layout')).toBeInTheDocument();
 
     const judgeSelect = screen.getByLabelText('Judge') as HTMLSelectElement;
     expect(judgeSelect.value).toBe('clef');
@@ -468,8 +482,16 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
 
       fireEvent.click(screen.getByRole('button', { name: 'A' }));
       expect(screen.getByText('Strongly A')).toBeInTheDocument();
+      // Analysis modality renders analysis-specific 1-tap reason chips (not UI or code chips).
+      const analysisChips = screen.getByRole('group', { name: 'Quick reasons' });
+      expect(within(analysisChips).getByRole('button', { name: 'Clearer reasoning' })).toBeInTheDocument();
+      expect(within(analysisChips).queryByRole('button', { name: 'Better dark mode' })).toBeNull();
+      fireEvent.click(within(analysisChips).getByRole('button', { name: 'Clearer reasoning' }));
       fireEvent.click(screen.getByRole('button', { name: /Submit vote/ }));
       expect(await screen.findByText(/Vote recorded/i)).toBeInTheDocument();
+      const contractVote = fetchMock.mock.calls.find(([u]) => String(u).includes('apps/eval/arena/ap_contract_1/vote'));
+      expect(contractVote).toBeDefined();
+      expect(JSON.parse(String((contractVote?.[1] as { body?: string })?.body ?? '{}')).tags).toEqual(['Clearer reasoning']);
       expect(screen.getByText(/Model A — local\/sonnet/)).toBeInTheDocument();
     } finally {
       fetchMock.mockImplementation(prevFetch);

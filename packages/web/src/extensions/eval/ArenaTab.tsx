@@ -17,10 +17,18 @@ const PREF_STEPS = [
   { score: 1, label: 'Strongly B', key: '5' },
 ] as const;
 
-const UI_TAGS = ['Cleaner hierarchy', 'Too cluttered', 'Better mobile layout', 'Calm style', 'Too many buttons', 'One clear action'];
-const TEXT_TAGS = ['Clearer', 'More helpful', 'Better structure', 'Too verbose', 'Code works', 'Tone fits', 'Too hedgy'];
+const QUICK_REASON_TAGS: Record<Modality, readonly string[]> = {
+  ui: ['Better layout', 'Less clutter', 'Clearer hierarchy', 'Better dark mode', 'Less cramped'],
+  code: ['Caught real defect', 'Tighter / less fluff', 'More grounded', 'Less noise', 'Better fix'],
+  prose: ['Tighter / less fluff', 'More accurate', 'Better structured', 'No process narration', 'Better grounded'],
+  analysis: ['Tighter / less fluff', 'More accurate', 'Clearer reasoning', 'Better grounded', 'Less noise'],
+};
 const preferenceLabel = (score: number | null) => (score === null ? 'Slide A ↔ B' : (PREF_STEPS.find((s) => s.score === score)?.label ?? 'Tie'));
 const isUiArtifact = (side?: BlindSide) => side?.artifact.renderModality === 'html' || side?.artifact.renderModality === 'a2ui';
+const pairModality = (pair: BlindPair, isUiPair: boolean): Modality => {
+  const raw = pair.sideA?.artifact.modality ?? pair.sideB?.artifact.modality;
+  return raw && raw in QUICK_REASON_TAGS ? raw : (isUiPair ? 'ui' : 'prose');
+};
 const isEditableTarget = (el: EventTarget | null) =>
   el instanceof HTMLElement && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
 
@@ -100,15 +108,10 @@ function RevealBox({ label, side, preferred }: { label: 'A' | 'B'; side: Reveale
   );
 }
 
-function VoteNotesPanel({ why, tags, quickTags, onWhy, onToggleTag }: {
-  why: string; tags: string[]; quickTags: string[]; onWhy: (v: string) => void; onToggleTag: (t: string) => void;
-}) {
+function VoteNotesPanel({ why, onWhy }: { why: string; onWhy: (v: string) => void }) {
   return (
     <div className="mb-2 border-b border-line pb-2">
       <Field aria-label="Why did you prefer this output?" value={why} onChange={(e) => onWhy(e.target.value)} maxLength={500} placeholder="Optional note — teaches your Taste Profile" className="w-full bg-surface text-xs" />
-      <div className="mt-1.5 flex flex-wrap gap-1">
-        {quickTags.map((t) => <ToggleChip key={t} active={tags.includes(t)} onToggle={() => onToggleTag(t)}>{t}</ToggleChip>)}
-      </div>
     </div>
   );
 }
@@ -116,26 +119,33 @@ function VoteNotesPanel({ why, tags, quickTags, onWhy, onToggleTag }: {
 const sideTone = (active: boolean) => `cursor-pointer rounded-md border-0 bg-transparent px-1 py-0.5 text-xs font-semibold ${active ? 'text-accent-ink' : 'text-muted hover:text-ink'}`;
 
 function ArenaVoteBar({ score, why, tags, quickTags, submitting, onScore, onWhy, onToggleTag, onSkip, onSubmit }: {
-  score: number | null; why: string; tags: string[]; quickTags: string[]; submitting: boolean;
+  score: number | null; why: string; tags: string[]; quickTags: readonly string[]; submitting: boolean;
   onScore: (v: number) => void; onWhy: (v: string) => void; onToggleTag: (t: string) => void; onSkip: () => void; onSubmit: () => void;
 }) {
   const [notesOpen, setNotesOpen] = useState(false);
-  const noteCount = tags.length + (why.trim() ? 1 : 0);
+  const hasNote = Boolean(why.trim());
   const label = preferenceLabel(score);
   return (
     <div className="sticky bottom-2 z-10 rounded-[22px] border border-line bg-surface/95 px-3.5 py-2.5 shadow-card backdrop-blur">
-      {notesOpen && <VoteNotesPanel why={why} tags={tags} quickTags={quickTags} onWhy={onWhy} onToggleTag={onToggleTag} />}
+      {notesOpen && <VoteNotesPanel why={why} onWhy={onWhy} />}
       <div className="flex items-center gap-2">
         <button type="button" onClick={() => onScore(-1)} className={sideTone(score !== null && score < 0)}>A</button>
         <input type="range" min={-1} max={1} step={0.5} value={score ?? 0} disabled={submitting} aria-label="Preference between Model A and Model B" aria-valuetext={label} onChange={(e) => onScore(Number(e.target.value))} className="h-5 min-w-0 flex-1 cursor-pointer accent-accent" />
         <button type="button" onClick={() => onScore(1)} className={sideTone(score !== null && score > 0)}>B</button>
         <span className={`w-20 text-right text-xs font-medium ${score === null ? 'text-muted' : 'text-ink'}`}>{label}</span>
       </div>
+      <div role="group" aria-label="Quick reasons" className="mt-1.5 flex flex-wrap gap-1">
+        {quickTags.map((t) => (
+          <ToggleChip key={t} active={tags.includes(t)} onToggle={() => onToggleTag(t)} className="px-2.5 text-xs">
+            {t}
+          </ToggleChip>
+        ))}
+      </div>
       <div className="mt-1.5 flex items-center gap-3">
         <button type="button" onClick={onSkip} className="cursor-pointer border-0 bg-transparent px-1 py-1 text-xs font-medium text-muted hover:text-ink">Skip</button>
         <button type="button" onClick={() => onScore(0)} className={`cursor-pointer border-0 bg-transparent px-1 py-1 text-xs font-medium ${score === 0 ? 'font-semibold text-accent-ink' : 'text-muted hover:text-ink'}`}>Tie</button>
-        <button type="button" onClick={() => setNotesOpen((v) => !v)} className={`cursor-pointer border-0 bg-transparent px-1 py-1 text-xs font-medium ${notesOpen || noteCount ? 'text-ink' : 'text-muted hover:text-ink'}`}>
-          {notesOpen ? 'Hide note' : noteCount ? `Note (${noteCount})` : 'Note'}
+        <button type="button" onClick={() => setNotesOpen((v) => !v)} className={`cursor-pointer border-0 bg-transparent px-1 py-1 text-xs font-medium ${notesOpen || hasNote ? 'text-ink' : 'text-muted hover:text-ink'}`}>
+          {notesOpen ? 'Hide note' : hasNote ? 'Note (1)' : 'Note'}
         </button>
         <Button variant="primary" size="sm" className="ml-auto" disabled={score === null || submitting} onClick={onSubmit}>{submitting ? 'Saving…' : 'Submit vote'}</Button>
       </div>
@@ -191,7 +201,7 @@ function ArenaPairBody({ pair, suiteName, reveal, score, why, tags, submitting, 
           </div>
         </div>
       ) : (
-        <ArenaVoteBar score={score} why={why} tags={tags} quickTags={isUiPair ? UI_TAGS : TEXT_TAGS} submitting={submitting} onScore={onScore} onWhy={onWhy} onToggleTag={onToggleTag} onSkip={onSkip} onSubmit={onSubmit} />
+        <ArenaVoteBar score={score} why={why} tags={tags} quickTags={QUICK_REASON_TAGS[pairModality(pair, isUiPair)]} submitting={submitting} onScore={onScore} onWhy={onWhy} onToggleTag={onToggleTag} onSkip={onSkip} onSubmit={onSubmit} />
       )}
     </>
   );
