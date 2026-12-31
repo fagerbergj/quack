@@ -1,13 +1,13 @@
 import type { Context } from '@earendil-works/chord/context';
 import { defineDoc, type ToolExecutionApi } from '@earendil-works/pi-durable';
-import { conventions, git, PullRequestDoc, remoteFor, type SessionConfig } from './checkout.ts';
+import { conventions, git, gitExit, PullRequestDoc, remoteFor, type SessionConfig } from './checkout.ts';
 import { hydrateInEnv } from './hydrate.ts';
 import { closedIssues } from './webhook.ts';
 
 export type IssueRecord = { owner: string; repo: string; number: number; title: string; body: string; author: string | null; state: string; labels: string[]; baseRef: string };
 
-/** The issue or alert being implemented and the branch cut for it; baseSha is where commits start, as a PR's head sha is for /fix. */
-export type IssueWork = { issue: IssueRecord; branch: string; baseSha: string; kind?: 'issue' | 'alert'; alertUrl?: string };
+/** The issue, alert, or standalone branch being implemented; baseSha is where commits start, as a PR's head sha is for /fix. */
+export type IssueWork = { issue: IssueRecord; branch: string; baseSha: string; kind?: 'issue' | 'alert' | 'branch'; alertUrl?: string };
 
 export const IssueDoc = defineDoc<{ work: IssueWork | null }>({
   kind: 'github.issue', version: 1, scope: 'conversation', history: 'latest', fork: 'current', initial: () => ({ work: null }), checkpointWhen: () => false,
@@ -35,12 +35,26 @@ export async function fetchIssue(config: SessionConfig, owner: string, repo: str
   return res.json() as Promise<IssueRecord>;
 }
 
+async function ensureWorkClone(api: ToolExecutionApi, config: SessionConfig, dir: string, remote: string, ctx: Context) {
+  if ((await api.env!.readTextFile(`${dir}/.git/HEAD`, ctx)).ok) {
+    const current = await gitExit(api, ['-C', dir, 'remote', 'get-url', 'origin'], config, remote, ctx);
+    if (current.code === 0 && current.output.trim() === remote) {
+      await gitExit(api, ['-C', dir, 'reset', '--hard'], config, remote, ctx);
+      await git(api, ['-C', dir, 'clean', '-fd', '-e', 'node_modules'], config, remote, ctx);
+      return;
+    }
+    const removed = await api.env!.exec(['rm', '-rf', dir], {}, ctx);
+    if (!removed.ok || removed.value.exitCode !== 0) throw new Error(`could not remove existing checkout in ${dir}`);
+  }
+  await git(api, ['clone', '--filter=blob:none', '--no-checkout', remote, dir], config, remote, ctx);
+}
+
 async function checkoutWorkBranch(api: ToolExecutionApi, config: SessionConfig, dir: string, owner: string, repo: string, baseRef: string, branch: string, ctx: Context) {
   const remote = remoteFor(config, owner, repo);
   const run = (...args: string[]) => git(api, args, config, remote, ctx);
-  if (!(await api.env!.readTextFile(`${dir}/.git/HEAD`, ctx)).ok) await run('clone', '--filter=blob:none', '--no-checkout', remote, dir);
+  await ensureWorkClone(api, config, dir, remote, ctx);
   await run('-C', dir, 'fetch', '--filter=blob:none', 'origin', baseRef);
-  await run('-C', dir, 'checkout', '-B', branch, `origin/${baseRef}`);
+  await run('-C', dir, 'checkout', '-f', '-B', branch, `origin/${baseRef}`);
   await hydrateInEnv(api, dir, config.hydrateFrom ?? process.cwd(), ctx);
   return (await run('-C', dir, 'rev-parse', 'HEAD')).trim();
 }
@@ -76,6 +90,26 @@ export async function checkoutAlert(
   return { branch, baseSha, conventions: await conventions(api, dir, ctx) };
 }
 
+/** Clones the base branch and cuts a standalone work branch so `deliver` can open a PR without closing an issue. */
+export async function checkoutBranch(
+  api: ToolExecutionApi,
+  config: SessionConfig,
+  dir: string,
+  target: { owner: string; repo: string; baseRef: string; branch: string; title: string; body: string },
+  ctx: Context,
+) {
+  const baseSha = await checkoutWorkBranch(api, config, dir, target.owner, target.repo, target.baseRef, target.branch, ctx);
+  const issue: IssueRecord = {
+    owner: target.owner, repo: target.repo, number: 0, title: target.title, body: target.body,
+    author: null, state: 'open', labels: [], baseRef: target.baseRef,
+  };
+  await api.commit(async (tx) => {
+    (await tx.doc(PullRequestDoc, api.conversationId)).pr = null;
+    (await tx.doc(IssueDoc, api.conversationId)).work = { issue, branch: target.branch, baseSha, kind: 'branch' };
+  }, ctx);
+  return { branch: target.branch, baseSha, conventions: await conventions(api, dir, ctx) };
+}
+
 /** Non-empty when the branch already exists on the remote at a commit other than sha. */
 export async function branchTaken(api: ToolExecutionApi, config: SessionConfig, dir: string, w: IssueWork, sha: string, ctx: Context): Promise<string> {
   const remote = remoteFor(config, w.issue.owner, w.issue.repo);
@@ -95,7 +129,7 @@ export async function openPull(
   opts: { draft?: boolean; labels?: string[] } = {},
 ): Promise<{ number?: number; url: string }> {
   const rawBody = bodyOf(body);
-  const text = w.kind === 'alert' ? rawBody : `${rawBody}\n\nCloses #${w.issue.number}`.trim();
+  const text = !w.kind || w.kind === 'issue' ? `${rawBody}\n\nCloses #${w.issue.number}`.trim() : rawBody;
   const payload = {
     head: w.branch,
     base: w.issue.baseRef,

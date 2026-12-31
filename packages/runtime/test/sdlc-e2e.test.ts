@@ -17,6 +17,7 @@ const PRIV_REPO = { owner: { login: 'acme' }, name: 'internal', full_name: 'acme
 const stubGithubApp: GithubApp = {
   slug: async () => 'quack-jason',
   tokenFor: async () => 'ghs_stub',
+  listInstallationRepos: async () => [],
   credentialFor: async () => ({ token: 'ghs_stub', expiresAt: new Date(Date.now() + 3600_000).toISOString() }),
   asApp: async () => ({ status: 200, json: {}, link: '' }),
   asInstallation: async () => ({ status: 200, json: {}, link: '' }),

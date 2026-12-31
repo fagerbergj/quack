@@ -26,6 +26,7 @@ function fakeGithubApp() {
   const app: GithubApp = {
     slug: async () => 'quack-bot',
     tokenFor: async () => 'ghs_stub',
+    listInstallationRepos: async () => [],
     credentialFor: async () => ({ token: 'ghs_stub', expiresAt: '2099-01-01T00:00:00Z' }),
     asApp: async () => ({ status: 200, json: {}, link: '' }),
     asInstallation: async (_owner, _repo, method, path, body) => {

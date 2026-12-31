@@ -36,6 +36,7 @@ async function startService(opts: { denyAlerts?: boolean; pulls?: unknown[]; bas
   const app: GithubApp = {
     slug: async () => 'quack-app',
     tokenFor: async () => 'ghs_tok',
+    listInstallationRepos: async () => [],
     asApp: async () => ({ status: 200, json: {}, link: '' }),
     credentialFor: async () => ({ token: 'ghs_tok', expiresAt: new Date(Date.now() + 60_000).toISOString() }),
     asInstallation: async (_owner, _repo, method, path, body) => {

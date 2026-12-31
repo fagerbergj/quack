@@ -70,6 +70,13 @@ export async function prTargetOf(api: ToolExecutionApi, ctx: Context): Promise<P
   const work = (await api.snapshot(IssueDoc, api.conversationId, ctx))?.work;
   if (!work) return undefined;
   const { owner, repo, number, baseRef } = work.issue;
+  if (work.kind === 'branch') {
+    return {
+      from: work.baseSha, branch: work.branch, baseRef, owner, repo, what: 'work branch',
+      ref: `${owner}/${repo} (${work.branch})`, work,
+      summary: (_n, title) => `Open a PR from ${work.branch} into ${baseRef} on ${owner}/${repo}: ${title}`,
+    };
+  }
   const isAlert = work.kind === 'alert';
   return {
     from: work.baseSha, branch: work.branch, baseRef, owner, repo, what: 'work branch',
@@ -190,7 +197,8 @@ export async function taskContextOf(api: ToolExecutionApi, t: PrDeliveryTarget, 
   const parts: string[] = [];
   if (t.work) {
     const i = t.work.issue;
-    parts.push(`${t.work.kind === 'alert' ? `Dependabot alert #${i.number}` : `Issue #${i.number}`}: ${i.title}\n${cut(i.body || '(no description)', 1_500)}`);
+    const label = t.work.kind === 'alert' ? `Dependabot alert #${i.number}` : t.work.kind === 'branch' ? `Branch ${t.work.branch}` : `Issue #${i.number}`;
+    parts.push(`${label}: ${i.title}\n${cut(i.body || '(no description)', 1_500)}`);
   }
   const doc = await api.snapshot(Artifacts, api.conversationId, ctx);
   const plan = latestSealed(doc, PLAN_KIND);

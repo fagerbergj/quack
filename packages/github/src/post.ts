@@ -12,7 +12,7 @@ import { awaitingPlanApproval, PLAN_KIND, planKind, planSealGate } from './plan.
 import { planDeclaration, planInputs, planRubric } from './plan-rubric.ts';
 import { PR_KIND, prKind } from './pr-artifact.ts';
 import { prDeclaration, prInputs, prRubric } from './pr-rubric.ts';
-import { checkoutTaskTool, deliverTool, prBodyKind } from './task.ts';
+import { checkoutRepoTool, checkoutTaskTool, deliverTool, listReposTool, prBodyKind } from './task.ts';
 
 const EVENT: Record<string, string> = { approve: 'APPROVE', comment: 'COMMENT', request_changes: 'REQUEST_CHANGES' };
 
@@ -105,7 +105,7 @@ function postPlanGate(config: GithubSessionConfig) {
     if (event.data.kind !== PLAN_KIND) return undefined;
     const [api, ctx] = [p.api!, p.ctx!];
     const work = (await api.snapshot(IssueDoc, api.conversationId, ctx))?.work;
-    if (!work || work.kind === 'alert') return undefined;
+    if (!work || work.kind === 'alert' || work.kind === 'branch') return undefined;
     const sealed = await sealedVersion(api, PLAN_KIND, event.data.version, ctx);
     if (!sealed || sealed.links?.some((l) => l.label === 'Posted')) return undefined;
     const body = `**Implementation plan (v${sealed.version})**\n\n${sealed.content}\n\n---\n${PLAN_FOOTER}`;
@@ -153,7 +153,7 @@ export function githubSessionExtensions(config: GithubSessionConfig): Extension[
   return [
     rootOnlyExtension(defineExtension({
       name: 'github',
-      tools: deferTools([checkoutTool(config), checkoutTaskTool(config), deliverTool(config), dependabotAlertsTool(config), dismissDependabotAlertTool(config)], defer),
+      tools: deferTools([checkoutTool(config), checkoutTaskTool(config), listReposTool(config), checkoutRepoTool(config), deliverTool(config), dependabotAlertsTool(config), dismissDependabotAlertTool(config)], defer),
       hooks: [linkHook(), awaitingPlanApproval(planKind)],
     })),
     artifactsExtension([reviewKind, prBodyKind, prKind, planKind], { deferred: defer }),
