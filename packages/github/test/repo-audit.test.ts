@@ -145,6 +145,49 @@ test('githubApp.listInstallationRepos isolates per-installation failures and thr
   }
 });
 
+test('githubApp.listInstallationRepos preserves page-1 repos if page 2 fails mid-pagination when another installation succeeds', async () => {
+  const warnings: string[] = [];
+  const origWarn = console.warn;
+  console.warn = (...args: unknown[]) => { warnings.push(args.map(String).join(' ')); };
+  const makeFetch = (installIds: number[]) => (async (url: string, init?: RequestInit) => {
+    const path = url.replace(/^http:\/\/gh/, '');
+    const method = init?.method ?? 'GET';
+    if (method === 'GET' && path === '/app/installations?per_page=100') return jsonRes(200, installIds.map((id) => ({ id })));
+    const mint = /^\/app\/installations\/(\d+)\/access_tokens$/.exec(path);
+    if (method === 'POST' && mint) return jsonRes(201, { token: `tok-${mint[1]}`, expires_at: new Date(Date.now() + 3600_000).toISOString() });
+    const auth = (init?.headers as Record<string, string> | undefined)?.authorization;
+    if (method === 'GET' && path === '/installation/repositories?per_page=100' && auth === 'token tok-10') {
+      return jsonRes(
+        200,
+        { repositories: [{ full_name: 'acme/from-page-1', name: 'from-page-1', owner: { login: 'acme' }, default_branch: 'main', language: 'TS', archived: false, fork: false, private: false, pushed_at: '2026-05-04T00:00:00Z' }] },
+        { link: '<http://gh/installation/repositories?per_page=100&page=2>; rel="next"' },
+      );
+    }
+    if (method === 'GET' && path === '/installation/repositories?per_page=100&page=2' && auth === 'token tok-10') {
+      return jsonRes(500, { message: 'page 2 outage' });
+    }
+    if (method === 'GET' && path === '/installation/repositories?per_page=100' && auth === 'token tok-20') {
+      return jsonRes(200, {
+        repositories: [{ full_name: 'beta/healthy', name: 'healthy', owner: { login: 'beta' }, default_branch: 'main', language: 'Go', archived: false, fork: false, private: false, pushed_at: '2026-05-03T00:00:00Z' }],
+      });
+    }
+    return jsonRes(404, {});
+  }) as unknown as typeof fetch;
+
+  try {
+    const partial = githubApp({ appId: '1', privateKey, apiUrl: 'http://gh' }, makeFetch([10, 20]));
+    const repos = await partial.listInstallationRepos();
+    assert.deepEqual(repos.map((r) => r.fullName), ['acme/from-page-1', 'beta/healthy']);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0]!, /installation 10/);
+
+    const onlyFailing = githubApp({ appId: '1', privateKey, apiUrl: 'http://gh' }, makeFetch([10]));
+    await assert.rejects(() => onlyFailing.listInstallationRepos(), (err: unknown) => err instanceof GithubError && err.status === 500);
+  } finally {
+    console.warn = origWarn;
+  }
+});
+
 type StubPull = { number: number; title: string; head: { ref: string }; html_url: string };
 
 function fakeApp(opts: {

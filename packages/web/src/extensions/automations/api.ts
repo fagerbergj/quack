@@ -1,4 +1,4 @@
-import { createClient, json } from '../../api.ts';
+import { ApiError, createClient, json } from '../../api.ts';
 
 const api = createClient('apps/automations');
 const enc = encodeURIComponent;
@@ -93,8 +93,22 @@ export function automationPayload(s: AutomationItem, over: Partial<AutomationInp
 
 export const upsertAutomation = (id: string, body: AutomationInput) => api.put<AutomationItem>(`/${enc(id)}`, body);
 export const patchAutomation = (id: string, body: Partial<AutomationInput>) => api.patch<AutomationItem>(`/${enc(id)}`, body);
-export const runAutomationNow = (id: string, params?: Record<string, string | number | boolean>) =>
-  api.post<RunNowResult>(`/${enc(id)}/run`, params && Object.keys(params).length ? { params } : {});
+function isRunNowResult(body: unknown): body is RunNowResult {
+  return Boolean(body && typeof body === 'object' && typeof (body as RunNowResult).ok === 'boolean' && typeof (body as RunNowResult).outcome === 'string');
+}
+
+export async function runAutomationNow(id: string, params?: Record<string, string | number | boolean>): Promise<RunNowResult> {
+  const res = await api.raw(`/${enc(id)}/run`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(params && Object.keys(params).length ? { params } : {}),
+  });
+  if (res.ok) return json<RunNowResult>(res);
+  const body = await res.json().catch(() => null);
+  if (isRunNowResult(body)) return body;
+  const p = body as { detail?: string; error?: string; code?: string } | null;
+  throw new ApiError(res.status, p?.detail ?? p?.error ?? `HTTP ${res.status}`, p?.code);
+}
 export const listAutomationRuns = (opts: { automationId?: string; status?: string; limit?: number; pageToken?: string } = {}) =>
   api.get<RunsPage>('/runs', opts);
 // A 204 has no body to parse. keepalive lets a DELETE sent as the tab closes outlive the document.

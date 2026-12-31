@@ -491,7 +491,11 @@ function useAutomationMutations(paused: boolean, reload: () => void, setError: (
   const saveTrigger = async (id: string, input: AutomationInput) => { await upsertAutomation(id, input); setError(''); reload(); };
   const runSessionNow = (e: Entry) => {
     void runAutomationNow(e.s.id).then(
-      () => { setError(''); setNotice(`Ran ${e.title}`); reload(); },
+      (res) => {
+        if (res.ok) { setError(''); setNotice(`Ran ${e.title}`); }
+        else { setNotice(''); setError(res.detail || `Could not run ${e.title}`); }
+        reload();
+      },
       (err: unknown) => { setNotice(''); setError(errMsg(err)); },
     );
   };

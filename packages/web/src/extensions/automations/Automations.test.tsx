@@ -981,3 +981,74 @@ test('EventTriggers inline editor uses ActionParamsEditor for action triggers an
     params: { skill: 'test-audit', sessionPrefix: 'test-audit', excludeRepos: 'acme/one, acme/two' },
   });
 });
+
+test('RunNowModal renders failed action runs (HTTP 502) in the danger result alert and refreshes the list', async () => {
+  mockAutomations({
+    catalog: { actions: [FANOUT_ACTION] },
+    automations: [{
+      id: 'sdlc/weekly-test-audit',
+      action: 'github.fanout_repos',
+      cron: '0 8 * * 0',
+      params: { skill: 'test-audit', sessionPrefix: 'test-audit' },
+      lastRun: null,
+      nextRun: at(24, 9, 0),
+      missedRuns: [],
+    }],
+    onPost: () => jsonRes({
+      ok: false,
+      automationId: 'sdlc/weekly-test-audit',
+      occurrence: 'manual:2026-11-24T10:00:00Z',
+      outcome: 'failed',
+      detail: 'upstream action failed',
+      durationMs: 42,
+    }, 502),
+  });
+
+  render(<Automations rows={undefined} />);
+  await screen.findByText('github.fanout_repos');
+  const listLoads = () => vi.mocked(globalThis.fetch).mock.calls.filter(([u]) => typeof u === 'string' && u.startsWith('apps/automations?')).length;
+  const loadsBefore = listLoads();
+
+  fireEvent.click(screen.getByRole('button', { name: 'More for github.fanout_repos' }));
+  fireEvent.click(within(screen.getByRole('menu', { name: 'More for github.fanout_repos' })).getByRole('menuitem', { name: 'Run now' }));
+  const dialog = screen.getByRole('dialog', { name: 'Run now' });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Run now' }));
+
+  const alert = await within(dialog).findByRole('alert');
+  expect(alert).toHaveTextContent('upstream action failed');
+  expect(alert.className).toContain('bg-danger-bg');
+  await vi.waitFor(() => expect(listLoads()).toBeGreaterThan(loadsBefore));
+});
+
+test('ScheduleEditModal catches synchronous payload validation errors inline and recovers when fixed', async () => {
+  const puts = mockAutomations({
+    automations: [{
+      id: 'ops/custom-action',
+      action: 'custom.job',
+      cron: '0 8 * * *',
+      params: { foo: 'bar' },
+      lastRun: null,
+      nextRun: at(24, 8, 0),
+      missedRuns: [],
+    }],
+  });
+
+  render(<Automations rows={undefined} />);
+  await screen.findByText('custom.job');
+  fireEvent.click(screen.getByRole('button', { name: 'More for custom.job' }));
+  fireEvent.click(within(screen.getByRole('menu', { name: 'More for custom.job' })).getByRole('menuitem', { name: 'Edit schedule' }));
+
+  const dialog = screen.getByRole('dialog', { name: 'Edit schedule' });
+  const textarea = within(dialog).getByLabelText('Parameters (one key=value per line)');
+  setVal(textarea, 'not-a-kv-pair');
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+
+  expect(await within(dialog).findByRole('alert')).toHaveTextContent(/Invalid param "not-a-kv-pair"; expected key=value/);
+  expect(puts).toHaveLength(0);
+  expect(within(dialog).getByRole('button', { name: 'Save' })).not.toBeDisabled();
+
+  setVal(textarea, 'foo=baz');
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+  await vi.waitFor(() => expect(puts).toHaveLength(1));
+  expect(puts[0]!.body).toMatchObject({ action: 'custom.job', params: { foo: 'baz' } });
+});
