@@ -91,6 +91,9 @@ export async function corpus(catalog: Catalog): Promise<string[]> {
     await catalog.publish(key, corpusEvents(key, i));
     if (i % 4 === 2) await catalog.resolve(key, `q${i}`, { by: { kind: 'person', id: 'jason' }, choice: 'keep' });
     if (i % 4 === 3) await catalog.archive(key);
+    if (i % 3 === 0) await catalog.updateMetadata(key, { group: i % 6 === 0 ? 'Web UI' : 'Infra', pinned: i % 6 === 0 });
+    if (i % 5 === 0) await catalog.updateMetadata(key, { snoozedUntil: T0 + 3_600_000 * (i + 1) });
+    if (i % 4 === 1) await catalog.updateMetadata(key, { ticket: { ref: `github.issue:acme/app#${i}`, url: `https://github.com/acme/app/issues/${i}` } });
   }));
   return keys;
 }
@@ -101,7 +104,7 @@ export function conformance(name: string, fresh: Fresh, skip?: string | false) {
       const { store } = await fresh();
       await store.migrate();
       await store.createSession(event('c', 1), { key: 'k', agent: 'quack', createdAt: T0 });
-      assert.deepEqual(await store.getSession('k'), { key: 'k', agent: 'quack', state: 'idle', createdAt: T0, lastActivity: T0, cost: usd(0n), tokens: zero, pendingAsks: 0, checkingAsks: 0 });
+      assert.deepEqual(await store.getSession('k'), { key: 'k', agent: 'quack', state: 'idle', createdAt: T0, lastActivity: T0, cost: usd(0n), tokens: zero, pendingAsks: 0, checkingAsks: 0, pinned: false });
       await store.setTitle(event('title', 2), { key: 'k', title: 'Default' });
       await store.transitionSession(event('r', 3), { key: 'k', to: 'running' });
       await store.openAsk(event('o1', 4), { key: 'k', id: 'a1', type: 'approval', createdAt: T0 + 5, toolCall: { tool: 'merge', args: { pr: 1 } } });
@@ -123,7 +126,7 @@ export function conformance(name: string, fresh: Fresh, skip?: string | false) {
       await store.setTitle(action('rename'), { key: 'k', title: 'Mine' });
       assert.deepEqual(await store.getSession('k'), {
         key: 'k', agent: 'quack', title: 'Mine', state: 'idle', createdAt: T0, lastActivity: T0 + 50, cost: usd(1_250_000n), tokens: { input: 5, output: 6, cacheRead: 7, cacheWrite: 8 },
-        pendingAsks: 0, checkingAsks: 0, lastRun: { outcome: 'failed', endedAt: T0 + 50, failedSteps: [{ step: 's', error: 'e' }] }, lastMessage: 'last words',
+        pendingAsks: 0, checkingAsks: 0, lastRun: { outcome: 'failed', endedAt: T0 + 50, failedSteps: [{ step: 's', error: 'e' }] }, lastMessage: 'last words', pinned: false,
       });
       await store.setTitle(action('restore'), { key: 'k', title: null });
       assert.equal((await store.getSession('k'))?.title, 'Default', 'a null rename restores the default');
@@ -292,6 +295,8 @@ export function conformance(name: string, fresh: Fresh, skip?: string | false) {
         ['sessions', 'cost.currencyCode:USD'], ['sessions', 'cost.amountMicros:>=10000000'], ['sessions', `cost.amountMicros:${BIG}`], ['sessions', 'cost.amountMicros:{0 TO 9007199254740993]'],
         ['sessions', 'tokens.input:<100'], ['sessions', 'tokens.output:>3'], ['sessions', 'tokens.cacheRead:0'], ['sessions', 'tokens.cacheWrite:1'],
         ['sessions', 'pendingAsks:>0'], ['sessions', 'pendingAsks:0'], ['sessions', 'oldestAskAt:<="2026-11-01T00:00:00.200Z"'], ['sessions', 'lastRun.outcome:failed'], ['sessions', '-lastRun.outcome:succeeded'],
+        ['sessions', 'group:"Web UI"'], ['sessions', 'group:Inf*'], ['sessions', 'pinned:true'], ['sessions', 'pinned:false'],
+        ['sessions', 'snoozedUntil:>0'], ['sessions', '-snoozedUntil:>0'], ['sessions', 'ticket.ref:"github.issue:acme/app#1"'], ['sessions', String.raw`ticket.ref:github.issue\:*`],
         ['sessions', 'lineup'], ['sessions', 'rotation'], ['sessions', '"matchday 3"'], ['sessions', 'mono*'], ['sessions', 'st?rters'], ['sessions', 'café'], ['sessions', 'review AND NOT pendingAsks:0'],
         ['asks', ''], ['asks', 'state:pending'], ['asks', 'type:approval'], ['asks', String.raw`session:sleeper\:*`], ['asks', 'tool:merge?pr'], ['asks', 'tool:submit*'], ['asks', 'resolvedAt:>"2026-11-01T00:00:00Z"'],
         ['asks', 'createdAt:["2026-11-01T00:00:00Z" TO "2026-11-01T00:00:00.150Z"]'], ['asks', 'starter'], ['asks', '"tired starter"'], ['asks', 'merge'], ['asks', '-state:pending'],
@@ -427,7 +432,62 @@ export function conformance(name: string, fresh: Fresh, skip?: string | false) {
       assert.deepEqual(await snapshot(store, 'k'), { session: undefined, watermark: undefined, asks: [], artifacts: [] });
       const fresh2 = stream('k', 'incarnation-2');
       await catalog.publish('k', fresh2.events);
-      assert.deepEqual(await store.getSession('k'), { key: 'k', agent: 'quack', state: 'idle', createdAt: T0, lastActivity: T0, cost: usd(0n), tokens: zero, pendingAsks: 0, checkingAsks: 0 });
+      assert.deepEqual(await store.getSession('k'), { key: 'k', agent: 'quack', state: 'idle', createdAt: T0, lastActivity: T0, cost: usd(0n), tokens: zero, pendingAsks: 0, checkingAsks: 0, pinned: false });
+    });
+
+    test('metadata updates, snooze auto-wake, deliverable auto-stamping, and rebuild replay', async () => {
+      const { store, catalog } = await fresh();
+      const s = stream('meta:1');
+      await catalog.publish('meta:1', s.events);
+      await catalog.updateMetadata('meta:1', {
+        group: 'Web UI',
+        pinned: true,
+        snoozedUntil: T0 + 60_000,
+        ticket: { ref: 'github.issue:acme/app#42', url: 'https://github.com/acme/app/issues/42' },
+        expectedDeliverables: [{ kind: 'github.pr' }, { kind: 'review.report' }],
+      });
+      const afterMeta = await store.getSession('meta:1');
+      assert.equal(afterMeta?.group, 'Web UI');
+      assert.equal(afterMeta?.pinned, true);
+      assert.equal(afterMeta?.snoozedUntil, T0 + 60_000);
+      assert.deepEqual(afterMeta?.ticket, { ref: 'github.issue:acme/app#42', url: 'https://github.com/acme/app/issues/42' });
+      assert.deepEqual(afterMeta?.expectedDeliverables, [{ kind: 'github.pr' }, { kind: 'review.report' }]);
+
+      // Auto-wake snooze on transition to running.
+      s.next('run.started', { run: 1 });
+      await catalog.publish('meta:1', s.events.slice(-1));
+      assert.equal((await store.getSession('meta:1'))?.snoozedUntil, undefined, 'running wakes snooze');
+
+      // Re-snooze while running; succeeded run keeps snooze, openAsk wakes snooze.
+      await catalog.updateMetadata('meta:1', { snoozedUntil: T0 + 120_000 });
+      s.next('run.ended', { run: 1, outcome: 'succeeded', failedSteps: [] }, 'run:1:ended', T0 + 10_000);
+      await catalog.publish('meta:1', s.events.slice(-1));
+      assert.equal((await store.getSession('meta:1'))?.snoozedUntil, T0 + 120_000, 'succeeded run preserves snooze');
+
+      s.next('ask.opened', { id: 'q1', type: 'question', createdAt: T0 + 11_000, prompt: { question: 'Ok?', options: ['yes'], freeText: false } });
+      await catalog.publish('meta:1', s.events.slice(-1));
+      assert.equal((await store.getSession('meta:1'))?.snoozedUntil, undefined, 'openAsk wakes snooze');
+
+      // Re-snooze; failed run wakes snooze.
+      await catalog.updateMetadata('meta:1', { snoozedUntil: T0 + 180_000 });
+      s.next('run.ended', { run: 2, outcome: 'failed', failedSteps: [{ step: 'build', error: 'boom' }] }, 'run:2:ended', T0 + 15_000);
+      await catalog.publish('meta:1', s.events.slice(-1));
+      assert.equal((await store.getSession('meta:1'))?.snoozedUntil, undefined, 'failed run wakes snooze');
+
+      // Auto-mark deliverable complete on artifact.delivered (without overwriting existing deliveredAt).
+      s.next('artifact.sealed', { kind: 'github.pr', version: 1, hash: 'h1', content: 'pr body', sealedAt: T0 + 20_000 });
+      s.next('artifact.delivered', { kind: 'github.pr', version: 1, where: 'github', link: 'https://github.com/acme/app/pull/7', at: T0 + 21_000 }, 'del:pr:1');
+      s.next('artifact.delivered', { kind: 'github.pr', version: 1, where: 'github', link: 'https://github.com/acme/app/pull/7', at: T0 + 25_000 }, 'del:pr:2');
+      await catalog.publish('meta:1', s.events.slice(-3));
+      assert.deepEqual((await store.getSession('meta:1'))?.expectedDeliverables, [
+        { kind: 'github.pr', deliveredAt: T0 + 21_000 },
+        { kind: 'review.report' },
+      ]);
+
+      // Rebuild replays metadata updates and delivery stamping accurately.
+      const live = await snapshot(store, 'meta:1');
+      await catalog.rebuild('meta:1', s.events);
+      assert.deepEqual(await snapshot(store, 'meta:1'), live);
     });
 
     test("a default title set under each change's own id never covers a person's rename, live or rebuilt", async () => {

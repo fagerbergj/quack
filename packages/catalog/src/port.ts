@@ -30,6 +30,17 @@ export type RunOutcome = 'succeeded' | 'denied' | 'failed' | 'aborted';
 
 export type FailedStep = { step: string; error: string };
 
+export type SessionDeliverable = { kind: string; deliveredAt?: number };
+export type SessionTicket = { ref: string; url?: string };
+export type SessionMetadataPatch = {
+  key: string;
+  group?: string | null;
+  pinned?: boolean;
+  snoozedUntil?: number | null;
+  ticket?: SessionTicket | null;
+  expectedDeliverables?: SessionDeliverable[] | null;
+};
+
 /** One session's catalog row; dates are epoch ms. */
 export type SessionRow = {
   key: string;
@@ -47,6 +58,11 @@ export type SessionRow = {
   lastRun?: { outcome: RunOutcome; endedAt: number; failedSteps: FailedStep[] };
   /** A full-text source of the session list only, never otherwise surfaced. */
   lastMessage?: string;
+  group?: string;
+  pinned: boolean;
+  snoozedUntil?: number;
+  ticket?: SessionTicket;
+  expectedDeliverables?: SessionDeliverable[];
 };
 
 export type AskType = 'approval' | 'question';
@@ -92,7 +108,7 @@ export type ArtifactRow = {
   deliveries?: Array<{ where: string; link: string; at: number }>;
 };
 
-export type SessionField = 'key' | 'agent' | 'title' | 'state' | 'createdAt' | 'lastActivity' | 'cost.currencyCode' | 'cost.amountMicros' | 'tokens.input' | 'tokens.output' | 'tokens.cacheRead' | 'tokens.cacheWrite' | 'pendingAsks' | 'oldestAskAt' | 'lastRun.outcome';
+export type SessionField = 'key' | 'agent' | 'title' | 'state' | 'createdAt' | 'lastActivity' | 'cost.currencyCode' | 'cost.amountMicros' | 'tokens.input' | 'tokens.output' | 'tokens.cacheRead' | 'tokens.cacheWrite' | 'pendingAsks' | 'oldestAskAt' | 'lastRun.outcome' | 'group' | 'pinned' | 'snoozedUntil' | 'ticket.ref';
 
 export type AskField = 'session' | 'type' | 'state' | 'createdAt' | 'resolvedAt' | 'tool';
 
@@ -104,6 +120,7 @@ type SessionValues = {
   'cost.currencyCode': string; 'cost.amountMicros': bigint;
   'tokens.input': number; 'tokens.output': number; 'tokens.cacheRead': number; 'tokens.cacheWrite': number;
   pendingAsks: number; oldestAskAt: number; 'lastRun.outcome': RunOutcome;
+  group: string; pinned: boolean; snoozedUntil: number; 'ticket.ref': string;
 };
 type AskValues = {
   session: string; type: AskType; state: AskState;
@@ -122,7 +139,7 @@ type LeafOf<V, F extends string, T extends string> = F extends keyof V
     | { kind: 'compare'; field: F; op: 'gt' | 'gte' | 'lt' | 'le'; value: V[F] }
     | { kind: 'range'; field: F; from?: { value: V[F]; inclusive: boolean }; to?: { value: V[F]; inclusive: boolean } }
   : never;
-type SessionLeaf<F extends string> = LeafOf<SessionValues, F, 'key' | 'agent' | 'title'>;
+type SessionLeaf<F extends string> = LeafOf<SessionValues, F, 'key' | 'agent' | 'title' | 'group' | 'ticket.ref'>;
 type AskLeaf<F extends string> = LeafOf<AskValues, F, 'session' | 'tool'>;
 type ArtifactLeaf<F extends string> = LeafOf<ArtifactValues, F, 'session' | 'kind'>;
 type FieldLeaf<F extends string> =
@@ -179,6 +196,8 @@ export interface SessionCatalogStore {
   transitionSession(write: ActionWrite, change: { key: string; to: 'stopped' }): Promise<{ applied: boolean; state?: SessionState }>;
   /** title.set (the derived default) or a person's rename; null restores the default. */
   setTitle(write: Write, change: { key: string; title: string | null }): Promise<void>;
+  /** Updates thread organization metadata (group, pinned, snoozedUntil, ticket, expectedDeliverables). */
+  updateMetadata(write: ActionWrite, change: SessionMetadataPatch): Promise<{ applied: boolean }>;
   /** From idle or stopped; refused while running, a no-op when already archived. */
   archiveSession(write: ActionWrite, change: { key: string }): Promise<{ applied: boolean; state?: SessionState }>;
   /** Archived back to stopped; a no-op otherwise. */

@@ -25,6 +25,7 @@ const COLUMNS: Record<Table, Record<string, string>> = {
     key: 'key', agent: 'agent', title: 'title', state: 'state', createdAt: 'created_at', lastActivity: 'last_activity', 'cost.currencyCode': 'currency',
     'cost.amountMicros': 'cost_micros', 'tokens.input': 'tokens_input', 'tokens.output': 'tokens_output', 'tokens.cacheRead': 'tokens_cache_read',
     'tokens.cacheWrite': 'tokens_cache_write', pendingAsks: 'pending_asks', oldestAskAt: 'oldest_ask_at', 'lastRun.outcome': 'last_outcome',
+    group: 'group_name', pinned: 'pinned', snoozedUntil: 'snoozed_until', 'ticket.ref': 'ticket_ref',
   },
   asks: { session: 'session', type: 'type', state: 'state', createdAt: 'created_at', resolvedAt: 'resolved_at', tool: 'tool' },
   artifacts: { session: 'session', kind: 'kind', version: 'version', sealedAt: 'sealed_at' },

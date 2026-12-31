@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import type { ActionMethod, Journal, JournalLine } from './journal.ts';
 import { parseQuery, QueryError, type ListName } from './query.ts';
 import type {
-  ActionWrite, AskPrompt, AskType, EventWrite, FailedStep, Json, Money, Principal, QueryAst, RunOutcome, SessionCatalogStore, SessionOrder, TokenUsage,
+  ActionWrite, AskPrompt, AskType, EventWrite, FailedStep, Json, Money, Principal, QueryAst, RunOutcome,
+  SessionCatalogStore, SessionMetadataPatch, SessionOrder, TokenUsage,
 } from './port.ts';
 
 /** One core lifecycle channel event in domain values: epoch ms, bigint micros. */
@@ -183,6 +184,10 @@ export function createCatalog(opts: { store: SessionCatalogStore; journal: Journ
     rebuild,
     watermark: (key: string) => read(() => store.watermark(key)),
     rename: (key: string, title: string | null) => act<void>(key, 'setTitle', { title }),
+    updateMetadata: (key: string, patch: Omit<SessionMetadataPatch, 'key'>) => {
+      const clean = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)) as { [field: string]: Json };
+      return act<{ applied: boolean }>(key, 'updateMetadata', clean);
+    },
     archive: (key: string) => act<{ applied: boolean; state?: string }>(key, 'archiveSession', {}),
     unarchive: (key: string) => act<{ applied: boolean; state?: string }>(key, 'unarchiveSession', {}),
     stopped: (key: string) => act<{ applied: boolean; state?: string }>(key, 'transitionSession', { to: 'stopped' }),

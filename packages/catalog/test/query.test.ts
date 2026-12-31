@@ -49,6 +49,13 @@ test('values are typed by their field: micros past 2^53 stay exact, dates become
   assert.deepEqual(parseQuery('asks', 'createdAt:["2026-11-01" TO "2026-11-06T00:00:00Z"]'), { kind: 'range', field: 'createdAt', from: { value: Date.parse('2026-11-01'), inclusive: true }, to: { value: Date.parse('2026-11-06T00:00:00Z'), inclusive: true } });
   assert.deepEqual(parseQuery('artifacts', 'sealedAt:>="2026-11-01T00:00:00Z" AND version:3'), { kind: 'and', terms: [{ kind: 'compare', field: 'sealedAt', op: 'gte', value: Date.parse('2026-11-01T00:00:00Z') }, { kind: 'match', field: 'version', value: 3 }] });
   assert.deepEqual(parseQuery('sessions', 'lastRun.outcome:denied'), { kind: 'match', field: 'lastRun.outcome', value: 'denied' });
+  assert.deepEqual(parseQuery('sessions', 'group:"Web UI"'), { kind: 'match', field: 'group', value: 'Web UI' });
+  assert.deepEqual(parseQuery('sessions', 'pinned:true'), { kind: 'match', field: 'pinned', value: true });
+  assert.deepEqual(parseQuery('sessions', 'pinned:false'), { kind: 'match', field: 'pinned', value: false });
+  assert.deepEqual(parseQuery('sessions', 'snoozedUntil:>0'), { kind: 'compare', field: 'snoozedUntil', op: 'gt', value: 0 });
+  assert.deepEqual(parseQuery('sessions', 'snoozedUntil:>"2026-11-01T00:00:00Z"'), { kind: 'compare', field: 'snoozedUntil', op: 'gt', value: Date.parse('2026-11-01T00:00:00Z') });
+  assert.deepEqual(parseQuery('sessions', 'ticket.ref:"github.issue:owner/repo#123"'), { kind: 'match', field: 'ticket.ref', value: 'github.issue:owner/repo#123' });
+  assert.deepEqual(parseQuery('sessions', q`ticket.ref:github.issue\:*`), { kind: 'prefix', field: 'ticket.ref', value: 'github.issue:' });
 });
 
 test('bare terms and phrases are full text, with wildcards marked', () => {

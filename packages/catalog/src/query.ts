@@ -5,7 +5,7 @@ import type { ArtifactField, AskField, QueryAst, SessionField } from './port.ts'
 /** A q the list cannot run: the HTTP adapter answers it 400 with this message as the detail. */
 export class QueryError extends Error {}
 
-type ValueKind = 'text' | 'string' | 'int' | 'micros' | 'date' | readonly string[];
+type ValueKind = 'text' | 'string' | 'int' | 'micros' | 'date' | 'timestamp' | 'bool' | readonly string[];
 
 // RFC 3339: a date-time carries seconds and Z or an offset, so a q means the same rows on every host; a date is UTC midnight.
 const DATE = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2}))?$/;
@@ -16,6 +16,7 @@ const SESSIONS: Record<SessionField, ValueKind> = {
   key: 'text', agent: 'text', title: 'text', state: ['running', 'idle', 'stopped', 'archived'], createdAt: 'date', lastActivity: 'date',
   'cost.currencyCode': 'string', 'cost.amountMicros': 'micros', 'tokens.input': 'int', 'tokens.output': 'int', 'tokens.cacheRead': 'int', 'tokens.cacheWrite': 'int',
   pendingAsks: 'int', oldestAskAt: 'date', 'lastRun.outcome': ['succeeded', 'denied', 'failed', 'aborted'],
+  group: 'text', pinned: 'bool', snoozedUntil: 'timestamp', 'ticket.ref': 'text',
 };
 const ASKS: Record<AskField, ValueKind> = { session: 'text', type: ['approval', 'question'], state: ['pending', 'checking', 'resolved', 'cancelled'], createdAt: 'date', resolvedAt: 'date', tool: 'text' };
 const ARTIFACTS: Record<ArtifactField, ValueKind> = { session: 'text', kind: 'text', version: 'int', sealedAt: 'date' };
@@ -27,7 +28,7 @@ export const LISTS = { sessions: SESSIONS, asks: ASKS, sessionAsks: SESSION_ASKS
 export type ListName = keyof typeof LISTS;
 type FieldOf<L extends ListName> = L extends 'sessions' ? SessionField : L extends 'asks' | 'sessionAsks' ? AskField : ArtifactField;
 
-type Value = string | number | bigint;
+type Value = string | number | bigint | boolean;
 type Leaf = Record<string, unknown> & { kind: string };
 const OPS: Record<string, 'gt' | 'gte' | 'lt' | 'le'> = { ':>': 'gt', ':>=': 'gte', ':<': 'lt', ':<=': 'le' };
 
@@ -38,22 +39,40 @@ function epochMs(field: string, text: string, bad: (what: string) => QueryError)
   return ms;
 }
 
+function parseSafeInt(text: string): number | undefined {
+  if (!/^\d+$/.test(text)) return undefined;
+  const n = Number(text);
+  return Number.isSafeInteger(n) ? n : undefined;
+}
+
+const SCALAR_PARSERS: Record<Exclude<ValueKind, readonly string[]>, (field: string, text: string, bad: (what: string) => QueryError) => Value> = {
+  text: (_f, text) => text,
+  string: (_f, text) => text,
+  int: (_f, text, bad) => {
+    const n = parseSafeInt(text);
+    if (n === undefined) throw bad('a non-negative integer');
+    return n;
+  },
+  micros: (_f, text, bad) => {
+    if (!/^\d+$/.test(text) || BigInt(text) >= 2n ** 63n) throw bad('an integer count of micros');
+    return BigInt(text);
+  },
+  bool: (_f, text, bad) => {
+    if (text === 'true') return true;
+    if (text === 'false') return false;
+    throw bad('true or false');
+  },
+  timestamp: (field, text, bad) => parseSafeInt(text) ?? epochMs(field, text, bad),
+  date: epochMs,
+};
+
 function typed(field: string, kind: ValueKind, text: string): Value {
   const bad = (what: string) => new QueryError(`${field} takes ${what}, not ${JSON.stringify(text)}`);
-  if (Array.isArray(kind)) {
+  if (typeof kind !== 'string') {
     if (!kind.includes(text)) throw bad(`one of ${kind.join(', ')}`);
     return text;
   }
-  if (kind === 'int') {
-    if (!/^\d+$/.test(text) || !Number.isSafeInteger(Number(text))) throw bad('a non-negative integer');
-    return Number(text);
-  }
-  if (kind === 'micros') {
-    if (!/^\d+$/.test(text) || BigInt(text) >= 2n ** 63n) throw bad('an integer count of micros');
-    return BigInt(text);
-  }
-  if (kind === 'date') return epochMs(field, text, bad);
-  return text;
+  return SCALAR_PARSERS[kind](field, text, bad);
 }
 
 // An unquoted term keeps its source text, so a number past 2^53 and a backslash escape both survive liqe's own reading.
