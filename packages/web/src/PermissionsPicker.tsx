@@ -18,8 +18,8 @@ export function PermissionsPicker({ sessionKey }: { sessionKey: string }) {
   const change = (next: PermissionsMode) => save(() => setSessionPermissions(sessionKey, next === fallback ? null : next));
   const tip = error || detail;
   return (
-    <div className="flex items-center gap-1 px-3 text-[11px] leading-4 text-muted">
-      <label htmlFor="permissions-pick">Permissions:</label>
+    <div className="flex flex-none items-center gap-1 text-[12px] leading-4 text-muted">
+      <label htmlFor="permissions-pick" className="flex-none">Permissions:</label>
       <span id="permissions-pick-detail" className="sr-only">{tip}</span>
       <select
         id="permissions-pick"
@@ -31,7 +31,7 @@ export function PermissionsPicker({ sessionKey }: { sessionKey: string }) {
         title={tip}
         aria-describedby="permissions-pick-detail"
         aria-invalid={error ? true : undefined}
-        className={`focus-ring min-h-8 cursor-pointer rounded border-0 bg-transparent py-0.5 text-[11px] hover:text-ink disabled:cursor-default disabled:opacity-50 ${error ? 'text-danger' : effective === 'auto' ? 'font-medium text-accent-ink' : ''}`}
+        className={`focus-ring h-8 cursor-pointer rounded border-0 bg-transparent py-0 text-[12px] transition hover:text-ink disabled:cursor-default disabled:opacity-50 lg:h-7 ${error ? 'text-danger' : effective === 'auto' ? 'font-medium text-accent-ink' : 'text-muted'}`}
       >
         <option value="ask">Ask</option>
         <option value="auto">Auto</option>

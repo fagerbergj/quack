@@ -218,3 +218,36 @@ test('cancelling an in-flight transcription aborts the request and discards any 
   });
   expect(box).toHaveValue('');
 });
+
+test('Mic swaps to Send when text is entered and back when cleared in SessionComposer and Home', async () => {
+  stubMedia();
+  const { box, unmount } = openSession();
+  // Empty with voice available: only Mic, no Send button.
+  expect(await screen.findByRole('button', { name: 'Voice input' })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Send' })).toBeNull();
+
+  await userEvent.type(box, 'hello');
+  expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled();
+  // Secondary ghost mic stays desktop-only (`hidden sm:grid`) so narrow viewports never crowd.
+  expect(screen.getByRole('button', { name: 'Voice input' }).className).toContain('hidden');
+  expect(screen.getByRole('button', { name: 'Voice input' }).className).toContain('sm:grid');
+
+  // While recording with text in the draft, active voice button replaces Send.
+  await userEvent.click(screen.getByRole('button', { name: 'Voice input' }));
+  expect(screen.getByRole('button', { name: 'Stop recording and transcribe' })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Send' })).toBeNull();
+  await userEvent.click(screen.getByRole('button', { name: 'Cancel recording' }));
+
+  await userEvent.clear(box);
+  expect(screen.queryByRole('button', { name: 'Send' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Voice input' }).className).not.toContain('hidden');
+
+  unmount();
+  location.hash = '#/';
+  render(<App />);
+  const ask = await screen.findByRole('textbox', { name: 'What do you need?' });
+  expect(await screen.findByRole('button', { name: 'Voice input' })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Send' })).toBeNull();
+  await userEvent.type(ask, 'check');
+  expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled();
+});
