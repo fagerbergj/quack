@@ -59,7 +59,7 @@ export const AUTOMATIONS_MCP_INFO: readonly McpToolInfo[] = [
   },
   {
     name: 'automations_set_paused',
-    description: 'Globally pause or resume all scheduled runs and event triggers without modifying individual automations.',
+    description: 'Globally pause or resume automations without modifying individual rules; time-based schedules are suppressed while paused and matching event triggers are queued until resumed.',
     inputSchema: {
       type: 'object',
       properties: {

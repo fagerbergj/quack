@@ -1,4 +1,4 @@
-import { isPlainObject, minTrust, submitToSession, type App, type AppContext, type ExtensionManifest, type LoopEvent, type SessionSubmission } from '@quack/sdk';
+import { isPlainObject, minTrust, submitToSession, type App, type AppContext, type ExtensionManifest, type LoopEvent, type SessionSubmission, type TrustLevel } from '@quack/sdk';
 import { defaultLinkKey, eventVars, matchesEvent, renderStrictTemplate, renderTemplate } from './events.ts';
 import { createAutomationsRouter, sweepIdleRetention } from './http-routes.ts';
 import { between, expiry, type ActionParams, type Automation } from './automation.ts';
@@ -24,7 +24,9 @@ const DAY_MS = 86_400_000;
 const PENDING_TTL_MS = 6 * 3_600_000;
 const PR_URL_RE = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/i;
 
-type PendingPayload = { submission: SessionSubmission; dedupeKey: string; roundKey?: string };
+type PendingSessionPayload = { kind?: 'session'; submission: SessionSubmission; dedupeKey: string; roundKey?: string };
+type PendingActionPayload = { kind: 'action'; action: string; params: Record<string, unknown>; trust: TrustLevel; event: LoopEvent; dedupeKey: string; roundKey?: string };
+type PendingPayload = PendingSessionPayload | PendingActionPayload;
 type TimeOutcome = { outcome: 'fired' | 'queued' | 'dropped' | 'retry'; detail?: string; durationMs: number };
 
 const emptyDispatch = (): EventDispatchResult => ({ matched: 0, fired: 0, queued: 0, capped: 0, dropped: 0 });
@@ -116,14 +118,29 @@ export function createAutomationsService(config: ServiceConfig): App & { tick():
     }
   }
 
-  async function deliverPending(item: PendingTrigger) {
-    const { submission, dedupeKey, roundKey } = item.payload as unknown as PendingPayload;
-    const queuedAt = Date.parse(item.at);
-    if (!Number.isNaN(queuedAt) && +now() - queuedAt >= PENDING_TTL_MS) {
+  const delivering = new Map<string, Promise<void>>();
+
+  async function invokeEventAction(action: string, params: Record<string, unknown>, ctx: { trust: TrustLevel; event: LoopEvent }) {
+    const startMs = +now();
+    const res = await config.invokeAction!(action, params, ctx).catch(() => ({ ok: false, status: 500, detail: 'action threw' }));
+    return { res, durationMs: Math.max(0, +now() - startMs), atIso: now().toISOString() };
+  }
+
+  async function deliverPendingAction(item: PendingTrigger, payload: PendingActionPayload) {
+    if (!config.invokeAction) return;
+    const { res, durationMs, atIso } = await invokeEventAction(payload.action, payload.params, { trust: payload.trust, event: payload.event });
+    if (res.ok) {
       store.deletePending(item.id);
-      store.updateRunStatus(item.triggerId, dedupeKey, 'expired', now().toISOString(), { sessionKey: submission.key, title: submission.title, detail: 'queued trigger expired' });
-      return;
+      store.updateRunStatus(item.triggerId, payload.dedupeKey, 'fired', atIso, { detail: res.detail ?? payload.action, durationMs });
+      if (payload.roundKey) store.incrementRound(item.triggerId, payload.roundKey, atIso);
+    } else if ((res.status ?? 500) < 500) {
+      store.deletePending(item.id);
+      store.updateRunStatus(item.triggerId, payload.dedupeKey, 'dropped', atIso, { detail: res.detail ?? `HTTP ${res.status}`, durationMs });
     }
+  }
+
+  async function deliverPendingSession(item: PendingTrigger, payload: PendingSessionPayload) {
+    const { submission, dedupeKey, roundKey } = payload;
     const { res, durationMs } = await timedSubmit(submission);
     if (!res) return;
     const atIso = now().toISOString();
@@ -135,6 +152,34 @@ export function createAutomationsService(config: ServiceConfig): App & { tick():
       store.deletePending(item.id);
       store.updateRunStatus(item.triggerId, dedupeKey, 'dropped', atIso, { sessionKey: submission.key, title: submission.title, detail: `HTTP ${res.status}`, durationMs });
     }
+  }
+
+  async function deliverPendingInner(item: PendingTrigger) {
+    const payload = item.payload as unknown as PendingPayload;
+    const meta = payload.kind === 'action' ? {} : { sessionKey: payload.submission.key, title: payload.submission.title };
+    const row = store.rowOf(item.triggerId);
+    if (!row || (JSON.parse(row.def) as Automation).enabled === false) {
+      store.deletePending(item.id);
+      store.updateRunStatus(item.triggerId, payload.dedupeKey, 'dropped', now().toISOString(), { ...meta, detail: 'automation disabled or removed' });
+      return;
+    }
+    const queuedAt = Date.parse(item.at);
+    if (!Number.isNaN(queuedAt) && +now() - queuedAt >= PENDING_TTL_MS) {
+      store.deletePending(item.id);
+      store.updateRunStatus(item.triggerId, payload.dedupeKey, 'expired', now().toISOString(), { ...meta, detail: 'queued trigger expired' });
+      return;
+    }
+    if (payload.kind === 'action') return deliverPendingAction(item, payload);
+    return deliverPendingSession(item, payload);
+  }
+
+  function deliverPending(item: PendingTrigger): Promise<void> {
+    const active = delivering.get(item.id);
+    if (active) return active;
+    if (store.getPauseState().paused) return Promise.resolve();
+    const p = deliverPendingInner(item).finally(() => void delivering.delete(item.id));
+    delivering.set(item.id, p);
+    return p;
   }
 
   const drainPending = async (sessionKey?: string) => {
@@ -161,12 +206,13 @@ export function createAutomationsService(config: ServiceConfig): App & { tick():
     }
   }
 
-  async function checkSessionGate(s: Automation, targetKey: string, dedupeKey: string, out: EventDispatchResult): Promise<boolean> {
-    if (!s.on?.when?.sessionExists && s.whenBusy !== 'drop') return true;
+  async function checkSessionGate(s: Automation, targetKey: string, dedupeKey: string, out: EventDispatchResult, paused: boolean): Promise<boolean> {
+    const checkBusyDrop = !paused && s.whenBusy === 'drop';
+    if (!s.on?.when?.sessionExists && !checkBusyDrop) return true;
     const res = await doFetch(`${config.distributorUrl}/sessions/${encodeURIComponent(targetKey)}`).catch(() => null);
     const body = res?.ok ? ((await res.json().catch(() => null)) as { state?: string } | null) : null;
     if (s.on?.when?.sessionExists && !res?.ok) return false;
-    if (s.whenBusy === 'drop' && body?.state === 'running') {
+    if (checkBusyDrop && body?.state === 'running') {
       store.recordRun(s.id, dedupeKey, 'dropped', now().toISOString(), { sessionKey: targetKey, detail: 'session busy' });
       out.dropped++;
       return false;
@@ -187,17 +233,15 @@ export function createAutomationsService(config: ServiceConfig): App & { tick():
     return roundKey;
   }
 
-  async function fireActionTrigger(s: Automation, vars: Record<string, unknown>, event: LoopEvent, out: EventDispatchResult) {
-    if (!config.invokeAction) return;
-    const resolved = resolveActionParams(s.params, vars);
-    const dedupeKey = resolved ? (s.dedupeKey ? renderStrictTemplate(s.dedupeKey, vars) : event.id) : undefined;
-    if (!resolved || !dedupeKey || store.hasRun(s.id, dedupeKey)) return;
-    const roundKey = resolveRoundGate(s, vars, s.action!, dedupeKey, out);
-    if (roundKey === false) return;
-    const startMs = +now();
-    const res = await config.invokeAction(s.action!, resolved, { trust: minTrust(event.trust, s.trust), event }).catch(() => ({ ok: false, status: 500, detail: 'action threw' }));
-    const durationMs = Math.max(0, +now() - startMs);
+  function enqueuePausedTrigger(s: Automation, sessionKey: string, dedupeKey: string, payload: PendingPayload, out: EventDispatchResult, meta?: { sessionKey?: string; title?: string }) {
     const atIso = now().toISOString();
+    store.enqueuePending(`${s.id}:${dedupeKey}`, s.id, sessionKey, payload, atIso);
+    store.recordRun(s.id, dedupeKey, 'queued', atIso, { ...meta, detail: 'queued while automations paused' });
+    out.queued++;
+  }
+
+  async function submitActionTrigger(s: Automation, resolved: Record<string, unknown>, trust: TrustLevel, event: LoopEvent, dedupeKey: string, roundKey: string | undefined, out: EventDispatchResult) {
+    const { res, durationMs, atIso } = await invokeEventAction(s.action!, resolved, { trust, event });
     if (res.ok) {
       store.recordRun(s.id, dedupeKey, 'fired', atIso, { detail: res.detail ?? s.action, durationMs });
       if (roundKey) store.incrementRound(s.id, roundKey, atIso);
@@ -206,6 +250,21 @@ export function createAutomationsService(config: ServiceConfig): App & { tick():
       store.recordRun(s.id, dedupeKey, 'dropped', atIso, { detail: res.detail ?? `HTTP ${res.status}`, durationMs });
       out.dropped++;
     }
+  }
+
+  async function fireActionTrigger(s: Automation, vars: Record<string, unknown>, event: LoopEvent, out: EventDispatchResult, paused: boolean) {
+    if (!paused && !config.invokeAction) return;
+    const resolved = resolveActionParams(s.params, vars);
+    const dedupeKey = resolved ? (s.dedupeKey ? renderStrictTemplate(s.dedupeKey, vars) : event.id) : undefined;
+    if (!resolved || !dedupeKey || store.hasRun(s.id, dedupeKey)) return;
+    const roundKey = resolveRoundGate(s, vars, s.action!, dedupeKey, out);
+    if (roundKey === false) return;
+    const trust = minTrust(event.trust, s.trust);
+    if (paused) {
+      enqueuePausedTrigger(s, '', dedupeKey, { kind: 'action', action: s.action!, params: resolved, trust, event, dedupeKey, ...(roundKey && { roundKey }) }, out);
+      return;
+    }
+    await submitActionTrigger(s, resolved, trust, event, dedupeKey, roundKey, out);
   }
 
   function buildTriggerSubmission(s: Automation, targetKey: string, dedupeKey: string, scopedVars: Record<string, string>, eventTrust: LoopEvent['trust']): SessionSubmission {
@@ -219,19 +278,21 @@ export function createAutomationsService(config: ServiceConfig): App & { tick():
     };
   }
 
-  async function fireEventTrigger(s: Automation, session: string, event: LoopEvent, out: EventDispatchResult) {
+  async function fireEventTrigger(s: Automation, session: string, event: LoopEvent, out: EventDispatchResult, paused: boolean) {
     const dataObj = isPlainObject(event.data) ? event.data : {};
     const linkKey = defaultLinkKey(event.type, dataObj);
     const vars = eventVars(event, session, linkKey ? store.getLink(linkKey)?.sessionKey : undefined);
-    if (s.action) return fireActionTrigger(s, vars, event, out);
+    if (s.action) return fireActionTrigger(s, vars, event, out, paused);
     const targetKey = renderStrictTemplate(s.sessionKey!, vars)?.trim();
     if (!targetKey) return;
     const scopedVars = { ...vars, sessionKey: targetKey };
     const dedupeKey = s.dedupeKey ? renderStrictTemplate(s.dedupeKey, scopedVars) : event.id;
-    if (!dedupeKey || store.hasRun(s.id, dedupeKey) || !(await checkSessionGate(s, targetKey, dedupeKey, out))) return;
+    if (!dedupeKey || store.hasRun(s.id, dedupeKey) || !(await checkSessionGate(s, targetKey, dedupeKey, out, paused))) return;
     const roundKey = resolveRoundGate(s, scopedVars, '{{sessionKey}}', dedupeKey, out, targetKey);
     if (roundKey === false) return;
-    await submitOrQueueTrigger(s, buildTriggerSubmission(s, targetKey, dedupeKey, scopedVars, event.trust), dedupeKey, roundKey, out);
+    const submission = buildTriggerSubmission(s, targetKey, dedupeKey, scopedVars, event.trust);
+    if (paused) return enqueuePausedTrigger(s, submission.key, dedupeKey, { submission, dedupeKey, ...(roundKey && { roundKey }) }, out, { sessionKey: submission.key, title: submission.title });
+    await submitOrQueueTrigger(s, submission, dedupeKey, roundKey, out);
   }
 
   function autoLinkDeliveredPr(session: string, event: LoopEvent) {
@@ -252,14 +313,14 @@ export function createAutomationsService(config: ServiceConfig): App & { tick():
 
   async function dispatchEventInner(session: string, event: LoopEvent): Promise<EventDispatchResult> {
     autoLinkDeliveredPr(session, event);
-    if (store.getPauseState().paused) return emptyDispatch();
-    if (event.type === 'run.ended' && session) await drainPending(session);
+    const paused = store.getPauseState().paused;
+    if (!paused && event.type === 'run.ended' && session) await drainPending(session);
     const out = emptyDispatch();
     for (const row of store.rows()) {
       const s = JSON.parse(row.def) as Automation;
       if (!s.on || s.enabled === false || !matchesEvent(s.on, event, session)) continue;
       out.matched++;
-      try { await fireEventTrigger(s, session, event, out); } catch (err) { console.error(`automations: trigger ${s.id} failed on ${event.type}: ${(err as Error).message}`); }
+      try { await fireEventTrigger(s, session, event, out, paused); } catch (err) { console.error(`automations: trigger ${s.id} failed on ${event.type}: ${(err as Error).message}`); }
     }
     return out;
   }
@@ -279,7 +340,11 @@ export function createAutomationsService(config: ServiceConfig): App & { tick():
 
   function resume(): PauseState {
     const next: PauseState = { paused: false, pausedAt: null, reason: null };
-    if (store.getPauseState().paused) { store.setResumedAt(now().toISOString()); store.setPauseState(next); }
+    if (store.getPauseState().paused) {
+      store.setResumedAt(now().toISOString());
+      store.setPauseState(next);
+      if (!stopped) void track(drainPending().catch((err) => console.error(`automations: resume drain failed: ${err}`)));
+    }
     return next;
   }
 
