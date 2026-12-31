@@ -359,7 +359,7 @@ async function archiveBlockReason(opts: SessionClientOpts, key: string, patch: R
   const found = await fetchSession(opts, key).catch(() => null);
   if (!found || (found.status !== 200 && found.status !== 404)) return 'unable to verify session state';
   const s = found.session;
-  if (!s) return undefined;
+  if (!s) return found.status === 404 ? undefined : 'unable to verify session state';
   if (s.pinned === true && patch.pinned !== false) return 'pinned session';
   if (s.state === 'running') return 'running session';
   if ((s.pendingAsks ?? 0) > 0) return 'has pending asks';

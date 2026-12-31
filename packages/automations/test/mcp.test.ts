@@ -152,6 +152,7 @@ test('sessions_list and sessions_organize MCP tools list compact metadata and va
         const key = decodeURIComponent(u.pathname.slice('/sessions/'.length));
         if (key === 'pinned:1') return new Response(JSON.stringify({ key, state: 'idle', pinned: true, pendingAsks: 0, lastActivity: '2026-12-11T07:00:00.000Z' }), { status: 200 });
         if (key === 'flaky:1') return new Response(JSON.stringify({ detail: 'db unavailable' }), { status: 503 });
+        if (key === 'malformed:1') return new Response('{}', { status: 200 });
         return new Response(JSON.stringify({ key, state: 'idle', pinned: false, pendingAsks: 0, lastActivity: '2026-12-11T07:00:00.000Z' }), { status: 200 });
       }
       listQueries.push(u.search);
@@ -208,15 +209,17 @@ test('sessions_list and sessions_organize MCP tools list compact metadata and va
         { key: 'home:main', archive: true },
         { key: 'pinned:1', archive: true },
         { key: 'flaky:1', archive: true },
+        { key: 'malformed:1', archive: true },
         { key: 'running:1', archive: true },
       ],
     });
     assert.equal(org.isError, false);
-    assert.match(org.text, /3 applied, 4 skipped, 1 error/);
+    assert.match(org.text, /3 applied, 5 skipped, 1 error/);
     assert.match(org.text, /noop:1: skipped/);
     assert.match(org.text, /home:main: skipped \(protected standing session\)/);
     assert.match(org.text, /pinned:1: skipped \(pinned session\)/);
     assert.match(org.text, /flaky:1: skipped \(unable to verify session state\)/);
+    assert.match(org.text, /malformed:1: skipped \(unable to verify session state\)/);
     assert.match(org.text, /running:1: error \(409:/);
     assert.deepEqual(patches, [
       { key: 'impl:acme/app#7', body: { group: 'Web UI', pinned: true, ticket: { ref: 'github.issue:acme/app#7' }, expectedDeliverables: ['github.pr'] } },
