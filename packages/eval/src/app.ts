@@ -219,16 +219,18 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     return run;
   }
 
+  function removeSessionDirs(keys: readonly string[]) {
+    if (!sessionsDir) return 0;
+    for (const key of keys) {
+      rmSync(evalSessionDir(sessionsDir, key), { recursive: true, force: true });
+      rmSync(join(sessionsDir, key.replace(/[^A-Za-z0-9._-]+/g, '_')), { recursive: true, force: true });
+    }
+    return keys.length;
+  }
+
   function sweepRetention() {
     const cutoff = new Date(+now() - (settings.defaultRetainDays ?? 14) * 86_400_000).toISOString();
-    let prunedSessions = 0;
-    if (sessionsDir) {
-      for (const key of store.prunableSessions(cutoff)) {
-        rmSync(evalSessionDir(sessionsDir, key), { recursive: true, force: true });
-        rmSync(join(sessionsDir, key.replace(/[^A-Za-z0-9._-]+/g, '_')), { recursive: true, force: true });
-        prunedSessions++;
-      }
-    }
+    const prunedSessions = sessionsDir ? removeSessionDirs(store.prunableSessions(cutoff)) : 0;
     const referenced = store.referencedBlobs();
     let deletedBlobs = 0;
     for (const h of blobs.list()) if (!referenced.has(h) && blobs.remove(h)) deletedBlobs++;
@@ -336,6 +338,7 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     store, now, listCandidateModelKeys: (track) => listActiveModelKeys(track),
     startSuiteRun: (suite, subject, name, datasetVersion) => startRun(suiteRunBase(suite, { name, subject, datasetVersion })),
     subscribeRun: (runId, listener) => scheduler.subscribe(runId, listener),
+    cancelRun: (runId) => scheduler.cancel(runId),
   });
 
   async function handleAbPost({ url, req, res }: RouteCtx) {
@@ -394,9 +397,9 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     const disagreementLimit = parseDisagreementLimit(url);
     const datasetId = datasetForAgreement(url);
     const [leftRunId, rightRunId, judgeModel] = [url.searchParams.get('leftRunId') ?? undefined, url.searchParams.get('rightRunId') ?? undefined, url.searchParams.get('judgeModel') ?? undefined];
-    const allPrefs = store.listPreferences({ datasetId, leftRunId, rightRunId, modality: (rawMod as Modality | null) ?? undefined });
+    const allPrefs = store.listPreferences({ datasetId, leftRunId, rightRunId });
     const prefs = judgeModel ? allPrefs.filter((p) => (p.source ?? 'human') === 'human' || p.judgeModel === judgeModel || Boolean(p.judgeModel?.endsWith(` + ${judgeModel}`))) : allPrefs;
-    const report = computeAgreement(prefs, { ...(leftRunId && rightRunId ? { leftRunId, rightRunId } : {}), disagreementLimit, now });
+    const report = computeAgreement(prefs, { ...(leftRunId && rightRunId ? { leftRunId, rightRunId } : {}), ...(rawMod ? { modality: rawMod as Modality } : {}), disagreementLimit, now });
     send(res, 200, {
       comparisonId: null, leftRunId: leftRunId ?? null, rightRunId: rightRunId ?? null, ...(datasetId && { datasetId }),
       ...report, disagreements: enrichDisagreements(store, report.disagreements),
@@ -601,7 +604,15 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
       const b = await readJson(req);
       send(res, 201, regradeRun(needRun(match[1]), b.criteria as EvalCriteria | undefined, b.subject as EvalSubject | undefined));
     }],
-    [/^\/runs\/([^/]+)$/, ({ method, match, res }) => (method === 'GET' ? send(res, 200, needRun(match[1])) : methodNotAllowed(res, 'GET'))],
+    [/^\/runs\/([^/]+)$/, ({ method, match, res }) => {
+      if (method === 'GET') return send(res, 200, needRun(match[1]));
+      if (method !== 'DELETE') return methodNotAllowed(res, 'GET, DELETE');
+      const run = needRun(match[1]);
+      if (!TERMINAL_RUN_STATUSES.has(run.status)) throw conflict(`cannot delete active run ${run.id} (status "${run.status}"); cancel it first`);
+      const { sessionKeys } = store.deleteRun(run.id);
+      removeSessionDirs(sessionKeys);
+      res.writeHead(204).end();
+    }],
     [/^\/sessions\/(.+)$/, async ({ method, match, res }) => (method === 'GET' ? send(res, 200, await readEvalSession(decodeParam(match[1]))) : methodNotAllowed(res, 'GET'))],
     [/^\/comparisons$/, async ({ method, url, req, res }) => {
       if (method === 'GET') return sendPage(res, url, 'comparisons', (p) => store.listComparisons(p?.limit, p?.cursor), (c) => ({ k: c.createdAt, id: c.id }));

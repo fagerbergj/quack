@@ -136,7 +136,9 @@ function recordFromExport(exp: ExportedSession): { record: SessionRecord; vcrEnt
   if (!docs['github.pr']) { const pr = extractGithubPrFromTranscript(exp.transcript); if (pr) docs['github.pr'] = pr; }
   return {
     record: {
-      inputs, outcome: { status: 'done', answer: '' }, turns: 0, usage: { input: 0, output: 0, cacheRead: 0 },
+      inputs, outcome: { status: 'done', answer: '' }, turns: 0,
+      toolCalls: exp.transcript.filter((t) => t.kind === 'pi.tool-result').length,
+      usage: { input: 0, output: 0, cacheRead: 0 },
       artifacts, docs, runs: [], readFile: research.files.size ? async (p: string) => research.files.get(p) : undefined,
     },
     vcrEntries: research.vcrEntries,

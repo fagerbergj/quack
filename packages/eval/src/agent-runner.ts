@@ -20,12 +20,15 @@ import { emptyTokens, estimateCost } from './rates.ts';
 import { asJudged, readSession, type SessionRecord } from './record.ts';
 import { extractWebSearchDocsFromCassette, mergeWebSearchDocs, parseWebSearchCorpus, startSemanticSearchServer, type SemanticSearchServer } from './semantic-search.ts';
 import { hasFailedCodeScores } from './stats.ts';
+import { isSecondaryArtifactKey } from './trial-artifact.ts';
 import type { AgentCaseBody, AgentCriteria, AgentLabels, AgentSubject, AgentTrialAssertions, EnvironmentProfile, EvalCase, ModelRate, TrialMetrics, WebSearchDoc } from './types.ts';
 import { startVcrServer, type VcrCassette, type VcrEntry, type VcrServer } from './vcr.ts';
 
 const DEFAULT_RUNTIME = fileURLToPath(new URL('../../runtime/src/main.ts', import.meta.url));
 const REPLAY_OUTAGE_HOURS = 5 / 60;
 const DEFAULT_TIMEOUT_MS = 30 * 60_000;
+const ABORT_STOP_GRACE_MS = 2_000;
+const ARTIFACT_DELIVERING_ROLES = new Set(['contracts', 'researcher', 'mockups', 'daily-briefing', 'reviewer']);
 
 export type AgentRunnerDeps = {
   adapters: EvalAdapter[]; blobs: BlobStore; deployment: DeploymentFile; models: MutableModels;
@@ -98,8 +101,45 @@ export function mergeAgentBundle(agentsDir: string, subject: AgentSubject, outDi
 }
 
 const finalArtifacts = (r: SessionRecord): Record<string, string> => Object.fromEntries(Object.entries(r.artifacts).flatMap(([k, vs]) => (vs.length ? [[k, vs.at(-1)!.content]] : [])));
-const newestVerdict = (r: SessionRecord, kind?: string): Verdict | null => ((kind ? r.artifacts[kind] : Object.values(r.artifacts)[0])?.at(-1)?.verdict as Verdict | null | undefined) ?? null;
+const newestVerdict = (r: SessionRecord, kind?: string): Verdict | null => (kind ? r.artifacts[kind]?.at(-1)?.verdict as Verdict | null | undefined : undefined) ?? null;
 const revisionsOf = (r: SessionRecord): number => Object.values(r.artifacts).reduce((s, vs) => s + Math.max(0, vs.length - 1), 0);
+
+const isArtifactDeliveringRole = (role?: string): boolean => {
+  const r = role?.trim().toLowerCase();
+  return Boolean(r && (ARTIFACT_DELIVERING_ROLES.has(r) || r.startsWith('sleeper')));
+};
+
+function primaryArtifactKind(record: SessionRecord, explicitKind?: string): string | undefined {
+  if (explicitKind) return explicitKind;
+  const keys = Object.keys(record.artifacts).filter((k) => (record.artifacts[k]?.length ?? 0) > 0);
+  return keys.find((k) => !isSecondaryArtifactKey(k));
+}
+
+function resolveRunError(error: string | undefined, record: SessionRecord, hasDelivery: boolean): string | undefined {
+  if (error) return error;
+  if (record.outcome.status === 'done' || hasDelivery) return undefined;
+  if (record.outcome.status === 'unanswered') return `unanswered: ${record.outcome.reason || 'unknown'}`;
+  return `incomplete: outcome ${record.outcome.status}`;
+}
+
+function deliveredToText(items: unknown[]): string {
+  return items.map((d) => {
+    if (typeof d === 'string') return d;
+    if (d && typeof d === 'object' && 'content' in d && typeof (d as { content?: unknown }).content === 'string') return (d as { content: string }).content;
+    return JSON.stringify(d);
+  }).join('\n');
+}
+
+function findMissingMustFind(record: SessionRecord, delivered: unknown[], labels: AgentLabels): string[] {
+  const reqs = labels.mustFind?.map((s) => s.trim()).filter(Boolean) ?? [];
+  if (!reqs.length) return [];
+  const haystack = [
+    ...Object.values(finalArtifacts(record)),
+    deliveredToText(delivered),
+    record.outcome.status === 'done' ? record.outcome.answer : '',
+  ].join('\n').toLowerCase();
+  return reqs.filter((needle) => !haystack.includes(needle.toLowerCase()));
+}
 
 export function shouldRegrade(verdict: Verdict | null, criteria: AgentCriteria): boolean {
   if (!criteria.evaluatorModels) return false;
@@ -139,9 +179,45 @@ function budgetsOk(b: AgentCriteria['budgets'], metrics: TrialMetrics): boolean 
     && (b.maxRevisions === undefined || metrics.revisions <= b.maxRevisions);
 }
 
-function evaluateAgentPass(verdict: Verdict | null, assertions: AgentTrialAssertions, criteria: AgentCriteria, metrics: TrialMetrics, error?: string): boolean {
-  if (error || (criteria.requireDelivered && !assertions.delivered) || (criteria.requireZeroCodeGatesFailed && hasFailedCodeScores(assertions.codeScores))) return false;
+export type AgentPassContext = {
+  subject?: Pick<AgentSubject, 'agent'>;
+  evalCase?: Pick<EvalCase, 'body' | 'labels'>;
+  hasDoubles?: boolean;
+  outcomeAnswer?: string;
+  toolCalls?: number;
+};
+
+function mustDeliverFor(criteria: AgentCriteria, ctx?: AgentPassContext): boolean {
+  if (criteria.requireDelivered !== undefined) return criteria.requireDelivered;
+  const body = ctx?.evalCase?.body as AgentCaseBody | undefined;
+  return Boolean(criteria.artifactKind) || Boolean(ctx?.hasDoubles) || isArtifactDeliveringRole(ctx?.subject?.agent) || isArtifactDeliveringRole(body?.agentKind);
+}
+
+function nonDeliveredOk(assertions: AgentTrialAssertions, criteria: AgentCriteria, ctx?: AgentPassContext): boolean {
+  if (!(ctx?.outcomeAnswer ?? '').trim()) return false;
+  const body = ctx?.evalCase?.body as AgentCaseBody | undefined;
+  const mustUseTools = criteria.requireToolCalls ?? Boolean(body?.fixture?.workspace);
+  const toolCalls = assertions.toolCalls ?? ctx?.toolCalls ?? 0;
+  const labels = ctx?.evalCase?.labels as AgentLabels | undefined;
+  const allMustFindMatched = Boolean(labels?.mustFind?.length) && !(assertions.missingMustFind?.length);
+  return !(mustUseTools && toolCalls === 0 && !allMustFindMatched);
+}
+
+/** Decides whether a recorded Agent Track trial passes all delivery, rubric, mustFind, tool-use, and budget gates. */
+export function evaluateAgentPass(
+  verdict: Verdict | null,
+  assertions: AgentTrialAssertions,
+  criteria: AgentCriteria,
+  metrics: TrialMetrics,
+  error?: string,
+  ctx?: AgentPassContext,
+): boolean {
+  if (error || (mustDeliverFor(criteria, ctx) && !assertions.delivered)) return false;
+  const mustZeroCodeGates = criteria.requireZeroCodeGatesFailed ?? Boolean(criteria.artifactKind);
+  if (mustZeroCodeGates && hasFailedCodeScores(assertions.codeScores)) return false;
   if ((verdict && !verdict.passed) || assertions.caught === false || assertions.falseBlock === true) return false;
+  if (assertions.missingMustFind?.length) return false;
+  if (!assertions.delivered && !nonDeliveredOk(assertions, criteria, ctx)) return false;
   return budgetsOk(criteria.budgets, metrics);
 }
 
@@ -162,9 +238,10 @@ async function spawnAndDrive(body: AgentCaseBody, env: Record<string, string>, s
   writeFileSync(tokenFile, token, { mode: 0o600 });
   const fullEnv = buildTrialEnv(deps.deployment, { ...env, QUACK_CONFIG: deployFile, QUACK_AGENT: agentFile, QUACK_SESSION_TOKEN_FILE: tokenFile, PORT: '0' });
   const started = now();
+  if (signal?.aborted) return { wallMs: 0, activeMs: 0, error: signal.reason instanceof Error ? signal.reason.message : 'trial cancelled' };
   const deadline = started + (environment.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   const child = spawn(process.execPath, [deps.runtimePath ?? DEFAULT_RUNTIME], { env: fullEnv, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
-  const onAbort = () => void stopChild(child);
+  const onAbort = () => void stopChild(child, ABORT_STOP_GRACE_MS);
   if (signal?.aborted) onAbort(); else signal?.addEventListener('abort', onAbort, { once: true });
   let stderr = '';
   child.stderr?.on('data', (d) => (stderr = (stderr + d).slice(-2000)));
@@ -175,7 +252,7 @@ async function spawnAndDrive(body: AgentCaseBody, env: Record<string, string>, s
     const port = await childPort(child, 'runtime', Math.max(1000, deadline - now()));
     const driveStarted = now();
     try {
-      await drive({ url: `http://127.0.0.1:${port}`, token }, body.inputs, body.userScript ?? {}, answered, deadline, child);
+      await drive({ url: `http://127.0.0.1:${port}`, token }, body.inputs, body.userScript ?? {}, answered, deadline, child, undefined, signal);
     } finally {
       activeMs = Math.max(0, now() - driveStarted);
     }
@@ -185,12 +262,21 @@ async function spawnAndDrive(body: AgentCaseBody, env: Record<string, string>, s
     error = `${(err as Error).message}${cause ? `: ${cause}` : ''}`;
   } finally {
     signal?.removeEventListener('abort', onAbort);
-    await stopChild(child);
+    await stopChild(child, signal?.aborted ? ABORT_STOP_GRACE_MS : undefined);
   }
   return { wallMs: Math.max(0, now() - started), activeMs, error };
 }
 
-function buildTrialAssertions(record: SessionRecord, effectiveDelivered: unknown[], labels: AgentLabels, kind: string | undefined, codeScores: Record<string, number>, graded: { verdict: Verdict | null; regraded: boolean }, adapters: EvalAdapter[]): AgentTrialAssertions {
+function buildTrialAssertions(
+  record: SessionRecord,
+  effectiveDelivered: unknown[],
+  labels: AgentLabels,
+  kind: string | undefined,
+  codeScores: Record<string, number>,
+  graded: { verdict: Verdict | null; regraded: boolean },
+  adapters: EvalAdapter[],
+  missingMustFind: string[],
+): AgentTrialAssertions {
   const blocks = blocksOf(adapters)(finalArtifacts(record));
   const codeFinal = kind && hasWeightedCodeChecks(adapters, kind) ? codeScores[`${kind}.code_score`] : undefined;
   return {
@@ -198,14 +284,30 @@ function buildTrialAssertions(record: SessionRecord, effectiveDelivered: unknown
     caught: labels.quality === 'bad' || labels.expectedBlocks === true ? blocks === true : undefined,
     falseBlock: labels.quality === 'good' || labels.expectedBlocks === false ? blocks === true : undefined,
     codeScores, finalScore: graded.verdict?.score ?? codeFinal ?? null, regraded: graded.regraded,
+    toolCalls: record.toolCalls,
+    ...(missingMustFind.length > 0 && { missingMustFind }),
   };
 }
 
-async function scoreRecordedTrial(sessionKey: string, sessionDir: string, timing: { wallMs: number; activeMs: number }, error: string | undefined, delivered: unknown[], labels: AgentLabels, subject: AgentSubject, criteria: AgentCriteria, deps: AgentRunnerDeps): Promise<AgentTrialOutput> {
+/** Reads a recorded session directory, computes code/judge/mustFind assertions, and evaluates pass/fail. */
+export async function scoreRecordedTrial(
+  sessionKey: string,
+  sessionDir: string,
+  timing: { wallMs: number; activeMs: number },
+  error: string | undefined,
+  delivered: unknown[],
+  evalCase: Pick<EvalCase, 'body' | 'labels'>,
+  subject: AgentSubject,
+  criteria: AgentCriteria,
+  deps: AgentRunnerDeps,
+  opts?: { hasDoubles?: boolean },
+): Promise<AgentTrialOutput> {
   const record = await readSession(sessionDir);
-  const runError = error ?? (record.outcome.status === 'unanswered' ? `unanswered: ${record.outcome.reason || 'unknown'}` : undefined);
+  const labels = evalCase.labels as AgentLabels;
+  const kind = primaryArtifactKind(record, criteria.artifactKind);
+  const effectiveDelivered = delivered.length > 0 ? delivered : (kind ? (record.artifacts[kind] ?? []) : []);
+  const runError = resolveRunError(error, record, effectiveDelivered.length > 0);
   const codeScores = await adapterScores(deps.adapters, record);
-  const kind = criteria.artifactKind ?? Object.keys(record.artifacts)[0];
   const graded = await maybeRegrade(record, kind, newestVerdict(record, kind), criteria, deps, sessionKey);
   const tokens = { ...emptyTokens(), input: record.usage.input, cacheRead: record.usage.cacheRead, cacheWrite: record.usage.cacheWrite ?? 0, output: record.usage.output };
   const metrics: TrialMetrics = {
@@ -214,9 +316,13 @@ async function scoreRecordedTrial(sessionKey: string, sessionDir: string, timing
     requestsByModel: subject.model ? { [subject.model.modelId]: record.turns } : {},
     tokens, estimatedCostUsd: estimateCost(tokens, subject.model ? deps.rateOf(subject.model.provider, subject.model.modelId) : undefined),
   };
-  const effectiveDelivered = delivered.length > 0 ? delivered : (criteria.artifactKind ? (record.artifacts[criteria.artifactKind] ?? []) : []);
-  const assertions = buildTrialAssertions(record, effectiveDelivered, labels, kind, codeScores, graded, deps.adapters);
-  return { sessionKey, delivered: effectiveDelivered, verdict: graded.verdict, assertions, passed: evaluateAgentPass(graded.verdict, assertions, criteria, metrics, runError), metrics, error: runError };
+  const missingMustFind = findMissingMustFind(record, effectiveDelivered, labels);
+  const assertions = buildTrialAssertions(record, effectiveDelivered, labels, kind, codeScores, graded, deps.adapters, missingMustFind);
+  const outcomeAnswer = record.outcome.status === 'done' ? record.outcome.answer : '';
+  const passed = evaluateAgentPass(graded.verdict, assertions, criteria, metrics, runError, {
+    subject, evalCase, hasDoubles: opts?.hasDoubles, outcomeAnswer, toolCalls: record.toolCalls,
+  });
+  return { sessionKey, delivered: effectiveDelivered, verdict: graded.verdict, assertions, passed, metrics, error: runError };
 }
 
 function resolveFixtureSearchDocs(body: AgentCaseBody, cassette: VcrCassette | undefined, blobs: BlobStore): WebSearchDoc[] {
@@ -322,7 +428,7 @@ export async function runAgentTrial(evalCase: EvalCase, subject: AgentSubject, e
           deadline: now() + (environment.timeoutMs ?? DEFAULT_TIMEOUT_MS), now, signal, hostEnv, seams: deps.containerSeams,
         })
         : await spawnAndDrive(body, env, subject, environment, scratchDir, sessionDir, deps, signal);
-      out = await scoreRecordedTrial(sessionKey, sessionDir, { wallMs, activeMs }, error, started.doubles.flatMap((d) => d.captured), evalCase.labels as AgentLabels, subject, criteria, deps);
+      out = await scoreRecordedTrial(sessionKey, sessionDir, { wallMs, activeMs }, error, started.doubles.flatMap((d) => d.captured), evalCase, subject, criteria, deps, { hasDoubles: started.doubles.length > 0 });
     }
     const recordedCassetteBlob = saveCassette();
     return recordedCassetteBlob ? { ...out, assertions: { ...out.assertions, recordedCassetteBlob } } : out;

@@ -64,7 +64,7 @@ export type JudgeSubject = {
 
 export type EvalSubject = AgentSubject | JudgeSubject;
 export type CriteriaBudgets = { maxCostUsd?: number; maxActiveMs?: number; maxEscalationRate?: number; maxRevisions?: number };
-export type AgentCriteria = { track: 'agent'; artifactKind?: string; rubricVersion?: number; evaluatorModels?: { judgeModel: ModelRef; decisionModel?: SizedModelRef }; requireDelivered?: boolean; requireZeroCodeGatesFailed?: boolean; budgets?: CriteriaBudgets };
+export type AgentCriteria = { track: 'agent'; artifactKind?: string; rubricVersion?: number; evaluatorModels?: { judgeModel: ModelRef; decisionModel?: SizedModelRef }; requireDelivered?: boolean; requireZeroCodeGatesFailed?: boolean; requireToolCalls?: boolean; budgets?: CriteriaBudgets };
 export type JudgeCriteria = { track: 'judge'; maxEscalationRate?: number; requireZeroOutages?: boolean; minF1?: number; budgets?: CriteriaBudgets };
 export type EvalCriteria = AgentCriteria | JudgeCriteria;
 
@@ -84,6 +84,7 @@ export type JudgeTrialAssertions = {
 export type AgentTrialAssertions = {
   delivered: boolean; blocks?: boolean; caught?: boolean; falseBlock?: boolean;
   codeScores: Record<string, number>; finalScore: number | null; regraded: boolean; recordedCassetteBlob?: string;
+  missingMustFind?: string[]; toolCalls?: number;
 };
 
 export type EvalTrial = {

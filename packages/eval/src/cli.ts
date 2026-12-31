@@ -23,6 +23,7 @@ const USAGE = [
   '  runs [--track agent|judge] [--baseline-only]',
   '  show <runId>',
   '  cancel <runId>',
+  '  run-delete <runId>',
   '  regrade <runId> [--judge p/m] [--decision-model <p/m|none>] [--kind K] [--rubric R] [--reuse|--no-reuse] [--decision-only|--no-decision-only]',
   '  run --dataset <id|name> [--version N] --agent <name> [--model p/m] [--name N] [--repeat N] [--network strict-offline|record|live] [--sleeper-mode pinned-facts]',
   '  judge-run --dataset <id|name> [--version N] --kind <artifactKind> --judge <p/m> [--decision-model <p/m|none>] [--rubric R] [--reuse] [--decision-only] [--repeat N]',
@@ -248,6 +249,12 @@ const HANDLERS: Record<string, Handler> = {
     if (!id) throw new Error('runId is required');
     const data = await api<{ id: string; status: string }>('POST', `/runs/${encodeURIComponent(id)}/cancel`, {});
     return { data, text: `${data.id}: status=${data.status}` };
+  },
+  'run-delete': async (api, pos) => {
+    const id = pos[0] ?? '';
+    if (!id) throw new Error('runId is required');
+    await api('DELETE', `/runs/${encodeURIComponent(id)}`);
+    return { data: { deleted: id }, text: `deleted run ${id}` };
   },
   regrade: async (api, pos, v) => {
     const id = pos[0] ?? '';

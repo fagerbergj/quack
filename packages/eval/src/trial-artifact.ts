@@ -9,7 +9,7 @@ const PRIMARY_ARTIFACT_KINDS = new Set([
 ]);
 
 const isPrimaryUiKey = (k: string) => { const l = k.toLowerCase(); return l.includes('mockup') || l.includes('html') || l.includes('a2ui'); };
-const isSecondaryArtifactKey = (k: string) => { const l = k.toLowerCase(); return l.endsWith('.changes') || l.endsWith('.audit') || l.endsWith('.meta'); };
+export const isSecondaryArtifactKey = (k: string) => { const l = k.toLowerCase(); return l.endsWith('.changes') || l.endsWith('.audit') || l.endsWith('.meta'); };
 
 function isArtifactEnvelope(d: unknown): d is { kind: string; content: string } {
   return isPlainObject(d) && typeof d.kind === 'string' && d.kind.trim().length > 0 && typeof d.content === 'string' && d.content.trim().length > 0;

@@ -61,6 +61,7 @@ const EVAL_PAGES: PageRoute[] = [
   { method: 'POST', path: '/runs' },
   { method: 'GET', path: /^\/runs\/.+$/ },
   { method: 'POST', path: /^\/runs\/.+$/ },
+  { method: 'DELETE', path: /^\/runs\/[^/]+$/ },
   { method: 'GET', path: /^\/sessions\/.+$/ },
   { method: 'GET', path: '/comparisons' },
   { method: 'POST', path: '/comparisons' },

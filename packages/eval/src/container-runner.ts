@@ -23,6 +23,7 @@ import type { AgentCaseBody, EnvironmentProfile } from './types.ts';
 
 const SESSION_PORT = 8080;
 const STOP_GRACE_SECONDS = 10;
+const ABORT_WAIT_MS = 2_000;
 const PING_TIMEOUT_MS = 2_000;
 const PROBE_PAUSE_MS = 50;
 const LOOPBACK_URL = /^(http:\/\/127\.0\.0\.1:\d+)(.*)$/;
@@ -167,6 +168,7 @@ async function startEvalBridge(o: BridgeContext) {
   const tempPaths = [join(o.sessionDir, 'deployment.json'), join(o.sessionDir, '.launch-token'), join(o.sessionDir, '.eval-agent')];
   const close = async () => {
     broker.revoke(brokerToken);
+    server.closeAllConnections?.();
     await new Promise<void>((r) => server.close(() => r()));
     for (const p of tempPaths) rmSync(p, { recursive: true, force: true });
   };
@@ -245,6 +247,14 @@ async function createAndStart(
   return { gone };
 }
 
+async function stopContainer(api: DockerCall, name: string, gone: Promise<void> | undefined, aborted: boolean) {
+  const path = aborted ? `/containers/${name}?force=1` : `/containers/${name}/stop?t=${STOP_GRACE_SECONDS}`;
+  await api(aborted ? 'DELETE' : 'POST', path).catch(() => undefined);
+  if (gone) await raceBounded(gone, aborted ? ABORT_WAIT_MS : (STOP_GRACE_SECONDS + 2) * 1000);
+}
+
+const abortError = (signal: AbortSignal): Error => (signal.reason instanceof Error ? signal.reason : new Error('trial cancelled'));
+
 /** Runs one Agent Track trial inside an isolated session container via quack-docker-gate (runsc). */
 export async function runContainerTrial(o: ContainerTrialOptions): Promise<{ wallMs: number; activeMs: number; error?: string }> {
   const hostEnv = o.hostEnv ?? process.env;
@@ -265,15 +275,18 @@ export async function runContainerTrial(o: ContainerTrialOptions): Promise<{ wal
   const serverToken = randomUUID();
   const trialAbort = new AbortController();
   const waitStop = new AbortController();
-  const onParentAbort = () => trialAbort.abort(new Error('trial cancelled'));
+  const onParentAbort = () => trialAbort.abort(o.signal ? abortError(o.signal) : new Error('trial cancelled'));
   if (o.signal?.aborted) onParentAbort();
   else o.signal?.addEventListener('abort', onParentAbort, { once: true });
 
   let gone: Promise<void> | undefined;
+  let startedContainer = false;
   let error: string | undefined;
   let activeMs = 0;
   try {
+    if (trialAbort.signal.aborted) throw abortError(trialAbort.signal);
     writeFileSync(join(o.sessionDir, '.launch-token'), serverToken, { mode: 0o600 });
+    startedContainer = true;
     ({ gone } = await createAndStart(api, name, o.sessionKey, dir, bridge.env, config, sleep, trialAbort, waitStop.signal));
     const url = (o.seams?.urlFor ?? ((n) => `http://${n}:${SESSION_PORT}`))(name);
     await waitReady(url, serverToken, name, o.deadline, o.now, gone, sleep, trialAbort.signal);
@@ -287,8 +300,7 @@ export async function runContainerTrial(o: ContainerTrialOptions): Promise<{ wal
     error = (err as Error).message;
   } finally {
     o.signal?.removeEventListener('abort', onParentAbort);
-    await api('POST', `/containers/${name}/stop?t=${STOP_GRACE_SECONDS}`).catch(() => undefined);
-    if (gone) await raceBounded(gone, (STOP_GRACE_SECONDS + 2) * 1000);
+    if (startedContainer) await stopContainer(api, name, gone, trialAbort.signal.aborted);
     waitStop.abort();
     await bridge.close();
   }

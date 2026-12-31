@@ -110,6 +110,7 @@ describe('Evals', () => {
       ],
     },
     'POST /apps/eval/runs/r-live/cancel': { ...RUNS[1], id: 'r-live', status: 'cancelled' },
+    'DELETE /apps/eval/runs/r2': {},
     'POST /apps/eval/suites': { ...SUITES[0], id: 's3', name: 'long-agent' },
     'POST /apps/eval/suites/s1/run': { ...RUNS[1], id: 'r4' },
     'POST /apps/eval/cases/capture': VERSIONS.drafts[0],
@@ -671,5 +672,21 @@ describe('Evals', () => {
     expect(region).not.toHaveTextContent(' — ');
     expect(within(region).getByTitle('Code revision changed between baseline and candidate')).toBeInTheDocument();
     expect(within(region).getByTitle('Dataset version changed from v1 to v2')).toBeInTheDocument();
+  });
+
+  test('deletes a terminal run via overflow menu and ConfirmDialog, clears open comparison, and reloads', async () => {
+    const region = await openComparisonReport();
+    expect(region).toBeInTheDocument();
+    const beforeLoads = fetchMock.mock.calls.filter(([u]) => String(u) === 'apps/eval/runs').length;
+
+    openMenuItem('More for cand-v2', 'Delete');
+    const dialog = await screen.findByRole('dialog', { name: 'Delete run?' });
+    expect(dialog).toHaveTextContent('cand-v2');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u, init]) => String(u) === 'apps/eval/runs/r2' && init?.method === 'DELETE')).toBe(true));
+    await waitFor(() => expect(fetchMock.mock.calls.filter(([u]) => String(u) === 'apps/eval/runs').length).toBeGreaterThan(beforeLoads));
+    expect(screen.queryByRole('dialog', { name: 'Delete run?' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Comparison report' })).toBeNull();
   });
 });
