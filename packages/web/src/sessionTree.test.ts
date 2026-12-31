@@ -3,12 +3,17 @@ import type { Session } from './api.ts';
 import { look } from './kinds.ts';
 import { rowOf, sessionQuery } from './sessions.ts';
 import {
+  allLabelsOf,
   archivableInBranch,
   buildSessionTree,
   customGroupsOf,
   deliverableLine,
   deliverableProgress,
+  effectiveLabelsOf,
+  formatDeliverableRef,
+  normalizeLabelPath,
   repoScopeOf,
+  rowCueOf,
   safeHttpUrl,
   staleOrganizableCount,
 } from './sessionTree.ts';
@@ -18,68 +23,130 @@ const NOW = Date.parse('2026-12-31T20:00:00.000Z');
 const ago = (hours: number) => new Date(NOW - hours * 3_600_000).toISOString();
 const row = (key: string, over: Partial<Session> = {}) => rowOf(sess(key, over) as Session, false);
 
-test('sessionQuery encodes group and ignores client-only layout', () => {
-  expect(sessionQuery('', { layout: 'recent' })).toBe('NOT state:archived');
+test('sessionQuery encodes label and group while ignoring client-only layout and sort', () => {
+  expect(sessionQuery('', { layout: 'recent', sort: 'title' })).toBe('NOT state:archived');
+  expect(sessionQuery('', { label: 'quack/prs', sort: 'needs' })).toBe('NOT state:archived AND label:quack\\/prs');
   expect(sessionQuery('', { group: 'Web UI', layout: 'recent' })).toBe('NOT state:archived AND group:Web\\ UI');
-  expect(sessionQuery('fix', { group: 'Web UI', agent: 'quack', view: 'archived' })).toBe(
-    'state:archived AND group:Web\\ UI AND agent:quack AND fix*',
+  expect(sessionQuery('fix', { label: 'home-server/ops', group: 'Web UI', agent: 'quack', view: 'archived' })).toBe(
+    'state:archived AND label:home\\-server\\/ops AND group:Web\\ UI AND agent:quack AND fix*',
   );
 });
 
-test('buildSessionTree separates priority buckets and orders custom, repo, standing, and chats branches', () => {
+test('buildSessionTree enforces one-band precedence, multi-label duplication, fixed sub-layer order, and pinned routines', () => {
   const rows = [
-    row('home:main', { title: 'Home', pinned: true, lastActivity: ago(2) }),
-    row('ui:pin-new', { title: 'Web UI lead', pinned: true, state: 'running', lastActivity: ago(1) }),
-    row('ui:need', { title: 'Needs pick', pendingAsks: 1, lastActivity: ago(1) }),
-    row('ui:run', { title: 'Working', state: 'running', lastActivity: ago(1) }),
-    row('ui:g1', { title: 'Older group item', group: 'Homelab', lastActivity: ago(10) }),
-    row('ui:g2', { title: 'Newer group item', group: 'Web UI', lastActivity: ago(2) }),
-    row('github:fagerbergj/quack#2841', { title: 'Review PR', lastActivity: ago(3) }),
-    row('impl:fagerbergj/quack#2842', { title: 'Implement tree', lastActivity: ago(4) }),
-    row('test-audit:fagerbergj/lintdec', { title: 'Audit tests', lastActivity: ago(6) }),
-    row('doc-audit:fagerbergj/games', { title: 'Audit docs', lastActivity: ago(8) }),
-    row('code-hygiene:fagerbergj/quack', { title: 'Clean dead code', lastActivity: ago(5) }),
-    row('dependabot-alert:fagerbergj/lintdec#7', { title: 'Bump dep', lastActivity: ago(7) }),
-    row('briefing:morning', { title: 'Daily Briefing', lastActivity: ago(9) }),
-    row('homelab:updates', { title: 'Homelab Updates', lastActivity: ago(11) }),
-    row('maint:nightly', { title: 'Maintenance', lastActivity: ago(12) }),
-    row('ui:chat1', { title: 'Loose chat', lastActivity: ago(13) }),
+    row('home:main', { title: 'Home', pinned: true, lastActivity: ago(1) }),
+    row('ui:need', {
+      title: 'Release notes approval',
+      pendingAsks: 1,
+      labels: [{ path: 'lintdec/prs', source: 'rule', rule: 'github PR tools' }],
+      lastActivity: ago(2),
+    }),
+    row('ui:cross', {
+      title: 'Cross-repo voice & ASR rollout',
+      state: 'running',
+      labels: [
+        { path: 'quack/prs', source: 'rule', rule: 'github PR tools' },
+        { path: 'home-server/prs', source: 'rule', rule: 'github PR tools' },
+      ],
+      lastActivity: ago(3),
+    }),
+    row('test-audit:fagerbergj/quack', {
+      title: 'Weekly test suite audit',
+      labels: [{ path: 'quack/routines', source: 'rule', rule: 'session key' }],
+      lastActivity: ago(4),
+    }),
+    row('ui:chat-q', { title: 'Quack chat', labels: [{ path: 'quack/chats', source: 'user' }], lastActivity: ago(5) }),
+    row('ui:ops-q', { title: 'Quack ops', labels: [{ path: 'quack/ops', source: 'user' }], lastActivity: ago(6) }),
+    row('ui:audio-q', { title: 'Quack audio', labels: [{ path: 'quack/audio', source: 'user' }], lastActivity: ago(7) }),
+    row('ui:mock-q', { title: 'Inbox UI mockup', labels: [{ path: 'quack/mockups', source: 'rule' }], lastActivity: ago(8) }),
+    row('ui:rev-q', { title: 'Review PR #2903', labels: [{ path: 'quack/reviews', source: 'rule' }], lastActivity: ago(9) }),
+    row('ui:iss-q', { title: 'Fix flaky reconnect', labels: [{ path: 'quack/issues', source: 'rule' }], lastActivity: ago(10) }),
+    row('ui:direct-q', { title: 'Quack general note', labels: [{ path: 'quack', source: 'user' }], lastActivity: ago(11) }),
+    row('ui:untagged', { title: 'Benchmark notes', lastActivity: ago(12) }),
   ];
 
-  const tree = buildSessionTree(rows);
-  expect(tree.pinned.map((r) => r.key)).toEqual(['ui:pin-new', 'home:main']);
+  const tree = buildSessionTree(rows, 'activity');
+  expect(tree.pinned.map((r) => r.key)).toEqual(['home:main']);
   expect(tree.needs.map((r) => r.key)).toEqual(['ui:need']);
-  expect(tree.running.map((r) => r.key)).toEqual(['ui:run']);
-  expect(tree.branches.map((b) => [b.kind, b.name, b.rows.length])).toEqual([
-    ['custom', 'Web UI', 1],
-    ['custom', 'Homelab', 1],
-    ['repo', 'quack', 3],
-    ['repo', 'lintdec', 2],
-    ['repo', 'games', 1],
-    ['standing', 'Routines', 3],
-    ['chats', 'Chats', 1],
+  expect(tree.running.map((r) => r.key)).toEqual(['ui:cross']);
+  expect(tree.untaggedCount).toBe(1);
+
+  // Scopes are alphabetical with untagged always last.
+  expect(tree.scopes.map((s) => [s.id, s.distinctCount, s.hasNeeds])).toEqual([
+    ['home-server', 1, false],
+    ['lintdec', 1, true],
+    ['quack', 9, false],
+    ['untagged', 1, false],
   ]);
-  const quackBranch = tree.branches.find((b) => b.name === 'quack');
-  expect(quackBranch?.rows.map((r) => r.key)).toEqual([
-    'code-hygiene:fagerbergj/quack',
-    'github:fagerbergj/quack#2841',
-    'impl:fagerbergj/quack#2842',
+
+  // Multi-label duplication puts ui:cross in both home-server/prs and quack/prs.
+  const hs = tree.scopes.find((s) => s.id === 'home-server')!;
+  expect(hs.subLayers.map((l) => [l.segment, l.name, l.rows.map((r) => r.key)])).toEqual([
+    ['prs', 'Pull requests', ['ui:cross']],
   ]);
+
+  const quack = tree.scopes.find((s) => s.id === 'quack')!;
+  expect(quack.pinnedRoutines.map((r) => r.key)).toEqual(['test-audit:fagerbergj/quack']);
+  expect(quack.subLayers.map((l) => [l.segment, l.name])).toEqual([
+    ['prs', 'Pull requests'],
+    ['issues', 'Issues'],
+    ['reviews', 'Reviews'],
+    ['mockups', 'Mockups & Docs'],
+    ['ops', 'Ops'],
+    ['audio', 'Audio'],
+    ['general', 'General'],
+    ['chats', 'Chats'],
+  ]);
+  expect(allLabelsOf(rows)).toContain('quack/prs');
+  expect(allLabelsOf(rows)).toContain('home-server/prs');
 });
 
-test('repo branches disambiguate owner/repo when two owners share a repo name', () => {
-  const tree = buildSessionTree([
+test('sort modes order rows by activity, needs-first, and title while keeping pinned leads first', () => {
+  const rows = [
+    row('ui:idle-new', { title: 'Bravo idle', labels: [{ path: 'quack/issues', source: 'user' }], lastActivity: ago(1) }),
+    row('ui:fail', {
+      title: 'Alpha failed',
+      labels: [{ path: 'quack/issues', source: 'user' }],
+      lastActivity: ago(5),
+      lastRun: { outcome: 'failed', endedAt: ago(5), failedSteps: [{ step: 'test', error: 'boom' }] },
+    }),
+    row('ui:run', { title: 'Delta running', state: 'running', labels: [{ path: 'quack/issues', source: 'user' }], lastActivity: ago(4) }),
+    row('ui:need', { title: 'Charlie needs', pendingAsks: 1, labels: [{ path: 'quack/issues', source: 'user' }], lastActivity: ago(6) }),
+    row('ui:pin', { title: 'Zulu pinned', pinned: true, labels: [{ path: 'quack/issues', source: 'user' }], lastActivity: ago(9) }),
+  ];
+
+  const byActivity = buildSessionTree(rows, 'activity').scopes[0]!.subLayers[0]!.rows.map((r) => r.key);
+  expect(byActivity).toEqual(['ui:pin', 'ui:idle-new', 'ui:run', 'ui:fail', 'ui:need']);
+
+  const byNeeds = buildSessionTree(rows, 'needs').scopes[0]!.subLayers[0]!.rows.map((r) => r.key);
+  expect(byNeeds).toEqual(['ui:pin', 'ui:need', 'ui:run', 'ui:fail', 'ui:idle-new']);
+
+  const byTitle = buildSessionTree(rows, 'title').scopes[0]!.subLayers[0]!.rows.map((r) => r.key);
+  expect(byTitle).toEqual(['ui:pin', 'ui:fail', 'ui:idle-new', 'ui:need', 'ui:run']);
+});
+
+test('legacy sessions without labels fall back to group, repo scope with sub-layer, or untagged', () => {
+  const rows = [
     row('github:alice/quack#1', { lastActivity: ago(1) }),
     row('impl:bob/quack#2', { lastActivity: ago(2) }),
-    row('doc-audit:alice/unique', { lastActivity: ago(3) }),
-  ]);
-  expect(tree.branches.map((b) => b.name)).toEqual(['alice/quack', 'bob/quack', 'unique']);
+    row('test-audit:alice/unique', { lastActivity: ago(3) }),
+    row('ui:grouped', { group: 'Web UI', lastActivity: ago(4) }),
+    row('ui:explicit-empty', { group: 'Web UI', labels: [], lastActivity: ago(5) }),
+    row('ui:plain', { lastActivity: ago(6) }),
+  ];
+  const tree = buildSessionTree(rows);
+  expect(tree.scopes.map((s) => s.id)).toEqual(['alice.quack', 'bob.quack', 'unique', 'web-ui', 'untagged']);
+  expect(tree.scopes.find((s) => s.id === 'alice.quack')?.subLayers[0]?.segment).toBe('reviews');
+  expect(tree.scopes.find((s) => s.id === 'bob.quack')?.subLayers[0]?.segment).toBe('issues');
+  expect(tree.scopes.find((s) => s.id === 'unique')?.pinnedRoutines.map((r) => r.key)).toEqual(['test-audit:alice/unique']);
+  expect(tree.scopes.find((s) => s.id === 'untagged')?.directRows.map((r) => r.key)).toEqual(['ui:explicit-empty', 'ui:plain']);
+  expect(effectiveLabelsOf(row('github:fagerbergj/quack#9'))).toEqual(['quack/reviews']);
   expect(repoScopeOf('dependabot-alert:org/repo#9')).toBe('org/repo');
   expect(repoScopeOf('maint:fagerbergj/lintdec')).toBe('fagerbergj/lintdec');
   expect(repoScopeOf('ui:plain')).toBeUndefined();
 });
 
-test('archivableInBranch excludes running, archived, pinned, pending-ask, and routine sessions', () => {
+test('archivableInBranch excludes running, archived, pinned, pending-ask, standing, and routine-labeled sessions', () => {
   const rows = [
     row('ui:ok', { state: 'stopped' }),
     row('ui:idle', { state: 'idle' }),
@@ -88,12 +155,12 @@ test('archivableInBranch excludes running, archived, pinned, pending-ask, and ro
     row('ui:pin', { pinned: true }),
     row('ui:ask', { pendingAsks: 1 }),
     row('test-audit:fagerbergj/quack', { state: 'idle' }),
-    row('maint:fagerbergj/lintdec', { state: 'stopped' }),
+    row('ui:routine-lbl', { state: 'idle', labels: [{ path: 'quack/routines', source: 'rule' }] }),
   ];
   expect(archivableInBranch(rows).map((r) => r.key)).toEqual(['ui:ok', 'ui:idle']);
 });
 
-test('deliverableProgress, deliverableLine, and look surface single-fact progress cleanly', () => {
+test('deliverableProgress, deliverableLine, formatDeliverableRef, and rowCueOf surface single-fact status cleanly', () => {
   expect(deliverableProgress(row('ui:none'))).toBeUndefined();
   expect(deliverableLine(row('ui:empty', { expectedDeliverables: [] }))).toBeUndefined();
 
@@ -103,6 +170,19 @@ test('deliverableProgress, deliverableLine, and look surface single-fact progres
   expect(deliverableProgress(partial)).toEqual({ done: 1, total: 2 });
   expect(deliverableLine(partial)).toBe('1 of 2 delivered');
   expect(look(partial).line).toBe('1 of 2 delivered');
+  expect(rowCueOf(partial, '1 of 2 delivered')).toBeUndefined();
+
+  const multiPr = row('ui:cross', {
+    labels: [{ path: 'quack/prs', source: 'rule' }, { path: 'home-server/prs', source: 'rule' }],
+    expectedDeliverables: [
+      { kind: 'github.pr', ref: 'fagerbergj/quack#2880', status: 'merged' },
+      { kind: 'github.pr', ref: 'fagerbergj/home-server#412', status: 'open' },
+    ],
+  });
+  expect(deliverableLine(multiPr)).toBe('1 of 2 PRs merged');
+  expect(rowCueOf(multiPr, '1 of 2 PRs merged')).toBe('+1');
+  expect(rowCueOf(multiPr, '1 of 2 PRs merged', 'quack')).toBe('+ home-server');
+  expect(formatDeliverableRef(multiPr.expectedDeliverables![0]!)).toBe('PR #2880');
 
   const done = row('ui:done', {
     expectedDeliverables: [{ kind: 'github.pr', deliveredAt: ago(1) }],
@@ -110,20 +190,21 @@ test('deliverableProgress, deliverableLine, and look surface single-fact progres
   expect(deliverableLine(done)).toBe('All delivered');
   expect(look(done).line).toBe('All delivered');
 
-  // Waiting and running take precedence over deliverable progress.
   const waiting = row('ui:wait', {
     pendingAsks: 1,
-    expectedDeliverables: [{ kind: 'github.pr' }],
+    expectedDeliverables: [{ kind: 'github.pr', ref: 'fagerbergj/lintdec#1042', status: 'open' }],
   });
   expect(look(waiting).line).toBe('Waiting on you');
+  expect(rowCueOf(waiting, 'Waiting on you')).toBe('PR #1042');
 });
 
-test('staleOrganizableCount counts only ungrouped, unpinned, non-standing idle threads older than 24h', () => {
+test('staleOrganizableCount, normalizeLabelPath, and safeHttpUrl enforce hygiene rules', () => {
   const rows = [
     row('ui:stale1', { lastActivity: ago(25) }),
     row('ui:stale2', { lastActivity: ago(48) }),
     row('ui:fresh', { lastActivity: ago(12) }),
     row('ui:grouped', { group: 'Web UI', lastActivity: ago(72) }),
+    row('ui:labeled', { labels: [{ path: 'quack/prs', source: 'rule' }], lastActivity: ago(72) }),
     row('ui:pinned', { pinned: true, lastActivity: ago(72) }),
     row('briefing:morning', { lastActivity: ago(72) }),
     row('ui:running', { state: 'running', lastActivity: ago(72) }),
@@ -132,9 +213,9 @@ test('staleOrganizableCount counts only ungrouped, unpinned, non-standing idle t
   ];
   expect(staleOrganizableCount(rows, NOW)).toBe(2);
   expect(customGroupsOf(rows)).toEqual(['Web UI']);
-});
 
-test('safeHttpUrl allows only http and https URLs', () => {
+  expect(normalizeLabelPath('  Quack//PRs/ ')).toBe('quack/prs');
+  expect(normalizeLabelPath('bad label!')).toBeUndefined();
   expect(safeHttpUrl('https://github.com/a/b/issues/1')).toBe('https://github.com/a/b/issues/1');
   expect(safeHttpUrl('http://localhost:3000/1')).toBe('http://localhost:3000/1');
   expect(safeHttpUrl('javascript:alert(1)')).toBeUndefined();

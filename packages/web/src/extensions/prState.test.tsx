@@ -1,10 +1,11 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { expect, test, vi } from 'vitest';
+import { beforeEach, expect, test, vi } from 'vitest';
 import { App } from '../App.tsx';
 import { Fail, FakeIntersectionObserver, streamsOf, fetchMock, routes, sess, stubViewport, useHarness } from '../test-harness.ts';
 
 useHarness(() => ({ 'GET /agents': { agents: [] } }));
+beforeEach(() => localStorage.setItem('quack.inbox.expanded.v1', JSON.stringify(['one', 'one/reviews'])));
 
 const pull = (n: number, over: object = {}) => ({ number: n, state: 'open', merged: false, merged_at: null, closed_at: null, html_url: `https://github.com/A/One/pull/${n}`, title: `fix: pr ${n}`, ...over });
 const merged = { state: 'closed', merged: true, merged_at: '2026-11-02T00:00:00Z', closed_at: '2026-11-02T00:00:00Z' };

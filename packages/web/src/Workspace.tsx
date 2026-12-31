@@ -4,7 +4,7 @@ import { errMsg } from './format.ts';
 import { Home } from './Home.tsx';
 import { sessionTitle } from './kinds.ts';
 import { multiScope, rowOf, type Row } from './sessions.ts';
-import { customGroupsOf } from './sessionTree.ts';
+import { allLabelsOf, customGroupsOf } from './sessionTree.ts';
 import { SessionView } from './SessionView.tsx';
 
 // Relative times ("3m") move on without a write; this redraws them and reads nothing.
@@ -85,6 +85,7 @@ export function Workspace({ data, selected, home, list }: { data: WorkspaceData;
   if (list && !selected && !home) return <>{list}</>;
   const row = data.rows?.find((r) => r.key === selected?.key);
   const groups = data.rows ? customGroupsOf(data.rows) : [];
+  const allLabels = data.rows ? allLabelsOf(data.rows) : [];
   return (
     <div className="flex min-h-0 min-w-0 flex-col lg:h-dvh">
       {selected ? (
@@ -94,7 +95,19 @@ export function Workspace({ data, selected, home, list }: { data: WorkspaceData;
           agent={selected.agent}
           spend={row?.spend}
           about={row && { agent: row.agent, created: row.createdAt, activity: row.lastActivity, group: row.group, ticket: row.ticket, expectedDeliverables: row.expectedDeliverables }}
-          manage={row && { archived: row.state === 'archived', pinned: Boolean(row.pinned), group: row.group, ticket: row.ticket, expectedDeliverables: row.expectedDeliverables, groups, changed: data.reload }}
+          manage={row && {
+            archived: row.state === 'archived',
+            pinned: Boolean(row.pinned),
+            group: row.group,
+            ticket: row.ticket,
+            expectedDeliverables: row.expectedDeliverables,
+            labels: row.labels,
+            labelSuggestions: row.labelSuggestions,
+            dismissedLabels: row.dismissedLabels,
+            allLabels,
+            groups,
+            changed: data.reload,
+          }}
           name={headerName(selected.key, row ?? { key: selected.key, agent: selected.agent ?? '' })}
         />
       ) : (

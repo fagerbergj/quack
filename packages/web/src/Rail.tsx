@@ -4,7 +4,7 @@ import { ledgerId } from './Artifacts.tsx';
 import { byVerdict, delivered, versionOf, type MarkOf } from './delivered.ts';
 import { describe } from './Needs.tsx';
 import { compact, needId, spendLabel } from './sessions.ts';
-import { deliverableLine, safeHttpUrl } from './sessionTree.ts';
+import { deliverableLine, isDeliverableResolved, safeHttpUrl } from './sessionTree.ts';
 import { DeliverableStatusDot } from './SessionOrgDialogs.tsx';
 import { SpendChip } from './SpendChip.tsx';
 import { Dialog } from './Dialog.tsx';
@@ -130,13 +130,16 @@ function Tracking({ ticket, expectedDeliverables }: { ticket?: SessionTicket; ex
           <div className="flex flex-col gap-1.5">
             {summary && <p className="m-0 text-xs text-muted">{summary}</p>}
             <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
-              {expectedDeliverables!.map((item, i) => (
-                <li key={`${item.kind}-${i}`} className="flex items-center gap-2 text-[13px]">
-                  <DeliverableStatusDot delivered={Boolean(item.deliveredAt)} />
-                  <span className="min-w-0 flex-1 truncate font-mono text-xs text-ink">{item.kind}</span>
-                  <span className="text-xs text-muted">{item.deliveredAt ? 'Delivered' : 'Pending'}</span>
-                </li>
-              ))}
+              {expectedDeliverables!.map((item, i) => {
+                const done = isDeliverableResolved(item);
+                return (
+                  <li key={`${item.kind}-${item.ref ?? i}`} className="flex items-center gap-2 text-[13px]">
+                    <DeliverableStatusDot delivered={done} />
+                    <span className="min-w-0 flex-1 truncate font-mono text-xs text-ink">{item.ref ?? item.kind}</span>
+                    <span className="text-xs text-muted">{item.status ?? (done ? 'Delivered' : 'Pending')}</span>
+                  </li>
+                );
+              })}
             </ul>
           </div>
         )}

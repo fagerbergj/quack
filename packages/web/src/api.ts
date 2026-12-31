@@ -13,18 +13,38 @@ export type Failure = { step: string; error: string };
 export type ModelWait = { since: number; ahead: number; provider: string; error?: string };
 export type SessionState = 'running' | 'idle' | 'stopped' | 'archived';
 export type SessionTicket = { ref: string; url?: string };
-export type SessionDeliverable = { kind: string; deliveredAt?: string };
+export interface SessionLabel {
+  path: string;
+  source: 'rule' | 'model' | 'user';
+  rule?: string;
+  locked?: boolean;
+}
+export interface SessionLabelSuggestion {
+  path: string;
+  reason: string;
+}
+export interface SessionDeliverable {
+  kind: string;
+  ref?: string;
+  url?: string;
+  status?: 'open' | 'merged' | 'closed' | 'delivered';
+  deliveredAt?: string;
+}
 export type SessionMetadataPatch = {
   group?: string | null;
   pinned?: boolean;
   ticket?: SessionTicket | null;
   expectedDeliverables?: Array<string | SessionDeliverable> | null;
+  labels?: Array<string | SessionLabel> | null;
+  labelSuggestions?: SessionLabelSuggestion[] | null;
+  dismissedLabels?: string[] | null;
 };
 /** A session row of the catalog; dates are RFC 3339. */
 export type Session = {
   key: string; agent: string; title?: string; state: SessionState; createdAt: string; lastActivity: string; cost: Money; tokens: Tokens;
   pendingAsks: number; /** Asks a person answered whose answer the session is checking; they wait on no one. */ checkingAsks?: number; oldestAskAt?: string; waiting?: ModelWait; lastRun?: { outcome: 'succeeded' | 'denied' | 'failed' | 'aborted'; endedAt: string; failedSteps: Failure[] };
   group?: string; pinned?: boolean; ticket?: SessionTicket; expectedDeliverables?: SessionDeliverable[];
+  labels?: SessionLabel[]; labelSuggestions?: SessionLabelSuggestion[]; dismissedLabels?: string[];
 };
 export const spendOf = (s: Pick<Session, 'cost' | 'tokens'>): Spend => ({ cost: Number(s.cost.amountMicros) / 1e6, tokens: s.tokens });
 export type AgentSummary = { name: string; version: number; status: 'draft' | 'promoted'; model?: string; description?: string };
@@ -176,6 +196,10 @@ const housekeep = async (path: string, method: string, body: object) => {
 };
 export const renameSession = (key: string, title: string) => housekeep(base(key), 'PATCH', { title });
 export const updateSessionMetadata = (key: string, patch: SessionMetadataPatch) => housekeep(base(key), 'PATCH', patch);
+export type TriageSettings = { aiTriage: boolean };
+export const getTriageSettings = () => apiFetch('apps/automations/triage').then((r) => json<TriageSettings>(r));
+export const updateTriageSettings = (settings: TriageSettings) =>
+  apiFetch('apps/automations/triage', { method: 'PUT', headers: JSON_HEADER, body: JSON.stringify(settings) }).then((r) => json<TriageSettings>(r));
 // Unarchiving returns the session to stopped; the server refuses to archive a running one.
 export const archiveSession = (key: string, archived: boolean) => housekeep(base(key), 'PATCH', { state: archived ? 'archived' : 'stopped' });
 export const deleteSession = async (key: string) => { await json(await apiFetch(base(key), { method: 'DELETE' })); };

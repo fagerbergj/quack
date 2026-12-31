@@ -1,0 +1,450 @@
+import { useState, type MouseEvent } from 'react';
+import { look, type Look, type Tone } from './kinds.ts';
+import { age, type Row } from './sessions.ts';
+import {
+  archivableInBranch,
+  rowCueOf,
+  type ScopeFolder,
+  type SortMode,
+  type SubLayer,
+} from './sessionTree.ts';
+import { SessionChips } from './slots.tsx';
+import { SpendChip } from './SpendChip.tsx';
+import { ActionMenu, MenuDivider, MenuItem } from './ui/index.ts';
+import { useMenu } from './useMenu.ts';
+import { Waiting } from './Waiting.tsx';
+
+const TONE: Record<Tone, string> = { muted: 'text-muted', warn: 'text-warning', bad: 'text-danger' };
+export type RowKind = 'pinned' | 'needs' | 'running' | 'recent' | 'failed';
+
+export type RowActions = {
+  onPin: (r: Row) => void;
+  onGroup: (r: Row) => void;
+  onTicket: (r: Row) => void;
+  onArchive: (r: Row) => void;
+};
+
+const SORT_LABELS: Record<SortMode, string> = {
+  activity: 'Activity',
+  needs: 'Needs first',
+  title: 'Title',
+};
+
+function Chevron({ open, size = 13 }: { open: boolean; size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={`flex-none text-muted transition-transform ${open ? 'rotate-90' : ''}`}>
+      <path d="M9 6l6 6-6 6" />
+    </svg>
+  );
+}
+
+function ScopeIcon({ id, isUntagged }: { id: string; isUntagged: boolean }) {
+  if (isUntagged) {
+    return (
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="flex-none text-muted">
+        <path d="M22 12h-6l-2 3h-4l-2-3H2M5 5h14l3 7v7H2v-7l3-7Z" />
+      </svg>
+    );
+  }
+  if (id === 'homelab' || id === 'home-server') {
+    return (
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="flex-none text-muted">
+        <rect x="3" y="4" width="18" height="7" rx="2" />
+        <rect x="3" y="13" width="18" height="7" rx="2" />
+        <path d="M7 7.5h.01M7 16.5h.01" />
+      </svg>
+    );
+  }
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="flex-none text-muted">
+      <circle cx="6" cy="6" r="2.4" />
+      <circle cx="6" cy="18" r="2.4" />
+      <circle cx="18" cy="8" r="2.4" />
+      <path d="M6 8.4v7.2M18 10.4c0 4-5 3-8.4 4.2" />
+    </svg>
+  );
+}
+
+function SubLayerIcon({ segment }: { segment: string }) {
+  const cls = 'flex-none text-muted';
+  if (segment === 'prs') {
+    return (
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+        <circle cx="6" cy="6" r="2.4" />
+        <circle cx="18" cy="18" r="2.4" />
+        <path d="M6 8.4v5.2a3 3 0 0 0 3 3h6.6M18 15.6v-5.2a3 3 0 0 0-3-3H9" />
+      </svg>
+    );
+  }
+  if (segment === 'issues') {
+    return (
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true" className={cls}>
+        <circle cx="12" cy="12" r="8.5" />
+        <circle cx="12" cy="12" r="2.4" fill="currentColor" stroke="none" />
+      </svg>
+    );
+  }
+  if (segment === 'reviews') {
+    return (
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+        <path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12Z" />
+        <circle cx="12" cy="12" r="3" />
+      </svg>
+    );
+  }
+  if (segment === 'mockups' || segment === 'docs') {
+    return (
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+        <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3Z" />
+      </svg>
+    );
+  }
+  if (segment === 'ops') {
+    return (
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true" className={cls}>
+        <rect x="3" y="4" width="18" height="7" rx="2" />
+        <rect x="3" y="13" width="18" height="7" rx="2" />
+        <path d="M7 7.5h.01M7 16.5h.01" />
+      </svg>
+    );
+  }
+  return (
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+      <path d="M21 12a8 8 0 0 1-8 8H4l2.2-3.1A8 8 0 1 1 21 12Z" />
+    </svg>
+  );
+}
+
+export function rowKindFor(r: Row, section: RowKind): RowKind {
+  if (r.failures.length) return 'failed';
+  if (r.pendingAsks > 0) return 'needs';
+  if (r.state === 'running') return 'running';
+  return section;
+}
+
+function Tile({ l, kind, queued }: { l: Look; kind: RowKind; queued: boolean }) {
+  const tint = kind === 'failed'
+    ? 'bg-danger-bg text-danger'
+    : kind === 'needs'
+      ? 'bg-warning-bg text-warning'
+      : kind === 'running' || kind === 'pinned'
+        ? 'bg-accent-soft text-accent-ink'
+        : 'bg-soft text-muted';
+  return (
+    <span aria-hidden="true" className={`relative grid h-7 w-7 flex-none place-items-center rounded-[9px] ${tint}`}>
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d={l.icon} /></svg>
+      {kind === 'running' && queued && (
+        <span className="absolute -top-0.5 -right-0.5 grid size-2.5 place-items-center rounded-full border-2 border-canvas bg-soft text-muted box-content">
+          <svg width="7" height="7" viewBox="7 5 10 14" fill="none" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round"><path d="M9 6v12M15 6v12" /></svg>
+        </span>
+      )}
+      {kind === 'running' && !queued && <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full border-2 border-canvas bg-info" />}
+    </span>
+  );
+}
+
+function RowSubtitle({ l }: { l: Look }) {
+  return (
+    <span className={`flex min-w-0 items-center gap-1 truncate text-[12px] leading-[1.35] ${TONE[l.tone]}`}>
+      <span className="min-w-0 truncate">
+        {l.wait ? <Waiting w={l.wait} /> : l.why ? <span title={l.why}><span aria-hidden="true">{l.line}</span><span className="sr-only">{l.why}</span></span> : l.line}
+      </span>
+    </span>
+  );
+}
+
+function RowMenu({ r, title, current, actions }: { r: Row; title: string; current: boolean; actions: RowActions }) {
+  return (
+    <ActionMenu
+      label={`Actions for ${title}`}
+      buttonSize="xs"
+      buttonClassName={`h-7 w-7 lg:h-6 lg:w-6 ${current ? 'opacity-100' : 'opacity-100 lg:opacity-0 lg:group-hover/row:opacity-100 lg:group-focus-within/row:opacity-100'}`}
+    >
+      <MenuItem onSelect={() => actions.onPin(r)}>{r.pinned ? 'Unpin' : 'Pin'}</MenuItem>
+      <MenuItem onSelect={() => actions.onGroup(r)}>Move to group…</MenuItem>
+      <MenuItem onSelect={() => actions.onTicket(r)}>Ticket & deliverables…</MenuItem>
+      <MenuDivider />
+      <MenuItem disabled={r.state === 'running'} onSelect={() => actions.onArchive(r)}>
+        {r.state === 'archived' ? 'Unarchive' : 'Archive'}
+      </MenuItem>
+    </ActionMenu>
+  );
+}
+
+function RowLink({ r, kind, current, now, actions, folderPinned = false, scopeId }: {
+  r: Row; kind: RowKind; current: boolean; now: number; actions: RowActions; folderPinned?: boolean; scopeId?: string;
+}) {
+  const l = look(r);
+  const rowBg = kind === 'failed' ? 'bg-danger-bg/90' : kind === 'needs' ? 'bg-warm' : '';
+  const cue = rowCueOf(r, l.line, scopeId);
+  const isMonoCue = cue !== undefined && !cue.startsWith('+');
+  return (
+    <div className={`row group/row relative mx-2 grid min-h-[46px] grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2.5 gap-y-0 rounded-xl px-2.5 py-1.5 transition-colors hover:bg-soft/80 has-[[aria-expanded="true"]]:z-30 ${rowBg}`}>
+      <a
+        href={`#/s/${encodeURIComponent(r.key)}`}
+        aria-current={current ? 'true' : undefined}
+        title={`${l.full}\n${r.key}`}
+        aria-description={`${l.full} (${r.key})`}
+        className="col-span-3 col-start-1 row-span-2 row-start-1 grid grid-cols-subgrid grid-rows-subgrid items-center text-ink no-underline before:absolute before:inset-0"
+      >
+        <span className="row-span-2 self-center"><Tile l={l} kind={folderPinned ? 'pinned' : kind} queued={Boolean(r.waiting)} /></span>
+        <span className="col-span-2 flex items-center gap-1.5">
+          <span className={`min-w-0 flex-1 truncate text-[13.5px] leading-[1.3] ${kind === 'recent' && !folderPinned ? 'font-medium' : 'font-semibold'}`}>
+            {l.repo && <><span className="text-[11px] font-normal text-muted">{l.repo}</span>{' '}</>}
+            {l.num && <><span className="sr-only">{l.num}</span>{' '}</>}
+            {l.title}
+          </span>
+          {folderPinned && (
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-label="Pinned routine" className="flex-none text-accent-ink">
+              <path d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" />
+            </svg>
+          )}
+          <time dateTime={r.lastActivity} title="Last activity" className="whitespace-nowrap font-mono text-[11px] tabular-nums text-muted">{age(r.lastActivity, now)}</time>
+        </span>
+        <RowSubtitle l={l} />
+      </a>
+      <span className="col-start-3 row-start-2 flex items-center gap-1.5">
+        <SessionChips sessionKey={r.key} />
+        {cue && (
+          <span className={`whitespace-nowrap text-[11px] text-muted ${isMonoCue ? 'font-mono' : 'font-medium'}`}>
+            {cue}
+          </span>
+        )}
+        <SpendChip spend={r.spend} className="text-[11px] text-muted" />
+        <RowMenu r={r} title={l.title} current={current} actions={actions} />
+      </span>
+    </div>
+  );
+}
+
+export type RowListContext = { selected?: string; now: number; cap?: number; actions: RowActions };
+
+export function CappedRows({ rows, kind, ctx, folderPinned = false, scopeId }: {
+  rows: Row[]; kind: RowKind; ctx: RowListContext; folderPinned?: boolean; scopeId?: string;
+}) {
+  const { selected, now, cap, actions } = ctx;
+  const [all, setAll] = useState(false);
+  const hidden = cap !== undefined && !all ? Math.max(0, rows.length - cap) : 0;
+  const visible = hidden ? rows.slice(0, cap) : rows;
+  return (
+    <>
+      <div className="flex flex-col gap-0.5">
+        {visible.map((r) => (
+          <RowLink
+            key={r.key}
+            r={r}
+            kind={rowKindFor(r, kind)}
+            current={r.key === selected}
+            now={now}
+            actions={actions}
+            folderPinned={folderPinned}
+            scopeId={scopeId}
+          />
+        ))}
+      </div>
+      {cap !== undefined && rows.length > cap && (
+        <button type="button" aria-expanded={all} onClick={() => setAll(!all)} className="mx-2 mt-1 min-h-9 w-[calc(100%-1rem)] cursor-pointer rounded-xl border-0 bg-transparent px-2 text-left text-xs text-muted hover:bg-soft/70">
+          {all ? 'Show fewer' : `Show ${hidden} more`}
+        </button>
+      )}
+    </>
+  );
+}
+
+const SECTION_DOT: Partial<Record<RowKind, string>> = {
+  pinned: 'bg-accent',
+  needs: 'bg-mark',
+  running: 'live-dot bg-info',
+};
+
+export function BandSection({ name, rows, kind, ctx }: {
+  name: string; rows: Row[]; kind: RowKind; ctx: RowListContext;
+}) {
+  if (!rows.length) return null;
+  const dot = SECTION_DOT[kind];
+  return (
+    <section aria-label={name}>
+      <p className="m-0 flex items-center gap-1.5 px-4 pt-3 pb-1 text-[11px] font-semibold tracking-[.08em] text-muted uppercase">
+        {dot && <span aria-hidden="true" className={`h-2 w-2 flex-none rounded-full ${dot}`} />}
+        <span>{name}</span>{' '}<span className="font-mono font-normal tabular-nums">{rows.length}</span>
+      </p>
+      <CappedRows rows={rows} kind={kind} ctx={ctx} />
+    </section>
+  );
+}
+
+function SubLayerSection({ sub, scopeId, open, onToggle, ctx }: {
+  sub: SubLayer;
+  scopeId: string;
+  open: boolean;
+  onToggle: (id: string) => void;
+  ctx: RowListContext;
+}) {
+  return (
+    <section aria-label={`${sub.name} in ${scopeId}`} className="mt-0.5">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => onToggle(sub.id)}
+        className="focus-ring mx-2 flex min-h-8 w-[calc(100%-1rem)] cursor-pointer items-center gap-1.5 rounded-lg border-0 bg-transparent py-1 pr-2 pl-5 text-left text-[12.5px] font-medium text-ink-2 transition hover:bg-soft/70 hover:text-ink"
+      >
+        <Chevron open={open} size={12} />
+        <SubLayerIcon segment={sub.segment} />
+        <span className="min-w-0 truncate">{sub.name}</span>{' '}
+        <span className="font-mono text-[11px] font-normal tabular-nums text-muted">{sub.rows.length}</span>
+        {!open && sub.hasNeeds && (
+          <span aria-label="Contains a session that needs you" className="h-2 w-2 flex-none rounded-full bg-mark" />
+        )}
+      </button>
+      {open && (
+        <div className="mt-0.5 pl-2">
+          <CappedRows rows={sub.rows} kind="recent" ctx={ctx} scopeId={scopeId} />
+        </div>
+      )}
+    </section>
+  );
+}
+
+export function ScopeSection({ scope, expanded, onToggle, ctx, onArchiveScope }: {
+  scope: ScopeFolder;
+  expanded: ReadonlySet<string>;
+  onToggle: (id: string) => void;
+  ctx: RowListContext;
+  onArchiveScope: (scope: ScopeFolder, targets: Row[]) => void;
+}) {
+  const open = expanded.has(scope.id);
+  const archivable = archivableInBranch(scope.allRows);
+  return (
+    <section aria-label={scope.name} className="group/scope mt-0.5">
+      <div className="mx-2 flex items-center gap-0.5 rounded-lg pr-1 hover:bg-soft/70 has-[[aria-expanded='true']]:relative has-[[aria-expanded='true']]:z-30">
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => onToggle(scope.id)}
+          className="focus-ring flex min-h-9 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg border-0 bg-transparent px-2 py-1.5 text-left text-[13.5px] font-semibold text-ink"
+        >
+          <Chevron open={open} />
+          <ScopeIcon id={scope.id} isUntagged={scope.isUntagged} />
+          <span className="min-w-0 truncate">{scope.name}</span>{' '}
+          <span className="font-mono text-[11.5px] font-normal tabular-nums text-muted">{scope.distinctCount}</span>
+          {!open && scope.hasNeeds && (
+            <span aria-label="Contains a session that needs you" className="h-2 w-2 flex-none rounded-full bg-mark" />
+          )}
+        </button>
+        {archivable.length > 0 && (
+          <ActionMenu
+            label={`Group actions for ${scope.name}`}
+            buttonSize="xs"
+            buttonClassName="h-8 w-8 lg:h-7 lg:w-7 opacity-100 lg:opacity-0 lg:group-hover/scope:opacity-100 lg:group-focus-within/scope:opacity-100"
+          >
+            <MenuItem onSelect={() => onArchiveScope(scope, archivable)}>
+              {`Archive finished (${archivable.length})`}
+            </MenuItem>
+          </ActionMenu>
+        )}
+      </div>
+      {open && (
+        <div className="mt-0.5 flex flex-col gap-0.5">
+          {scope.pinnedRoutines.length > 0 && (
+            <CappedRows rows={scope.pinnedRoutines} kind="pinned" ctx={{ ...ctx, cap: undefined }} folderPinned scopeId={scope.id} />
+          )}
+          {scope.directRows.length > 0 && (
+            <CappedRows rows={scope.directRows} kind="recent" ctx={ctx} scopeId={scope.id} />
+          )}
+          {scope.subLayers.map((sub) => (
+            <SubLayerSection
+              key={sub.id}
+              sub={sub}
+              scopeId={scope.id}
+              open={expanded.has(sub.id)}
+              onToggle={onToggle}
+              ctx={ctx}
+            />
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+const blockClick = (e: MouseEvent) => {
+  e.preventDefault();
+  e.stopPropagation();
+};
+
+export function SortScopeMenu({ sort, onSort, onExpandAll, onCollapseAll }: {
+  sort: SortMode;
+  onSort: (mode: SortMode) => void;
+  onExpandAll: () => void;
+  onCollapseAll: () => void;
+}) {
+  const menu = useMenu();
+  const pick = (mode: SortMode) => { menu.close(false); onSort(mode); };
+  const closeBackdrop = (e: MouseEvent) => { blockClick(e); menu.close(false); };
+  const itemCls = 'flex min-h-9 w-full cursor-pointer items-center gap-2 border-0 bg-transparent px-3 text-left text-[13px] text-ink hover:bg-soft focus-visible:bg-soft focus-visible:outline-none';
+  return (
+    <div ref={menu.root} onKeyDown={menu.keys} className="relative flex-none">
+      <button
+        ref={menu.button}
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={menu.open}
+        aria-label={`Sort: ${SORT_LABELS[sort]}`}
+        onClick={menu.toggle}
+        className="focus-ring inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border-0 bg-transparent px-2 text-[12.5px] font-medium text-ink-2 transition hover:bg-soft hover:text-ink"
+      >
+        <span>{SORT_LABELS[sort]}</span>
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
+          <path d="m6 9 6 6 6-6" />
+        </svg>
+      </button>
+      {menu.open && (
+        <>
+          <div data-testid="sort-menu-backdrop" aria-hidden="true" className="fixed inset-0 z-10" onPointerDown={blockClick} onMouseDown={blockClick} onClick={closeBackdrop} />
+          <div role="menu" aria-label="Sort and scope controls" className="absolute right-0 z-20 mt-1 min-w-48 rounded-xl border border-line-strong bg-surface py-1 shadow-float">
+            <p className="m-0 px-3 pt-1.5 pb-1 text-[10.5px] font-semibold tracking-[.06em] text-muted uppercase">Sort</p>
+            {(['activity', 'needs', 'title'] as const).map((mode) => (
+              <button key={mode} type="button" role="menuitemradio" aria-checked={sort === mode} onClick={() => pick(mode)} className={itemCls}>
+                <span aria-hidden="true" className="w-3.5 font-bold text-accent-ink">{sort === mode ? '✓' : ''}</span>
+                <span>{SORT_LABELS[mode]}</span>
+              </button>
+            ))}
+            <div role="separator" className="my-1 border-t border-line" />
+            <button type="button" role="menuitem" onClick={() => { menu.close(false); onExpandAll(); }} className={itemCls}>
+              Expand all scopes
+            </button>
+            <button type="button" role="menuitem" onClick={() => { menu.close(false); onCollapseAll(); }} className={itemCls}>
+              Collapse all scopes
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+export function TriageBanner({ count, onReview, onDismiss }: {
+  count: number; onReview: () => void; onDismiss: () => void;
+}) {
+  return (
+    <div className="mt-2.5 flex items-center gap-2 rounded-full bg-accent-soft px-3 py-1.5 text-xs font-medium text-accent-ink">
+      <span aria-hidden="true" className="flex-none text-[11px]">✦</span>
+      <span className="min-w-0 flex-1 truncate">{count} untagged to triage</span>
+      <button
+        type="button"
+        onClick={onReview}
+        className="focus-ring cursor-pointer rounded-full border-0 bg-transparent px-2 py-0.5 text-xs font-semibold text-accent-ink hover:bg-surface/60"
+      >
+        Review
+      </button>
+      <button
+        type="button"
+        aria-label="Dismiss untagged reminder"
+        onClick={onDismiss}
+        className="focus-ring grid h-5 w-5 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-sm leading-none text-accent-ink hover:bg-surface/60"
+      >
+        ×
+      </button>
+    </div>
+  );
+}

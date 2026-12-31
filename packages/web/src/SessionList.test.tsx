@@ -13,14 +13,13 @@ const patchCalls = (url?: string) =>
     .filter(([u, init]) => (url === undefined || String(u) === url) && init?.method === 'PATCH')
     .map(([u, init]) => [String(u), typeof init?.body === 'string' ? JSON.parse(init.body) : {}] as const);
 
-// Newest first, as the server orders them.
 const many = (n: number) => Array.from({ length: n }, (_, i) => sess(`gh:s${i}`, { title: i === 100 ? 'Needle' : `Session ${i}`, lastActivity: new Date(Date.UTC(2026, 10, 1) - i * 60_000).toISOString() }));
 
 async function openRecent() {
   stubViewport(false);
   location.hash = '#/sessions';
   render(<App />);
-  await screen.findByRole('region', { name: 'Chats' });
+  await screen.findByRole('region', { name: 'untagged' });
   await userEvent.click(screen.getByRole('button', { name: 'Filter' }));
   await userEvent.selectOptions(screen.getByRole('combobox', { name: 'View' }), 'recent');
   return screen.findByRole('region', { name: 'Recent' });
@@ -51,7 +50,6 @@ test('search finds a session past the cap', async () => {
   routes['GET /sessions'] = (url: string) => ({ sessions: new URL(url, 'http://x').searchParams.get('q')?.includes('Needle') ? [rows[100]] : rows });
   const recent = await openRecent();
   expect(within(recent).queryByRole('link', { name: /Needle/ })).toBeNull();
-  // The search debounces on a timer; a fake clock steps past it instead of waiting on the real one.
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   try {
     fireEvent.change(screen.getByRole('searchbox', { name: 'Search sessions' }), { target: { value: 'Needle' } });
@@ -68,22 +66,43 @@ test('an interrupted row says why in its tooltip and to screen readers', async (
   stubViewport(false);
   location.hash = '#/sessions';
   render(<App />);
-  const chats = await screen.findByRole('region', { name: 'Chats' });
+  const untagged = await screen.findByRole('region', { name: 'untagged' });
+  await userEvent.click(within(untagged).getByRole('button', { name: /^untagged\b/ }));
   const why = 'The last run stopped before it finished; it resumes on the next message';
-  expect(within(chats).getByTitle(why)).toHaveTextContent('Interrupted');
-  expect(within(chats).getByRole('link')).toHaveAccessibleName(expect.stringContaining(why));
+  expect(within(untagged).getByTitle(why)).toHaveTextContent('Interrupted');
+  expect(within(untagged).getByRole('link')).toHaveAccessibleName(expect.stringContaining(why));
 });
 
-test('Tree mode groups priority buckets and collapsible branches with localStorage persistence and zero snooze/middot UI', async () => {
+test('Tree mode collapses scopes by default, persists expansion, duplicates multi-label sessions, sorts cleanly, and has zero snooze/middot UI', async () => {
   routes['GET /sessions'] = {
     sessions: [
       sess('home:main', { agent: 'quack', pinned: true, lastActivity: '2026-12-31T19:50:00.000Z' }),
-      sess('ui:need', { title: 'Approve deploy', pendingAsks: 1, lastActivity: '2026-12-31T19:45:00.000Z' }),
-      sess('ui:run', { title: 'Running audit', state: 'running', lastActivity: '2026-12-31T19:40:00.000Z' }),
-      sess('ui:web1', { title: 'Tree sidebar', group: 'Web UI', lastRun: { outcome: 'succeeded', endedAt: '2026-12-31T19:30:00.000Z', failedSteps: [] }, expectedDeliverables: [{ kind: 'mockup.html', deliveredAt: '2026-12-31T18:00:00.000Z' }, { kind: 'github.pr' }], lastActivity: '2026-12-31T19:30:00.000Z' }),
-      sess('github:fagerbergj/quack#2841', { title: 'feat: tree view', lastActivity: '2026-12-31T19:20:00.000Z' }),
-      sess('briefing:morning', { title: 'Daily Briefing', lastActivity: '2026-12-31T19:10:00.000Z' }),
-      sess('ui:chat', { title: 'Quick thought', lastActivity: '2026-12-31T19:00:00.000Z' }),
+      sess('ui:need', {
+        title: 'Release notes approval',
+        pendingAsks: 1,
+        labels: [{ path: 'lintdec/prs', source: 'rule' }],
+        expectedDeliverables: [{ kind: 'github.pr', ref: 'fagerbergj/lintdec#1042', status: 'open' }],
+        lastActivity: '2026-12-31T19:45:00.000Z',
+      }),
+      sess('ui:cross', {
+        title: 'Cross-repo voice & ASR rollout',
+        state: 'running',
+        labels: [
+          { path: 'quack/prs', source: 'rule', rule: 'github PR tools' },
+          { path: 'home-server/prs', source: 'rule', rule: 'github PR tools' },
+        ],
+        expectedDeliverables: [
+          { kind: 'github.pr', ref: 'fagerbergj/quack#2880', status: 'merged' },
+          { kind: 'github.pr', ref: 'fagerbergj/home-server#412', status: 'open' },
+        ],
+        lastActivity: '2026-12-31T19:40:00.000Z',
+      }),
+      sess('test-audit:fagerbergj/quack', {
+        title: 'Weekly test suite audit',
+        labels: [{ path: 'quack/routines', source: 'rule' }],
+        lastActivity: '2026-12-31T19:30:00.000Z',
+      }),
+      sess('ui:bench', { title: 'Benchmark notes', lastActivity: '2026-12-31T19:00:00.000Z' }),
     ],
   };
   stubViewport(false);
@@ -93,38 +112,77 @@ test('Tree mode groups priority buckets and collapsible branches with localStora
   expect(await screen.findByRole('region', { name: 'Pinned' })).toBeInTheDocument();
   expect(screen.getByRole('region', { name: 'Needs you' })).toBeInTheDocument();
   expect(screen.getByRole('region', { name: 'Running' })).toBeInTheDocument();
-  const webUi = screen.getByRole('region', { name: 'Web UI' });
-  expect(within(webUi).getByText('1 of 2 delivered')).toBeInTheDocument();
-  expect(screen.getByRole('region', { name: 'quack' })).toBeInTheDocument();
-  expect(screen.getByRole('region', { name: 'Routines' })).toBeInTheDocument();
-  expect(screen.getByRole('region', { name: 'Chats' })).toBeInTheDocument();
+  expect(screen.getByText('1 untagged to triage')).toBeInTheDocument();
 
-  // Hard product constraints: zero snooze UI, zero middots, zero Custom/Repo text labels.
+  // Layer 1 scopes start collapsed by default; lintdec shows an amber needs dot when collapsed.
+  const quack = screen.getByRole('region', { name: 'quack' });
+  const lintdec = screen.getByRole('region', { name: 'lintdec' });
+  expect(within(quack).getByRole('button', { name: /^quack\b/ })).toHaveAttribute('aria-expanded', 'false');
+  expect(within(lintdec).getByLabelText('Contains a session that needs you')).toBeInTheDocument();
+
+  // Hard product constraints: zero snooze UI, zero middots.
   const listText = screen.getByRole('region', { name: 'Sessions' }).textContent ?? '';
   expect(listText).not.toMatch(/snooz/i);
   expect(listText).not.toContain('·');
-  expect(listText).not.toMatch(/\bCustom\b|\bRepo\b/);
 
-  // Collapse Web UI branch and confirm persistence across remount.
-  const toggle = within(webUi).getByRole('button', { name: /^Web UI\b/ });
-  expect(toggle).toHaveAttribute('aria-expanded', 'true');
-  await userEvent.click(toggle);
-  expect(toggle).toHaveAttribute('aria-expanded', 'false');
-  expect(within(webUi).queryByRole('link', { name: /Tree sidebar/ })).toBeNull();
+  // Expand quack and its Pull requests sub-layer, confirm routine is pinned at top and cross-repo shows + home-server.
+  await userEvent.click(within(quack).getByRole('button', { name: /^quack\b/ }));
+  expect(within(quack).getByRole('link', { name: /Weekly test suite audit/ })).toBeInTheDocument();
+  const prSub = within(quack).getByRole('region', { name: 'Pull requests in quack' });
+  const prToggle = within(prSub).getByRole('button', { name: /^Pull requests\b/ });
+  expect(prToggle).toHaveAttribute('aria-expanded', 'false');
+  await userEvent.click(prToggle);
+  expect(within(prSub).getByRole('link', { name: /Cross-repo voice & ASR rollout/ })).toBeInTheDocument();
+  expect(within(prSub).getByText('+ home-server')).toBeInTheDocument();
 
+  // Expansion persists in quack.inbox.expanded.v1 across remount.
+  expect(JSON.parse(localStorage.getItem('quack.inbox.expanded.v1')!)).toEqual(expect.arrayContaining(['quack', 'quack/prs']));
   view.unmount();
   render(<App />);
-  const webUiAfter = await screen.findByRole('region', { name: 'Web UI' });
-  expect(within(webUiAfter).getByRole('button', { name: /^Web UI\b/ })).toHaveAttribute('aria-expanded', 'false');
-  expect(within(webUiAfter).queryByRole('link', { name: /Tree sidebar/ })).toBeNull();
+  const quackAfter = await screen.findByRole('region', { name: 'quack' });
+  expect(within(quackAfter).getByRole('button', { name: /^quack\b/ })).toHaveAttribute('aria-expanded', 'true');
+  expect(within(quackAfter).getByRole('link', { name: /Cross-repo voice & ASR rollout/ })).toBeInTheDocument();
+
+  // Expand all / Collapse all and Sort menu update URL without extra /sessions fetches.
+  const listCallsBefore = fetchMock.mock.calls.filter(([u]) => String(u).startsWith('sessions?')).length;
+  await userEvent.click(screen.getByRole('button', { name: 'Sort: Activity' }));
+  await userEvent.click(screen.getByRole('menuitemradio', { name: 'Title' }));
+  expect(location.hash).toBe('#/sessions?sort=title');
+  expect(fetchMock.mock.calls.filter(([u]) => String(u).startsWith('sessions?')).length).toBe(listCallsBefore);
+
+  await userEvent.click(screen.getByRole('button', { name: 'Sort: Title' }));
+  await userEvent.click(screen.getByRole('menuitem', { name: 'Collapse all scopes' }));
+  expect(within(screen.getByRole('region', { name: 'quack' })).getByRole('button', { name: /^quack\b/ })).toHaveAttribute('aria-expanded', 'false');
 });
 
-test('switching View between Tree and Recent is client-only and triggers zero extra /sessions fetches', async () => {
-  routes['GET /sessions'] = { sessions: [sess('ui:a', { title: 'Alpha', group: 'Web UI' })] };
+test('selecting a duplicated multi-label session highlights all visible instances with aria-current="true"', async () => {
+  routes['GET /sessions'] = {
+    sessions: [
+      sess('ui:cross', {
+        title: 'Cross-repo rollout',
+        state: 'running',
+        labels: [{ path: 'quack/prs', source: 'rule' }, { path: 'home-server/prs', source: 'rule' }],
+      }),
+    ],
+  };
+  localStorage.setItem('quack.inbox.expanded.v1', JSON.stringify(['quack', 'quack/prs', 'home-server', 'home-server/prs']));
+  location.hash = '#/s/ui%3Across';
+  render(<App />);
+  const links = await screen.findAllByRole('link', { name: /Cross-repo rollout/ });
+  expect(links).toHaveLength(3);
+  for (const link of links) expect(link).toHaveAttribute('aria-current', 'true');
+});
+
+test('switching View and filtering by label queries the catalog label: index cleanly', async () => {
+  routes['GET /sessions'] = {
+    sessions: [
+      sess('ui:a', { title: 'Alpha', labels: [{ path: 'quack/prs', source: 'rule' }] }),
+    ],
+  };
   stubViewport(false);
   location.hash = '#/sessions';
   render(<App />);
-  await screen.findByRole('region', { name: 'Web UI' });
+  await screen.findByRole('region', { name: 'quack' });
 
   const listCalls = () => fetchMock.mock.calls.filter(([u]) => String(u).startsWith('sessions?')).length;
   const before = listCalls();
@@ -134,13 +192,14 @@ test('switching View between Tree and Recent is client-only and triggers zero ex
   expect(await screen.findByRole('region', { name: 'Recent' })).toBeInTheDocument();
   expect(listCalls()).toBe(before);
 
-  await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Group' }), 'Web UI');
+  await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Label' }), 'quack/prs');
+  expect(location.hash).toContain('label=quack%2Fprs');
   await waitFor(() => expect(
-    fetchMock.mock.calls.some(([u]) => new URL(String(u), 'http://x').searchParams.get('q')?.includes('group:Web\\ UI')),
+    fetchMock.mock.calls.some(([u]) => new URL(String(u), 'http://x').searchParams.get('q')?.includes('label:quack\\/prs')),
   ).toBe(true));
 });
 
-test('row overflow actions and branch Archive finished support Undo toast and Cmd/Ctrl+Z', async () => {
+test('row overflow actions and scope Archive finished support Undo toast and Cmd/Ctrl+Z', async () => {
   routes['GET /sessions'] = {
     sessions: [
       sess('ui:a', { title: 'Alpha', group: 'Web UI', lastActivity: '2026-12-31T19:00:00.000Z' }),
@@ -153,9 +212,9 @@ test('row overflow actions and branch Archive finished support Undo toast and Cm
   stubViewport(false);
   location.hash = '#/sessions';
   render(<App />);
-  await screen.findByRole('region', { name: 'Web UI' });
+  const scope = await screen.findByRole('region', { name: 'web-ui' });
+  await userEvent.click(within(scope).getByRole('button', { name: /^web-ui\b/ }));
 
-  // Pin Alpha via row overflow menu, then undo with Ctrl+Z.
   await userEvent.click(screen.getByRole('button', { name: 'Actions for Alpha' }));
   await userEvent.click(screen.getByRole('menuitem', { name: 'Pin' }));
   expect(await screen.findByText('Pinned Alpha')).toBeInTheDocument();
@@ -166,11 +225,10 @@ test('row overflow actions and branch Archive finished support Undo toast and Cm
     expect(patchCalls('sessions/ui%3Aa').map(([, b]) => b)).toEqual([{ pinned: true }, { pinned: false }]);
   });
 
-  // Bulk archive branch via Group actions menu, then click Undo button.
-  await userEvent.click(screen.getByRole('button', { name: 'Group actions for Web UI' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Group actions for web-ui' }));
   await userEvent.click(screen.getByRole('menuitem', { name: 'Archive finished (2)' }));
   const status = await screen.findByRole('status');
-  expect(status).toHaveTextContent('Archived 2 in Web UI');
+  expect(status).toHaveTextContent('Archived 2 in web-ui');
 
   await userEvent.click(within(status).getByRole('button', { name: 'Undo' }));
   await waitFor(() => {
@@ -180,42 +238,50 @@ test('row overflow actions and branch Archive finished support Undo toast and Cm
   });
 });
 
-test('organize banner opens an in-place review modal without leaving #/sessions and archives only selected threads with Undo', async () => {
+test('triage banner opens the in-place Inbox Triage modal with deterministic rules, AI toggle, and manual Organize now with Undo', async () => {
   const oldIso = new Date(Date.now() - 48 * 3_600_000).toISOString();
   routes['GET /sessions'] = {
     sessions: [
       sess('home:main', { title: 'Home', pinned: true, lastActivity: oldIso }),
-      ...Array.from({ length: 6 }, (_, i) => sess(`ui:stale${i}`, { title: `Stale ${i}`, lastActivity: oldIso })),
+      sess('ui:stale0', { title: 'Stale 0', lastActivity: oldIso }),
+      sess('ui:stale1', { title: 'Stale 1', lastActivity: oldIso }),
     ],
   };
-  for (let i = 0; i < 6; i++) routes[`PATCH /sessions/ui%3Astale${i}`] = { key: `ui:stale${i}`, state: 'archived' };
+  routes['GET /apps/automations/triage'] = { aiTriage: false };
+  routes['PUT /apps/automations/triage'] = { aiTriage: true };
+  routes['PATCH /sessions/ui%3Astale0'] = { key: 'ui:stale0', state: 'archived' };
+  routes['PATCH /sessions/ui%3Astale1'] = { key: 'ui:stale1', state: 'archived' };
 
   stubViewport(false);
   location.hash = '#/sessions';
-  const view = render(<App />);
-
-  expect(await screen.findByText('6 threads to organize')).toBeInTheDocument();
-  await userEvent.click(screen.getByRole('button', { name: 'Dismiss organize suggestion' }));
-  expect(screen.queryByText('6 threads to organize')).toBeNull();
-
-  // Remount to verify Review opens the in-place Organize dialog without leaving #/sessions.
-  view.unmount();
   render(<App />);
-  expect(await screen.findByText('6 threads to organize')).toBeInTheDocument();
+
+  expect(await screen.findByText('2 untagged to triage')).toBeInTheDocument();
   await userEvent.click(screen.getByRole('button', { name: 'Review' }));
   expect(location.hash).toBe('#/sessions');
 
-  const dlg = screen.getByRole('dialog', { name: 'Organize threads' });
+  const dlg = screen.getByRole('dialog', { name: 'Organize and triage' });
+  expect(within(dlg).getByText('Deterministic rules')).toBeInTheDocument();
+  expect(within(dlg).getByText('Always on')).toBeInTheDocument();
+
+  const aiSwitch = within(dlg).getByRole('switch', { name: 'AI triage suggestions' });
+  await waitFor(() => expect(aiSwitch).toBeEnabled());
+  expect(aiSwitch).toHaveAttribute('aria-checked', 'false');
+  await userEvent.click(aiSwitch);
+  await waitFor(() => expect(aiSwitch).toHaveAttribute('aria-checked', 'true'));
+  expect(fetchMock).toHaveBeenCalledWith('apps/automations/triage', expect.objectContaining({
+    method: 'PUT',
+    body: JSON.stringify({ aiTriage: true }),
+  }));
+
   expect(within(dlg).queryByText('Home')).toBeNull();
-  // Uncheck Stale 0 so only 5 are archived.
   await userEvent.click(within(dlg).getByLabelText(/Stale 0/));
-  await userEvent.click(within(dlg).getByRole('button', { name: 'Archive 5' }));
+  await userEvent.click(within(dlg).getByRole('button', { name: 'Archive 1' }));
 
   const status = await screen.findByRole('status');
-  expect(status).toHaveTextContent('Archived 5 threads');
+  expect(status).toHaveTextContent('Archived 1 thread');
   expect(patchCalls('sessions/ui%3Astale0')).toHaveLength(0);
   expect(patchCalls('sessions/ui%3Astale1').map(([, b]) => b)).toEqual([{ state: 'archived' }]);
-  expect(location.hash).toBe('#/sessions');
 
   await userEvent.click(within(status).getByRole('button', { name: 'Undo' }));
   await waitFor(() => {
@@ -234,7 +300,8 @@ test('row Move to group dialog picks existing groups and supports Undo', async (
   stubViewport(false);
   location.hash = '#/sessions';
   render(<App />);
-  await screen.findByRole('region', { name: 'Chats' });
+  const untagged = await screen.findByRole('region', { name: 'untagged' });
+  await userEvent.click(within(untagged).getByRole('button', { name: /^untagged\b/ }));
 
   await userEvent.click(screen.getByRole('button', { name: 'Actions for Beta' }));
   await userEvent.click(screen.getByRole('menuitem', { name: 'Move to group…' }));
@@ -250,7 +317,7 @@ test('row Move to group dialog picks existing groups and supports Undo', async (
   });
 });
 
-test('session filters sync to the URL, persist across unmount/remount, and partial Archive finished offers Undo only for archived keys', async () => {
+test('session filters sync to URL, survive remount, and partial Archive finished offers Undo only for archived keys', async () => {
   routes['GET /sessions'] = {
     sessions: [
       sess('ui:a', { title: 'Alpha', group: 'Web UI' }),
@@ -262,9 +329,8 @@ test('session filters sync to the URL, persist across unmount/remount, and parti
   stubViewport(false);
   location.hash = '#/sessions';
   const view = render(<App />);
-  await screen.findByRole('region', { name: 'Web UI' });
+  await screen.findByRole('region', { name: 'web-ui' });
 
-  // Set View = Recent in Filters: URL updates immediately and survives unmount/remount.
   await userEvent.click(screen.getByRole('button', { name: 'Filter' }));
   await userEvent.selectOptions(screen.getByRole('combobox', { name: 'View' }), 'recent');
   expect(screen.getByRole('region', { name: 'Recent' })).toBeInTheDocument();
@@ -276,14 +342,13 @@ test('session filters sync to the URL, persist across unmount/remount, and parti
   expect(await screen.findByRole('region', { name: 'Recent' })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Filter, 1 set' })).toBeInTheDocument();
 
-  // Removing the filter clears the URL back to #/sessions, and Archive finished with a partial failure offers Undo only for ui:a.
   await userEvent.click(screen.getByRole('button', { name: 'Remove View: Recent' }));
   expect(location.hash).toBe('#/sessions');
-  await screen.findByRole('region', { name: 'Web UI' });
-  await userEvent.click(screen.getByRole('button', { name: 'Group actions for Web UI' }));
+  await screen.findByRole('region', { name: 'web-ui' });
+  await userEvent.click(screen.getByRole('button', { name: 'Group actions for web-ui' }));
   await userEvent.click(screen.getByRole('menuitem', { name: 'Archive finished (2)' }));
 
-  expect(await screen.findByText('Archived 1 in Web UI')).toBeInTheDocument();
+  expect(await screen.findByText('Archived 1 in web-ui')).toBeInTheDocument();
   expect(await screen.findByRole('alert')).toHaveTextContent('conflict');
 
   const status = screen.getByRole('status');
