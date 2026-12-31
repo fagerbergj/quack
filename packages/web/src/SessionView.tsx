@@ -1,7 +1,7 @@
 import { Suspense, useCallback, useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
 import { abortRun, archiveSession, deleteSession, exportUrl, getMeta, renameSession, updateSessionMetadata, type Approval, type ModelWait, type Question, type SealedArtifact, type SessionDeliverable, type SessionLabel, type SessionLabelSuggestion, type SessionMetadataPatch, type SessionTicket, type Spend } from './api.ts';
 import { DeleteDialog, RenameDialog } from './Housekeeping.tsx';
-import { AiSuggestionStrip, SessionMetaStrip } from './SessionMetaStrip.tsx';
+import { SessionMetaBanners } from './SessionMetaStrip.tsx';
 import { GroupDialog, TicketDeliverablesDialog } from './SessionOrgDialogs.tsx';
 import { ApprovalCards, useApprovals } from './Approvals.tsx';
 import { SessionQuestions } from './Questions.tsx';
@@ -160,30 +160,23 @@ function ManageDialogs({ sessionKey, name, queued, manage, dialog, onClose }: {
   return <DeleteDialog name={name} queued={queued} remove={() => deleteSession(sessionKey)} onClose={onClose} onDone={() => { location.hash = '#/'; manage.changed(); }} />;
 }
 
-function SessionMetaBanners({ sessionKey, manage, onError }: {
+function SessionHeaderMeta({ sessionKey, manage, onError }: {
   sessionKey: string;
   manage?: Manage;
   onError: (msg: string) => void;
 }) {
   if (!manage) return null;
-  const onPatch = (patch: SessionMetadataPatch) =>
-    updateSessionMetadata(sessionKey, patch).then(manage.changed, (e) => { onError(errMsg(e)); });
+  const onPatch = (patch: SessionMetadataPatch) => updateSessionMetadata(sessionKey, patch).then(manage.changed);
   return (
-    <>
-      <SessionMetaStrip
-        labels={manage.labels}
-        expectedDeliverables={manage.expectedDeliverables}
-        dismissedLabels={manage.dismissedLabels}
-        knownLabels={manage.allLabels ?? []}
-        onPatch={onPatch}
-      />
-      <AiSuggestionStrip
-        suggestions={manage.labelSuggestions}
-        labels={manage.labels}
-        dismissedLabels={manage.dismissedLabels}
-        onPatch={onPatch}
-      />
-    </>
+    <SessionMetaBanners
+      labels={manage.labels}
+      expectedDeliverables={manage.expectedDeliverables}
+      dismissedLabels={manage.dismissedLabels}
+      labelSuggestions={manage.labelSuggestions}
+      knownLabels={manage.allLabels ?? []}
+      onPatch={onPatch}
+      onError={onError}
+    />
   );
 }
 
@@ -217,7 +210,7 @@ export function SessionView({ sessionKey, agent, name, spend, manage, about }: {
       <Header sessionKey={sessionKey} name={name} back={backLink(sessionKey)} status={status} tone={tone} spend={spend ?? view.spend} archived={manage?.archived} group={manage?.group} ticket={manage?.ticket} artifact={live.headerToggle} artifactRef={live.toggleRef} onDetails={details.show} pin={manage && togglePin ? { pinned: Boolean(manage.pinned), toggle: togglePin } : undefined}>
         <More link={externalLink(sessionKey)} running={state === 'open' && view.running} onAbort={abort} manage={manage && { archived: manage.archived, pinned: Boolean(manage.pinned), exportHref: exportUrl(sessionKey), pin: togglePin, group: () => setDialog('group'), ticket: () => setDialog('ticket'), rename: () => setDialog('rename'), remove: () => setDialog('delete'), archive: () => { void archiveSession(sessionKey, !manage.archived).then(manage.changed, (e) => setError(errMsg(e))); } }} />
       </Header>
-      <SessionMetaBanners sessionKey={sessionKey} manage={manage} onError={setError} />
+      <SessionHeaderMeta sessionKey={sessionKey} manage={manage} onError={setError} />
       <ManageDialogs sessionKey={sessionKey} name={name.full} queued={queued.length} manage={manage} dialog={dialog} onClose={() => setDialog(null)} />
       <PaneTabs live={live} />
       <div ref={split.row} style={split.style} className="flex min-h-0 flex-1">

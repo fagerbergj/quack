@@ -14,12 +14,12 @@ import {
 import { GroupDialog, TicketDeliverablesDialog, TriageDialog } from './SessionOrgDialogs.tsx';
 import { group, SESSION_FILTER_KEYS, sessionQuery, startOf, type Row } from './sessions.ts';
 import {
-  allLabelsOf,
   archivableInBranch,
   buildSessionTree,
   customGroupsOf,
   sortRows,
   staleOrganizableRows,
+  storedLabelsOf,
   untaggedRowsOf,
   type ScopeFolder,
   type SessionTree,
@@ -69,7 +69,7 @@ const parseSort = (raw: string | undefined): SortMode =>
 // The filters' choices come from every session, so picking one never hides the others from the menu.
 function fieldsOf(rows: Row[], activeLabel?: string): FilterField[] {
   const option = (value: string, label = value) => ({ value, label });
-  const labels = allLabelsOf(rows);
+  const labels = storedLabelsOf(rows);
   if (activeLabel && !labels.includes(activeLabel)) labels.push(activeLabel);
   labels.sort((a, b) => a.localeCompare(b));
   const groups = customGroupsOf(rows);
@@ -310,6 +310,17 @@ function useExpandedScopes() {
   return { expanded, toggle, expandAll, collapseAll };
 }
 
+function unionByKey(first: readonly Row[], second: readonly Row[]): Row[] {
+  const seen = new Set<string>();
+  const out: Row[] = [];
+  for (const r of [...first, ...second]) {
+    if (seen.has(r.key)) continue;
+    seen.add(r.key);
+    out.push(r);
+  }
+  return out;
+}
+
 function useSessionView(rows: Row[] | undefined, text: string, values: FilterValues, now: number) {
   const q = sessionQuery(text, values);
   // The default view is the workspace's own rows; a search or server filter asks the server again on each workspace refresh.
@@ -325,7 +336,7 @@ function useSessionView(rows: Row[] | undefined, text: string, values: FilterVal
   const tree = buildSessionTree(shownRows, sortMode, titleOf);
   const untagged = !archivedView && activeRows ? untaggedRowsOf(activeRows) : [];
   const stale = !archivedView && activeRows ? staleOrganizableRows(activeRows, now) : [];
-  const triageCandidates = archivableInBranch(stale.length ? stale : untagged);
+  const triageCandidates = archivableInBranch(unionByKey(stale, untagged));
   return {
     listError, activeRows, shown, shownRows, archivedView, sortMode, treeMode, tree,
     untaggedCount: untagged.length, triageCandidates, listCap: plain ? RECENT_CAP : undefined,

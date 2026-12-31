@@ -173,10 +173,11 @@ test('selecting a duplicated multi-label session highlights all visible instance
   for (const link of links) expect(link).toHaveAttribute('aria-current', 'true');
 });
 
-test('switching View and filtering by label queries the catalog label: index cleanly', async () => {
+test('switching View and filtering by label queries the catalog label: index and excludes legacy group fallbacks from Label options', async () => {
   routes['GET /sessions'] = {
     sessions: [
       sess('ui:a', { title: 'Alpha', labels: [{ path: 'quack/prs', source: 'rule' }] }),
+      sess('ui:legacy', { title: 'Legacy group row', group: 'Web UI' }),
     ],
   };
   stubViewport(false);
@@ -192,7 +193,12 @@ test('switching View and filtering by label queries the catalog label: index cle
   expect(await screen.findByRole('region', { name: 'Recent' })).toBeInTheDocument();
   expect(listCalls()).toBe(before);
 
-  await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Label' }), 'quack/prs');
+  const labelSelect = screen.getByRole('combobox', { name: 'Label' });
+  const labelOptions = within(labelSelect).getAllByRole('option').map((o) => o.textContent);
+  expect(labelOptions).toEqual(['All labels', 'quack', 'quack/prs']);
+  expect(labelOptions).not.toContain('web-ui');
+
+  await userEvent.selectOptions(labelSelect, 'quack/prs');
   expect(location.hash).toContain('label=quack%2Fprs');
   await waitFor(() => expect(
     fetchMock.mock.calls.some(([u]) => new URL(String(u), 'http://x').searchParams.get('q')?.includes('label:quack\\/prs')),
@@ -238,19 +244,20 @@ test('row overflow actions and scope Archive finished support Undo toast and Cmd
   });
 });
 
-test('triage banner opens the in-place Inbox Triage modal with deterministic rules, AI toggle, and manual Organize now with Undo', async () => {
+test('triage banner opens the in-place Inbox Triage modal with deterministic rules, AI toggle, and unions stale + fresh untagged rows with Undo', async () => {
   const oldIso = new Date(Date.now() - 48 * 3_600_000).toISOString();
+  const freshIso = new Date(Date.now() - 10 * 60_000).toISOString();
   routes['GET /sessions'] = {
     sessions: [
       sess('home:main', { title: 'Home', pinned: true, lastActivity: oldIso }),
       sess('ui:stale0', { title: 'Stale 0', lastActivity: oldIso }),
-      sess('ui:stale1', { title: 'Stale 1', lastActivity: oldIso }),
+      sess('ui:fresh1', { title: 'Fresh untagged', lastActivity: freshIso }),
     ],
   };
   routes['GET /apps/automations/triage'] = { aiTriage: false };
   routes['PUT /apps/automations/triage'] = { aiTriage: true };
   routes['PATCH /sessions/ui%3Astale0'] = { key: 'ui:stale0', state: 'archived' };
-  routes['PATCH /sessions/ui%3Astale1'] = { key: 'ui:stale1', state: 'archived' };
+  routes['PATCH /sessions/ui%3Afresh1'] = { key: 'ui:fresh1', state: 'archived' };
 
   stubViewport(false);
   location.hash = '#/sessions';
@@ -274,18 +281,21 @@ test('triage banner opens the in-place Inbox Triage modal with deterministic rul
     body: JSON.stringify({ aiTriage: true }),
   }));
 
+  // Both stale and fresh untagged rows appear in Organize now, matching the banner count.
   expect(within(dlg).queryByText('Home')).toBeNull();
+  expect(within(dlg).getByLabelText(/Stale 0/)).toBeInTheDocument();
+  expect(within(dlg).getByLabelText(/Fresh untagged/)).toBeInTheDocument();
   await userEvent.click(within(dlg).getByLabelText(/Stale 0/));
   await userEvent.click(within(dlg).getByRole('button', { name: 'Archive 1' }));
 
   const status = await screen.findByRole('status');
   expect(status).toHaveTextContent('Archived 1 thread');
   expect(patchCalls('sessions/ui%3Astale0')).toHaveLength(0);
-  expect(patchCalls('sessions/ui%3Astale1').map(([, b]) => b)).toEqual([{ state: 'archived' }]);
+  expect(patchCalls('sessions/ui%3Afresh1').map(([, b]) => b)).toEqual([{ state: 'archived' }]);
 
   await userEvent.click(within(status).getByRole('button', { name: 'Undo' }));
   await waitFor(() => {
-    expect(patchCalls('sessions/ui%3Astale1').map(([, b]) => b)).toEqual([{ state: 'archived' }, { state: 'stopped' }]);
+    expect(patchCalls('sessions/ui%3Afresh1').map(([, b]) => b)).toEqual([{ state: 'archived' }, { state: 'stopped' }]);
   });
 });
 

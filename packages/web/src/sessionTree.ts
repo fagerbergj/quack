@@ -106,6 +106,21 @@ export function deliverableProgress(r: Pick<Row, 'expectedDeliverables'>): { don
   return { done, total: list.length };
 }
 
+function prDeliverableLine(list: readonly SessionDeliverable[], done: number, total: number): string | undefined {
+  if (total === 1) {
+    const status = list[0]!.status;
+    if (status === 'merged') return 'PR merged';
+    if (status === 'closed') return 'PR closed';
+    if (status === 'open') return undefined;
+    return done >= 1 ? 'All delivered' : undefined;
+  }
+  const merged = list.filter((d) => d.status === 'merged').length;
+  const open = list.filter((d) => d.status === 'open').length;
+  if (merged === total) return 'All PRs merged';
+  if (merged + open === total) return `${merged} of ${total} PRs merged`;
+  return done >= total ? 'All delivered' : `${done} of ${total} delivered`;
+}
+
 /** Crisp single-fact subtitle for rows with expected deliverables. */
 export function deliverableLine(r: Pick<Row, 'expectedDeliverables'>): string | undefined {
   const list = r.expectedDeliverables;
@@ -113,11 +128,7 @@ export function deliverableLine(r: Pick<Row, 'expectedDeliverables'>): string | 
   if (!list?.length || !p) return undefined;
   const allPr = list.every((d) => d.kind === 'github.pr');
   const hasStatus = list.some((d) => d.status !== undefined);
-  if (allPr && hasStatus) {
-    if (p.total === 1) return p.done >= 1 ? (list[0]!.status === 'merged' ? 'PR merged' : 'PR closed') : undefined;
-    const merged = list.filter((d) => d.status === 'merged').length;
-    return p.done >= p.total ? 'All PRs merged' : `${merged} of ${p.total} PRs merged`;
-  }
+  if (allPr && hasStatus) return prDeliverableLine(list, p.done, p.total);
   return p.done >= p.total ? 'All delivered' : `${p.done} of ${p.total} delivered`;
 }
 
@@ -193,12 +204,26 @@ export function effectiveLabelsOf(row: Pick<Row, 'key' | 'group' | 'labels'>, re
   return legacyFallbackLabels(row, repoMap);
 }
 
-/** Sorted distinct effective label paths across a set of rows. */
+/** Sorted distinct effective label paths across a set of rows (including legacy fallbacks, for `+ label` suggestions). */
 export function allLabelsOf(rows: readonly Pick<Row, 'key' | 'group' | 'labels'>[]): string[] {
   const repoMap = repoSegmentMap(rows);
   const set = new Set<string>();
   for (const r of rows) {
     for (const p of effectiveLabelsOf(r, repoMap)) set.add(p);
+  }
+  return [...set].sort((a, b) => a.localeCompare(b));
+}
+
+/** Sorted distinct catalog-stored label paths (and ancestor scope prefixes) from `row.labels`, excluding un-indexed fallbacks. */
+export function storedLabelsOf(rows: readonly Pick<Row, 'labels'>[]): string[] {
+  const set = new Set<string>();
+  for (const r of rows) {
+    for (const item of r.labels ?? []) {
+      const p = normalizeLabelPath(item.path);
+      if (!p) continue;
+      const parts = p.split('/');
+      for (let i = 1; i <= parts.length; i++) set.add(parts.slice(0, i).join('/'));
+    }
   }
   return [...set].sort((a, b) => a.localeCompare(b));
 }

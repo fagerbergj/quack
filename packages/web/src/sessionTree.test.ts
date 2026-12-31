@@ -16,6 +16,7 @@ import {
   rowCueOf,
   safeHttpUrl,
   staleOrganizableCount,
+  storedLabelsOf,
 } from './sessionTree.ts';
 import { sess } from './test-harness.ts';
 
@@ -190,6 +191,20 @@ test('deliverableProgress, deliverableLine, formatDeliverableRef, and rowCueOf s
   expect(deliverableLine(done)).toBe('All delivered');
   expect(look(done).line).toBe('All delivered');
 
+  expect(deliverableLine(row('ui:pr-merged', { expectedDeliverables: [{ kind: 'github.pr', status: 'merged' }] }))).toBe('PR merged');
+  expect(deliverableLine(row('ui:pr-closed', { expectedDeliverables: [{ kind: 'github.pr', status: 'closed' }] }))).toBe('PR closed');
+  expect(deliverableLine(row('ui:pr-open', { expectedDeliverables: [{ kind: 'github.pr', status: 'open' }] }))).toBeUndefined();
+  expect(deliverableLine(row('ui:pr-delivered', { expectedDeliverables: [{ kind: 'github.pr', status: 'delivered' }] }))).toBe('All delivered');
+  expect(deliverableLine(row('ui:prs-all-merged', {
+    expectedDeliverables: [{ kind: 'github.pr', status: 'merged' }, { kind: 'github.pr', status: 'merged' }],
+  }))).toBe('All PRs merged');
+  expect(deliverableLine(row('ui:prs-mixed-done', {
+    expectedDeliverables: [{ kind: 'github.pr', status: 'merged' }, { kind: 'github.pr', status: 'closed' }],
+  }))).toBe('All delivered');
+  expect(deliverableLine(row('ui:prs-mixed-partial', {
+    expectedDeliverables: [{ kind: 'github.pr', status: 'merged' }, { kind: 'github.pr', status: 'closed' }, { kind: 'github.pr', status: 'open' }],
+  }))).toBe('2 of 3 delivered');
+
   const waiting = row('ui:wait', {
     pendingAsks: 1,
     expectedDeliverables: [{ kind: 'github.pr', ref: 'fagerbergj/lintdec#1042', status: 'open' }],
@@ -221,4 +236,14 @@ test('staleOrganizableCount, normalizeLabelPath, and safeHttpUrl enforce hygiene
   expect(safeHttpUrl('javascript:alert(1)')).toBeUndefined();
   expect(safeHttpUrl('not a url')).toBeUndefined();
   expect(safeHttpUrl(undefined)).toBeUndefined();
+});
+
+test('storedLabelsOf returns only stored row.labels and ancestor prefixes, excluding legacy group/repo fallbacks', () => {
+  const rows = [
+    row('ui:legacy-group', { group: 'Web UI' }),
+    row('github:fagerbergj/lintdec#5', {}),
+    row('ui:stored', { labels: [{ path: 'quack/prs', source: 'rule' }, { path: 'home-server/ops/gpu', source: 'user' }] }),
+  ];
+  expect(storedLabelsOf(rows)).toEqual(['home-server', 'home-server/ops', 'home-server/ops/gpu', 'quack', 'quack/prs']);
+  expect(storedLabelsOf([row('ui:legacy-group', { group: 'Web UI' })])).toEqual([]);
 });
