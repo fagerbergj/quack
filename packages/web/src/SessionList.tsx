@@ -297,6 +297,18 @@ function useUndoShortcut(active: boolean, runUndo: () => void) {
   }, [active, runUndo]);
 }
 
+function PrioritySections({ pinned, needs, running, selected, now, actions }: {
+  pinned: Row[]; needs: Row[]; running: Row[]; selected?: string; now: number; actions: RowActions;
+}) {
+  return (
+    <>
+      <Section name="Pinned" rows={pinned} kind="pinned" selected={selected} now={now} actions={actions} />
+      <Section name="Needs you" rows={needs} kind="needs" selected={selected} now={now} actions={actions} />
+      <Section name="Running" rows={running} kind="running" selected={selected} now={now} actions={actions} />
+    </>
+  );
+}
+
 function FlatSections({ shown, archivedView, selected, now, cap, actions }: {
   shown: Row[]; archivedView: boolean; selected?: string; now: number; cap?: number; actions: RowActions;
 }) {
@@ -307,34 +319,70 @@ function FlatSections({ shown, archivedView, selected, now, cap, actions }: {
   const g = group(shown.filter((r) => !r.pinned));
   return (
     <>
-      <Section name="Pinned" rows={pinned} kind="pinned" selected={selected} now={now} actions={actions} />
-      <Section name="Needs you" rows={g.needs} kind="needs" selected={selected} now={now} actions={actions} />
-      <Section name="Running" rows={g.running} kind="running" selected={selected} now={now} actions={actions} />
+      <PrioritySections pinned={pinned} needs={g.needs} running={g.running} selected={selected} now={now} actions={actions} />
       <Section name="Recent" rows={g.recent} kind="recent" selected={selected} now={now} cap={cap} actions={actions} />
     </>
   );
 }
 
-export function SessionList({ rows, selected, error, now, onChanged }: {
-  rows: Row[] | undefined; selected?: string; error: string; now: number; onChanged?: () => void;
+function TreeSections({ shown, collapsed, onToggle, selected, now, cap, actions, onArchiveBranch }: {
+  shown: Row[]; collapsed: Set<string>; onToggle: (id: string) => void; selected?: string; now: number; cap?: number;
+  actions: RowActions; onArchiveBranch: (branch: TreeBranch, targets: Row[]) => void;
 }) {
-  const [text, setText] = useState('');
-  const [values, setValues] = useState<FilterValues>({});
-  const [collapsed, setCollapsed] = useState<Set<string>>(readCollapsed);
-  const [organizeDismissed, setOrganizeDismissed] = useState(false);
+  const tree = buildSessionTree(shown);
+  return (
+    <>
+      <PrioritySections pinned={tree.pinned} needs={tree.needs} running={tree.running} selected={selected} now={now} actions={actions} />
+      {tree.branches.map((b) => (
+        <BranchSection
+          key={b.id}
+          branch={b}
+          open={!collapsed.has(b.id)}
+          onToggle={onToggle}
+          selected={selected}
+          now={now}
+          cap={cap}
+          actions={actions}
+          onArchiveBranch={onArchiveBranch}
+        />
+      ))}
+    </>
+  );
+}
+
+function OrgDialogs({ dialog, existingGroups, onClose, onGroupSave, onTicketSave }: {
+  dialog: OrgDialog;
+  existingGroups: string[];
+  onClose: () => void;
+  onGroupSave: (row: Row, nextGroup: string | null) => Promise<void>;
+  onTicketSave: (row: Row, patch: Parameters<typeof updateSessionMetadata>[1]) => Promise<void>;
+}) {
+  if (!dialog) return null;
+  if (dialog.kind === 'group') {
+    return (
+      <GroupDialog
+        current={dialog.row.group}
+        existing={existingGroups}
+        onClose={onClose}
+        save={(nextGroup) => onGroupSave(dialog.row, nextGroup)}
+      />
+    );
+  }
+  return (
+    <TicketDeliverablesDialog
+      ticket={dialog.row.ticket}
+      expectedDeliverables={dialog.row.expectedDeliverables}
+      onClose={onClose}
+      save={(patch) => onTicketSave(dialog.row, patch)}
+    />
+  );
+}
+
+function useSessionListActions(onChanged?: () => void) {
   const [organizing, setOrganizing] = useState(false);
   const [actionError, setActionError] = useState('');
   const [dialog, setDialog] = useState<OrgDialog>(null);
   const [undo, setUndo] = useState<UndoEntry | null>(null);
-
-  const q = sessionQuery(text, values);
-  // The default view is the workspace's own rows; a search or server filter asks the server again on each workspace refresh.
-  const plain = q === DEFAULT_Q;
-  const { data: found, error: listError } = useLoad(() => (plain ? Promise.resolve(undefined) : loadRows(q)), [q, rows], undefined);
-  const activeRows = rows?.filter((r) => r.state !== 'archived');
-  const shown = plain ? activeRows : found;
-  const archivedView = values.view === 'archived';
-  const treeMode = values.layout !== 'recent' && !archivedView && !text.trim() && !values.group;
 
   const pushUndo = useCallback((message: string, revert: () => Promise<unknown>) => {
     setUndo({ id: Date.now() + Math.random(), message, revert });
@@ -349,42 +397,49 @@ export function SessionList({ rows, selected, error, now, onChanged }: {
 
   useUndoShortcut(Boolean(undo), runUndo);
 
-  const toggleBranch = (id: string) => {
-    setCollapsed((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      writeCollapsed(next);
-      return next;
-    });
+  const runMutation = (work: Promise<unknown>, message: string, revert: () => Promise<unknown>) => {
+    void work.then(() => { setActionError(''); onChanged?.(); pushUndo(message, revert); }, (e) => setActionError(errMsg(e)));
   };
 
   const handlePin = (r: Row) => {
     const nextPinned = !r.pinned;
-    void updateSessionMetadata(r.key, { pinned: nextPinned }).then(() => {
-      setActionError('');
-      onChanged?.();
-      pushUndo(`${nextPinned ? 'Pinned' : 'Unpinned'} ${titleOf(r)}`, () => updateSessionMetadata(r.key, { pinned: !nextPinned }));
-    }, (e) => setActionError(errMsg(e)));
+    runMutation(
+      updateSessionMetadata(r.key, { pinned: nextPinned }),
+      `${nextPinned ? 'Pinned' : 'Unpinned'} ${titleOf(r)}`,
+      () => updateSessionMetadata(r.key, { pinned: !nextPinned }),
+    );
   };
 
   const handleArchive = (r: Row) => {
     const nextArchived = r.state !== 'archived';
-    void archiveSession(r.key, nextArchived).then(() => {
-      setActionError('');
-      onChanged?.();
-      pushUndo(`${nextArchived ? 'Archived' : 'Restored'} ${titleOf(r)}`, () => archiveSession(r.key, !nextArchived));
-    }, (e) => setActionError(errMsg(e)));
+    runMutation(
+      archiveSession(r.key, nextArchived),
+      `${nextArchived ? 'Archived' : 'Restored'} ${titleOf(r)}`,
+      () => archiveSession(r.key, !nextArchived),
+    );
   };
 
   const handleArchiveBranch = (branch: TreeBranch, targets: Row[]) => {
     const keys = targets.map((r) => r.key);
-    void Promise.all(keys.map((k) => archiveSession(k, true))).then(() => {
+    runMutation(
+      Promise.all(keys.map((k) => archiveSession(k, true))),
+      `Archived ${keys.length} in ${branch.name}`,
+      () => Promise.all(keys.map((k) => archiveSession(k, false))),
+    );
+  };
+
+  const handleGroupSave = (row: Row, nextGroup: string | null) => {
+    const prev = row.group ?? null;
+    const label = titleOf(row);
+    return updateSessionMetadata(row.key, { group: nextGroup }).then(() => {
       setActionError('');
       onChanged?.();
-      pushUndo(`Archived ${keys.length} in ${branch.name}`, () => Promise.all(keys.map((k) => archiveSession(k, false))));
-    }, (e) => setActionError(errMsg(e)));
+      pushUndo(nextGroup ? `Moved ${label} to ${nextGroup}` : `Removed ${label} from group`, () => updateSessionMetadata(row.key, { group: prev }));
+    });
   };
+
+  const handleTicketSave = (row: Row, patch: Parameters<typeof updateSessionMetadata>[1]) =>
+    updateSessionMetadata(row.key, patch).then(() => { setActionError(''); onChanged?.(); });
 
   const handleOrganize = () => {
     setOrganizing(true);
@@ -406,79 +461,98 @@ export function SessionList({ rows, selected, error, now, onChanged }: {
     onArchive: handleArchive,
   };
 
-  const tree = treeMode ? buildSessionTree(shown ?? []) : null;
-  const staleCount = !archivedView && !organizeDismissed && activeRows ? staleOrganizableCount(activeRows, now) : 0;
-  const existingGroups = customGroupsOf(rows ?? []);
+  return { organizing, actionError, dialog, setDialog, undo, setUndo, runUndo, actions, handleArchiveBranch, handleGroupSave, handleTicketSave, handleOrganize };
+}
+
+function EmptyHint({ rows, shown }: { rows: Row[] | undefined; shown: Row[] | undefined }) {
+  if (rows?.length === 0) return <p className="px-4 pt-3 text-[13px] text-muted">No sessions yet.</p>;
+  if (rows && rows.length > 0 && shown?.length === 0) return <p className="px-4 pt-3 text-[13px] text-muted">No sessions match.</p>;
+  return null;
+}
+
+function useCollapsedBranches() {
+  const [collapsed, setCollapsed] = useState<Set<string>>(readCollapsed);
+  const toggleBranch = (id: string) => {
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      writeCollapsed(next);
+      return next;
+    });
+  };
+  return { collapsed, toggleBranch };
+}
+
+function useSessionView(rows: Row[] | undefined, text: string, values: FilterValues) {
+  const q = sessionQuery(text, values);
+  // The default view is the workspace's own rows; a search or server filter asks the server again on each workspace refresh.
+  const plain = q === DEFAULT_Q;
+  const { data: found, error: listError } = useLoad(() => (plain ? Promise.resolve(undefined) : loadRows(q)), [q, rows], undefined);
+  const activeRows = rows?.filter((r) => r.state !== 'archived');
+  const shown = plain ? activeRows : found;
+  const archivedView = values.view === 'archived';
+  const treeMode = values.layout !== 'recent' && !archivedView && !text.trim() && !values.group;
+  return { plain, listError, activeRows, shown, archivedView, treeMode };
+}
+
+export function SessionList({ rows, selected, error, now, onChanged }: {
+  rows: Row[] | undefined; selected?: string; error: string; now: number; onChanged?: () => void;
+}) {
+  const [text, setText] = useState('');
+  const [values, setValues] = useState<FilterValues>({});
+  const [organizeDismissed, setOrganizeDismissed] = useState(false);
+  const { collapsed, toggleBranch } = useCollapsedBranches();
+  const view = useSessionView(rows, text, values);
+  const org = useSessionListActions(onChanged);
+
+  const staleCount = !view.archivedView && !organizeDismissed && view.activeRows ? staleOrganizableCount(view.activeRows, now) : 0;
+  const alertText = error || view.listError || org.actionError;
+  const listCap = view.plain ? RECENT_CAP : undefined;
+  const shownRows = view.shown ?? [];
 
   return (
     <section aria-label="Sessions" className="flex min-h-0 flex-1 flex-col">
       <div className="px-4 pt-3 pb-2 lg:border-b lg:border-line lg:py-3">
         <SearchFilter label="Search sessions" text={text} onText={setText} fields={fieldsOf(rows ?? [])} values={values} onValues={setValues} />
         {staleCount >= ORGANIZE_THRESHOLD && (
-          <OrganizeBanner count={staleCount} busy={organizing} onReview={handleOrganize} onDismiss={() => setOrganizeDismissed(true)} />
+          <OrganizeBanner count={staleCount} busy={org.organizing} onReview={org.handleOrganize} onDismiss={() => setOrganizeDismissed(true)} />
         )}
       </div>
       <div className="flex-1 overflow-y-auto pb-4">
-        {(error || listError || actionError) && <p role="alert" className="px-4 pt-3 text-[13px] text-danger">{error || listError || actionError}</p>}
+        {alertText && <p role="alert" className="px-4 pt-3 text-[13px] text-danger">{alertText}</p>}
         <ListNotices />
-        {rows?.length === 0 && <p className="px-4 pt-3 text-[13px] text-muted">No sessions yet.</p>}
-        {rows && rows.length > 0 && shown?.length === 0 && <p className="px-4 pt-3 text-[13px] text-muted">No sessions match.</p>}
-        {tree ? (
-          <>
-            <Section name="Pinned" rows={tree.pinned} kind="pinned" selected={selected} now={now} actions={actions} />
-            <Section name="Needs you" rows={tree.needs} kind="needs" selected={selected} now={now} actions={actions} />
-            <Section name="Running" rows={tree.running} kind="running" selected={selected} now={now} actions={actions} />
-            {tree.branches.map((b) => (
-              <BranchSection
-                key={b.id}
-                branch={b}
-                open={!collapsed.has(b.id)}
-                onToggle={toggleBranch}
-                selected={selected}
-                now={now}
-                cap={plain ? RECENT_CAP : undefined}
-                actions={actions}
-                onArchiveBranch={handleArchiveBranch}
-              />
-            ))}
-          </>
+        <EmptyHint rows={rows} shown={view.shown} />
+        {view.treeMode ? (
+          <TreeSections
+            shown={shownRows}
+            collapsed={collapsed}
+            onToggle={toggleBranch}
+            selected={selected}
+            now={now}
+            cap={listCap}
+            actions={org.actions}
+            onArchiveBranch={org.handleArchiveBranch}
+          />
         ) : (
-          <FlatSections shown={shown ?? []} archivedView={archivedView} selected={selected} now={now} cap={plain ? RECENT_CAP : undefined} actions={actions} />
+          <FlatSections shown={shownRows} archivedView={view.archivedView} selected={selected} now={now} cap={listCap} actions={org.actions} />
         )}
       </div>
-      {dialog?.kind === 'group' && (
-        <GroupDialog
-          current={dialog.row.group}
-          existing={existingGroups}
-          onClose={() => setDialog(null)}
-          save={(nextGroup) => {
-            const prev = dialog.row.group ?? null;
-            const label = titleOf(dialog.row);
-            const key = dialog.row.key;
-            return updateSessionMetadata(key, { group: nextGroup }).then(() => {
-              setActionError('');
-              onChanged?.();
-              pushUndo(nextGroup ? `Moved ${label} to ${nextGroup}` : `Removed ${label} from group`, () => updateSessionMetadata(key, { group: prev }));
-            });
-          }}
-        />
-      )}
-      {dialog?.kind === 'ticket' && (
-        <TicketDeliverablesDialog
-          ticket={dialog.row.ticket}
-          expectedDeliverables={dialog.row.expectedDeliverables}
-          onClose={() => setDialog(null)}
-          save={(patch) => updateSessionMetadata(dialog.row.key, patch).then(() => { setActionError(''); onChanged?.(); })}
-        />
-      )}
-      {undo && (
+      <OrgDialogs
+        dialog={org.dialog}
+        existingGroups={customGroupsOf(rows ?? [])}
+        onClose={() => org.setDialog(null)}
+        onGroupSave={org.handleGroupSave}
+        onTicketSave={org.handleTicketSave}
+      />
+      {org.undo && (
         <UndoBanner
-          key={undo.id}
-          message={undo.message}
+          key={org.undo.id}
+          message={org.undo.message}
           autoDismissMs={UNDO_MS}
           autoFocus={false}
-          onUndo={runUndo}
-          onDismiss={() => setUndo(null)}
+          onUndo={org.runUndo}
+          onDismiss={() => org.setUndo(null)}
         />
       )}
     </section>

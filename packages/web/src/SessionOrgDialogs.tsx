@@ -60,22 +60,28 @@ export function GroupDialog({ current, existing, save, onClose }: {
   );
 }
 
+export function DeliverableStatusDot({ delivered }: { delivered: boolean }) {
+  return (
+    <span
+      aria-label={delivered ? 'Delivered' : 'Pending'}
+      className={`grid h-4 w-4 flex-none place-items-center rounded-full ${delivered ? 'bg-success-bg text-success' : 'border border-line-strong text-muted'}`}
+    >
+      {delivered && (
+        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M5 12.5l4.5 4.5L19 7.5" />
+        </svg>
+      )}
+    </span>
+  );
+}
+
 function DeliverableRows({ items, onRemove }: { items: SessionDeliverable[]; onRemove: (index: number) => void }) {
   if (!items.length) return null;
   return (
     <ul className="m-0 flex list-none flex-col gap-1 p-0">
       {items.map((item, i) => (
         <li key={`${item.kind}-${i}`} className="flex items-center gap-2 rounded-lg border border-line bg-soft px-2.5 py-1.5 text-xs">
-          <span
-            aria-label={item.deliveredAt ? 'Delivered' : 'Pending'}
-            className={`grid h-4 w-4 flex-none place-items-center rounded-full ${item.deliveredAt ? 'bg-success-bg text-success' : 'border border-line-strong text-muted'}`}
-          >
-            {item.deliveredAt && (
-              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M5 12.5l4.5 4.5L19 7.5" />
-              </svg>
-            )}
-          </span>
+          <DeliverableStatusDot delivered={Boolean(item.deliveredAt)} />
           <span className="min-w-0 flex-1 truncate font-mono text-ink">{item.kind}</span>
           <span className="text-[11px] text-muted">{item.deliveredAt ? 'Delivered' : 'Pending'}</span>
           <button

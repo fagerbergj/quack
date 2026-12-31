@@ -5,6 +5,7 @@ import { byVerdict, delivered, versionOf, type MarkOf } from './delivered.ts';
 import { describe } from './Needs.tsx';
 import { compact, needId, spendLabel } from './sessions.ts';
 import { deliverableLine, safeHttpUrl } from './sessionTree.ts';
+import { DeliverableStatusDot } from './SessionOrgDialogs.tsx';
 import { SpendChip } from './SpendChip.tsx';
 import { Dialog } from './Dialog.tsx';
 import { useLoad } from './useLoad.ts';
@@ -131,16 +132,7 @@ function Tracking({ ticket, expectedDeliverables }: { ticket?: SessionTicket; ex
             <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
               {expectedDeliverables!.map((item, i) => (
                 <li key={`${item.kind}-${i}`} className="flex items-center gap-2 text-[13px]">
-                  <span
-                    aria-label={item.deliveredAt ? 'Delivered' : 'Pending'}
-                    className={`grid h-4 w-4 flex-none place-items-center rounded-full ${item.deliveredAt ? 'bg-success-bg text-success' : 'border border-line-strong text-muted'}`}
-                  >
-                    {item.deliveredAt && (
-                      <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                        <path d="M5 12.5l4.5 4.5L19 7.5" />
-                      </svg>
-                    )}
-                  </span>
+                  <DeliverableStatusDot delivered={Boolean(item.deliveredAt)} />
                   <span className="min-w-0 flex-1 truncate font-mono text-xs text-ink">{item.kind}</span>
                   <span className="text-xs text-muted">{item.deliveredAt ? 'Delivered' : 'Pending'}</span>
                 </li>
