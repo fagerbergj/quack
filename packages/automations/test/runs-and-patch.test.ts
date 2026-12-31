@@ -193,7 +193,8 @@ test('manifest pages allowlist exposes GET /runs, GET /state, POST /pause, POST 
   const allows = (method: string, path: string) =>
     Boolean(manifest.pages?.some((r) => r.method === method && (typeof r.path === 'string' ? r.path === path : r.path.test(path))));
   for (const [m, p, want] of [
-    ['GET', '/runs', true], ['GET', '/state', true], ['POST', '/pause', true], ['POST', '/resume', true],
+    ['GET', '/runs', true], ['GET', '/pending', true], ['DELETE', '/pending/x', true],
+    ['GET', '/state', true], ['POST', '/pause', true], ['POST', '/resume', true],
     ['GET', '/daily', true], ['PATCH', '/daily', true],
     ['GET', '/mcp', false], ['GET', '/events', false], ['PATCH', '/mcp', false], ['POST', '/events', false],
   ] as const) {
@@ -281,4 +282,98 @@ test('event trigger runs persist their rendered title so history never leaks raw
   await svc.dispatchEvent('', ev('github.pr.labeled', { label: 'quack:review', fullRepo: 'fagerbergj/quack', number: 2816, title: 'Move design lint' }, { id: 'gh-1', at: Date.parse('2026-01-01T08:05:00Z') }));
   const res = await api<{ runs: RunItem[] }>('GET', '/runs');
   assert.deepEqual([res.status, res.json.runs[0]?.title], [200, 'Review fagerbergj/quack#2816: Move design lint']);
+});
+
+type PendingView = {
+  id: string;
+  triggerId: string;
+  sessionKey: string;
+  kind: 'action' | 'session';
+  title: string;
+  detail: string;
+  at: string;
+  expiresAt: string | null;
+};
+
+test('GET /pending lists queued triggers with pendingCount on GET / and DELETE /pending/:id drops them and updates run history', async () => {
+  let clock = new Date('2026-01-01T08:00:00Z');
+  const { svc, api } = h.start({ now: () => clock });
+
+  await api('PUT', `/${encodeURIComponent('sdlc/pr-review')}`, {
+    agent: 'quack',
+    on: { event: 'github.pr.labeled', match: { label: 'quack:review' } },
+    sessionKey: 'github:{{fullRepo}}#{{number}}',
+    title: 'Review {{fullRepo}}#{{number}}',
+    input: 'Review PR',
+  });
+  await api('PUT', `/${encodeURIComponent('sdlc/auto-merge')}`, {
+    action: 'github.merge_pull_request',
+    on: { event: 'github.pr.approved' },
+    title: 'Auto-merge PR',
+    params: { pr: '{{data.pr}}' },
+  });
+
+  const before = await api<{ pendingCount: number }>('GET', '/');
+  assert.deepEqual([before.status, before.json.pendingCount], [200, 0]);
+
+  await api('POST', '/pause');
+  clock = new Date('2026-01-01T09:00:00Z');
+  await svc.dispatchEvent('src', ev('github.pr.labeled', { label: 'quack:review', fullRepo: 'acme/app', number: 42 }, { id: 'ev-sess', at: +clock }));
+  clock = new Date('2026-01-01T09:05:00Z');
+  await svc.dispatchEvent('src', ev('github.pr.approved', { pr: 42 }, { seq: 2, id: 'ev-act', at: +clock }));
+
+  const listed = await api<{ pendingCount: number }>('GET', '/');
+  assert.deepEqual([listed.status, listed.json.pendingCount], [200, 2]);
+
+  const pending = await api<{ pending: PendingView[] }>('GET', '/pending');
+  assert.equal(pending.status, 200);
+  assert.deepEqual(pending.json.pending, [
+    {
+      id: 'sdlc/pr-review:ev-sess',
+      triggerId: 'sdlc/pr-review',
+      sessionKey: 'github:acme/app#42',
+      kind: 'session',
+      title: 'Review acme/app#42',
+      detail: 'quack',
+      at: '2026-01-01T09:00:00.000Z',
+      expiresAt: '2026-01-01T15:00:00.000Z',
+    },
+    {
+      id: 'sdlc/auto-merge:ev-act',
+      triggerId: 'sdlc/auto-merge',
+      sessionKey: '',
+      kind: 'action',
+      title: 'Auto-merge PR',
+      detail: 'github.merge_pull_request (github.pr.approved)',
+      at: '2026-01-01T09:05:00.000Z',
+      expiresAt: '2026-01-01T15:05:00.000Z',
+    },
+  ]);
+
+  const badMethodList = await api('POST', '/pending', {});
+  assert.deepEqual([badMethodList.status, badMethodList.allow], [405, 'GET']);
+  const badMethodItem = await api('GET', `/pending/${encodeURIComponent('sdlc/pr-review:ev-sess')}`);
+  assert.deepEqual([badMethodItem.status, badMethodItem.allow], [405, 'DELETE']);
+  const missing = await api('DELETE', '/pending/nope');
+  assert.deepEqual([missing.status, missing.type], [404, 'application/problem+json']);
+
+  clock = new Date('2026-01-01T09:10:00Z');
+  const del = await api('DELETE', `/pending/${encodeURIComponent('sdlc/pr-review:ev-sess')}`);
+  assert.equal(del.status, 204);
+
+  const afterList = await api<{ pendingCount: number }>('GET', '/');
+  assert.equal(afterList.json.pendingCount, 1);
+  const afterPending = await api<{ pending: PendingView[] }>('GET', '/pending');
+  assert.deepEqual(afterPending.json.pending.map((p) => p.id), ['sdlc/auto-merge:ev-act']);
+
+  const droppedRuns = await api<{ runs: RunItem[] }>('GET', '/runs?status=dropped');
+  assert.equal(droppedRuns.json.runs.length, 1);
+  assert.deepEqual(
+    [droppedRuns.json.runs[0]?.automationId, droppedRuns.json.runs[0]?.occurrence, droppedRuns.json.runs[0]?.detail, droppedRuns.json.runs[0]?.sessionKey, droppedRuns.json.runs[0]?.title],
+    ['sdlc/pr-review', 'ev-sess', 'dropped by user', 'github:acme/app#42', 'Review acme/app#42'],
+  );
+
+  // Deleting the same id again returns 404.
+  const delAgain = await api('DELETE', `/pending/${encodeURIComponent('sdlc/pr-review:ev-sess')}`);
+  assert.equal(delAgain.status, 404);
 });
