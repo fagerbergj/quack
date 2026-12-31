@@ -117,13 +117,14 @@ function hasIncompleteDeliverables(s: SessionWireSummary): boolean {
 
 function shouldAutoArchive(s: SessionWireSummary, nowMs: number, ephemeralIdleMs: number, deliverableGraceMs: number): boolean {
   if (s.state === 'running' || s.state === 'archived' || s.pinned === true || (s.pendingAsks ?? 0) > 0) return false;
+  if (isStandingSession(s.key) || s.group) return false;
   const lastActivityMs = Date.parse(s.lastActivity);
   const completedAt = allDeliverablesCompletedAt(s);
   if (completedAt !== undefined) {
     const refMs = Math.max(Number.isNaN(lastActivityMs) ? 0 : lastActivityMs, completedAt);
     return nowMs - refMs >= deliverableGraceMs;
   }
-  if (s.group || s.ticket || hasIncompleteDeliverables(s) || isStandingSession(s.key) || !isEphemeralSession(s.key)) return false;
+  if (s.ticket || hasIncompleteDeliverables(s) || !isEphemeralSession(s.key)) return false;
   return !Number.isNaN(lastActivityMs) && nowMs - lastActivityMs >= ephemeralIdleMs;
 }
 

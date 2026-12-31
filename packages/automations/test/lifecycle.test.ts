@@ -45,7 +45,9 @@ function makeMockDistributor(initial: MockSession[]) {
     if (m) {
       const key = decodeURIComponent(m[1]!);
       if (m[2] === '/invocations' && method === 'POST') {
-        if (!map.has(key)) map.set(key, { key, state: 'running', pinned: false, pendingAsks: 0, lastActivity: '2026-12-12T00:00:00.000Z' });
+        const existing = map.get(key);
+        if (existing?.state === 'running') return jsonRes({ detail: 'session is busy' }, 409);
+        if (!existing) map.set(key, { key, state: 'running', pinned: false, pendingAsks: 0, lastActivity: '2026-12-12T00:00:00.000Z' });
         return jsonRes({}, 202);
       }
       const row = map.get(key);
@@ -118,9 +120,10 @@ test('github.issue.closed archives ticket-linked and legacy impl sessions (respe
   assert.equal(mock.map.get('impl:acme/app#42')?.state, 'stopped');
 });
 
-test('github.issue.* event trigger best-effort attaches ticket ref/url without overwriting an existing ticket', async () => {
+test('github.issue.* event trigger best-effort attaches ticket ref/url on fired and busy-queued triggers without overwriting an existing ticket', async () => {
   const mock = makeMockDistributor([
     { key: 'impl:acme/app#20', state: 'idle', pinned: false, pendingAsks: 0, lastActivity: '2026-12-10T00:00:00Z', ticket: { ref: 'ticket:PROJ-9' } },
+    { key: 'impl:acme/app#30', state: 'running', pinned: false, pendingAsks: 0, lastActivity: '2026-12-10T00:00:00Z' },
   ]);
   const { svc } = h.start({
     fetch: mock.doFetch,
@@ -139,6 +142,11 @@ test('github.issue.* event trigger best-effort attaches ticket ref/url without o
 
   await svc.dispatchEvent('', ev('github.issue.labeled', { fullRepo: 'acme/app', number: 20, label: 'quack:implement', url: 'https://github.com/acme/app/issues/20' }, { id: 'iss-lbl-20' }));
   assert.deepEqual(mock.map.get('impl:acme/app#20')?.ticket, { ref: 'ticket:PROJ-9' }, 'existing ticket is preserved');
+
+  // Busy target session queues the trigger, and still receives ticket linkage immediately.
+  const queued = await svc.dispatchEvent('', ev('github.issue.labeled', { fullRepo: 'acme/app', number: 30, label: 'quack:implement', url: 'https://github.com/acme/app/issues/30' }, { id: 'iss-lbl-30' }));
+  assert.equal(queued.queued, 1);
+  assert.deepEqual(mock.map.get('impl:acme/app#30')?.ticket, { ref: 'github.issue:acme/app#30', url: 'https://github.com/acme/app/issues/30' });
 });
 
 test('sweepAutoArchive archives completed deliverables past grace and idle ephemeral sessions while sparing standing, pinned, grouped, ticketed, and active threads', async () => {
@@ -157,8 +165,9 @@ test('sweepAutoArchive archives completed deliverables past grace and idle ephem
     { key: 'homelab:alerts:disk', state: 'stopped', pinned: false, pendingAsks: 0, lastActivity: '2026-12-10T00:00:00.000Z' },
     // Path B: ephemeral under 48h -> keep
     { key: 'github:acme/app#100', state: 'idle', pinned: false, pendingAsks: 0, lastActivity: '2026-12-14T12:00:00.000Z' },
-    // Protected by group, ticket, pinned, or standing prefix -> keep
+    // Protected by group, ticket, pinned, or standing prefix (including with completed deliverables) -> keep
     { key: 'github:acme/app#grouped', state: 'idle', pinned: false, group: 'Release', pendingAsks: 0, lastActivity: '2026-12-01T00:00:00.000Z' },
+    { key: 'custom:grouped-done', state: 'idle', pinned: false, group: 'Release', pendingAsks: 0, lastActivity: '2026-12-01T00:00:00.000Z', expectedDeliverables: [{ kind: 'github.pr', deliveredAt: '2026-12-01T00:00:00.000Z' }] },
     { key: 'github:acme/app#ticketed', state: 'idle', pinned: false, ticket: { ref: 'ticket:OPS-1' }, pendingAsks: 0, lastActivity: '2026-12-01T00:00:00.000Z' },
     { key: 'github:acme/app#pinned', state: 'idle', pinned: true, pendingAsks: 0, lastActivity: '2026-12-01T00:00:00.000Z' },
     { key: 'home:main', state: 'stopped', pinned: false, pendingAsks: 0, lastActivity: '2026-12-01T00:00:00.000Z' },
@@ -166,7 +175,7 @@ test('sweepAutoArchive archives completed deliverables past grace and idle ephem
     { key: 'inbox:triage', state: 'stopped', pinned: false, pendingAsks: 0, lastActivity: '2026-12-01T00:00:00.000Z' },
     { key: 'news:daily', state: 'stopped', pinned: false, pendingAsks: 0, lastActivity: '2026-12-01T00:00:00.000Z' },
     { key: 'homelab:updates', state: 'stopped', pinned: false, pendingAsks: 0, lastActivity: '2026-12-01T00:00:00.000Z' },
-    { key: 'test-audit:acme/app', state: 'stopped', pinned: false, pendingAsks: 0, lastActivity: '2026-12-01T00:00:00.000Z' },
+    { key: 'test-audit:acme/app', state: 'stopped', pinned: false, pendingAsks: 0, lastActivity: '2026-12-01T00:00:00.000Z', expectedDeliverables: [{ kind: 'github.pr', deliveredAt: '2026-12-01T00:00:00.000Z' }] },
     { key: 'doc-audit:acme/app', state: 'stopped', pinned: false, pendingAsks: 0, lastActivity: '2026-12-01T00:00:00.000Z' },
     { key: 'code-hygiene:acme/app', state: 'stopped', pinned: false, pendingAsks: 0, lastActivity: '2026-12-01T00:00:00.000Z' },
     { key: 'maint:deps', state: 'stopped', pinned: false, pendingAsks: 0, lastActivity: '2026-12-01T00:00:00.000Z' },

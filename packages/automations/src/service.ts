@@ -211,25 +211,26 @@ export function createAutomationsService(config: ServiceConfig): App & {
     for (const item of store.pendingForSession(sessionKey)) await deliverPending(item);
   };
 
-  async function submitOrQueueTrigger(s: Automation, submission: SessionSubmission, dedupeKey: string, roundKey: string | undefined, out: EventDispatchResult): Promise<boolean> {
+  async function submitOrQueueTrigger(s: Automation, submission: SessionSubmission, dedupeKey: string, roundKey: string | undefined, out: EventDispatchResult): Promise<'fired' | 'queued' | 'dropped'> {
     const { res, durationMs } = await timedSubmit(submission);
     const atIso = now().toISOString();
     if (res?.ok) {
       store.recordRun(s.id, dedupeKey, 'fired', atIso, { sessionKey: submission.key, title: submission.title, durationMs });
       if (roundKey) store.incrementRound(s.id, roundKey, atIso);
       out.fired++;
-      return true;
+      return 'fired';
     }
     const busy = !res || res.status >= 500 || (await isRetryableConflict(res));
     if (busy && (s.whenBusy ?? 'queue') === 'queue') {
       store.enqueuePending(`${s.id}:${dedupeKey}`, s.id, submission.key, { submission, dedupeKey, ...(roundKey && { roundKey }) }, atIso);
       store.recordRun(s.id, dedupeKey, 'queued', atIso, { sessionKey: submission.key, title: submission.title, detail: 'queued while session busy', durationMs });
       out.queued++;
+      return 'queued';
     } else if (busy && s.whenBusy === 'drop') {
       store.recordRun(s.id, dedupeKey, 'dropped', atIso, { sessionKey: submission.key, title: submission.title, detail: 'session busy', durationMs });
       out.dropped++;
     }
-    return false;
+    return 'dropped';
   }
 
   async function checkSessionGate(s: Automation, targetKey: string, dedupeKey: string, out: EventDispatchResult, paused: boolean): Promise<boolean> {
@@ -319,8 +320,8 @@ export function createAutomationsService(config: ServiceConfig): App & {
     if (roundKey === false) return;
     const submission = buildTriggerSubmission(s, targetKey, dedupeKey, scopedVars, event.trust);
     if (paused) return enqueuePausedTrigger(s, submission.key, dedupeKey, { submission, dedupeKey, ...(roundKey && { roundKey }) }, out, { sessionKey: submission.key, title: submission.title });
-    const fired = await submitOrQueueTrigger(s, submission, dedupeKey, roundKey, out);
-    if (fired) await attachIssueTicket(sessionClient, submission.key, event);
+    const outcome = await submitOrQueueTrigger(s, submission, dedupeKey, roundKey, out);
+    if (outcome === 'fired' || outcome === 'queued') await attachIssueTicket(sessionClient, submission.key, event);
   }
 
   function autoLinkDeliveredPr(session: string, event: LoopEvent) {
@@ -341,6 +342,7 @@ export function createAutomationsService(config: ServiceConfig): App & {
 
   async function dispatchEventInner(session: string, event: LoopEvent): Promise<EventDispatchResult> {
     autoLinkDeliveredPr(session, event);
+    // Passive catalog state sync (no agent runs); intentionally stays active while automations are paused.
     await syncIssueTicketLifecycle(sessionClient, event).catch((err) => console.error(`automations: issue sync failed on ${event.type}: ${(err as Error).message}`));
     const paused = store.getPauseState().paused;
     if (!paused && event.type === 'run.ended' && session) await drainPending(session);
