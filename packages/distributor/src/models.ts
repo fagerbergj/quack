@@ -5,7 +5,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { isModelRef } from '@quack/catalog';
 import { isPermissionsMode, principalName, sendProblem, serviceHttp, type PermissionsMode, type Principal } from '@quack/sdk';
-import { availableModels, DEFAULT_PERMISSIONS_FILE, discoverModels, MODEL_FILE, PERMISSIONS_FILE, resolveModel, type DeploymentConfig } from '@quack/session';
+import { availableModels, DEFAULT_PERMISSIONS_FILE, discoverModels, findTranscriptionModel, MODEL_FILE, PERMISSIONS_FILE, providerEnv, resolveModel, type DeploymentConfig } from '@quack/session';
 import { sessionDirName } from './process-driver.ts';
 import { inTurn } from './session-io.ts';
 
@@ -19,6 +19,9 @@ const FAILED_TTL_MS = 5_000;
 
 /** One model a session may run, as provider/model with the limits its provider states or the deployment writes; no `contextWindow` when neither states one. */
 export type ModelInfo = { name: string; contextWindow?: number; images?: boolean; reasoning?: boolean };
+
+/** Discovered speech-to-text endpoint and model resolved from provider `/models` metadata. */
+export type TranscriptionTarget = { providerId: string; baseUrl: string; model: string; apiKey?: string };
 
 export type SessionModels = ReturnType<typeof sessionModels>;
 
@@ -58,22 +61,33 @@ export function sessionModels(opts: { dataDir: string; deployment: DeploymentCon
       cachedSettings = undefined;
     });
   // Callers within the TTL share one discovery, one in flight included; discovery never rejects, a failing provider falls back instead.
-  let cached: { at: number; failed?: boolean; value: Promise<DeploymentConfig> } | undefined;
+  type DiscoveryResult = { deployment: DeploymentConfig; transcription?: { providerId: string; model: string } };
+  let cached: { at: number; failed?: boolean; value: Promise<DiscoveryResult> } | undefined;
   const discovered = () => {
     if (cached && now() - cached.at < (cached.failed ? FAILED_TTL_MS : DISCOVERY_TTL_MS)) return cached.value;
-    const round: NonNullable<typeof cached> = { at: now(), value: Promise.resolve(currentDeployment) };
+    const snap = currentDeployment;
+    const round: NonNullable<typeof cached> = { at: now(), value: Promise.resolve({ deployment: snap }) };
     const fetchFn = opts.fetch ?? fetch;
     const watched = (async (...args: Parameters<typeof fetch>) => {
       const res = await fetchFn(...args).catch((err: unknown) => { round.failed = true; throw err; });
       round.failed ||= !res.ok;
       return res;
     }) as typeof fetch;
-    round.value = discoverModels(currentDeployment, watched, undefined, opts.getEnv?.() ?? process.env);
+    const asrByProvider = new Map<string, string>();
+    const onListed = (providerId: string, body: unknown) => {
+      const id = findTranscriptionModel(body);
+      if (id) asrByProvider.set(providerId, id);
+    };
+    round.value = discoverModels(snap, watched, undefined, opts.getEnv?.() ?? process.env, onListed).then((deployment) => {
+      const providerId = Object.keys(snap.providers).find((id) => asrByProvider.has(id));
+      const transcription = providerId ? { providerId, model: asrByProvider.get(providerId)! } : undefined;
+      return { deployment, transcription };
+    });
     return (cached = round).value;
   };
   // A refusal names what is available, so the caller can correct it.
   async function refusal(model: string): Promise<string | undefined> {
-    const names = availableModels(await discovered()).map((m) => m.name);
+    const names = availableModels((await discovered()).deployment).map((m) => m.name);
     return names.includes(model) ? undefined : `model ${model} is not available; available: ${names.join(', ') || 'none'}`;
   }
   return {
@@ -84,15 +98,25 @@ export function sessionModels(opts: { dataDir: string; deployment: DeploymentCon
       cached = undefined;
     },
     /** Every available model, and the default a session runs when neither it nor its agent names one. */
-    async list(): Promise<{ models: ModelInfo[]; defaultModel?: string }> {
-      const resolved = await discovered();
+    async list(): Promise<{ models: ModelInfo[]; defaultModel?: string; transcription?: boolean }> {
+      const { deployment: resolved, transcription } = await discovered();
       const fallback = resolveModel(undefined, resolved, { default: (await settings()).defaultModel });
       const models = availableModels(resolved).map(({ name, contextWindow, images, reasoning }) => ({ name, ...(contextWindow && { contextWindow }), ...(images && { images }), ...(reasoning && { reasoning }) }));
-      return { models, ...(typeof fallback === 'string' && { defaultModel: fallback }) };
+      return { models, ...(typeof fallback === 'string' && { defaultModel: fallback }), ...(transcription && { transcription: true }) };
+    },
+    /** First discovered speech-to-text provider target, or undefined when no provider advertises an ASR model. */
+    async transcriptionTarget(): Promise<TranscriptionTarget | undefined> {
+      const { transcription } = await discovered();
+      if (!transcription) return undefined;
+      const p = currentDeployment.providers[transcription.providerId];
+      if (!p) return undefined;
+      const env = opts.getEnv?.() ?? process.env;
+      const apiKey = env[providerEnv({ providers: { [transcription.providerId]: p } })[0]]?.trim() || undefined;
+      return { providerId: transcription.providerId, baseUrl: p.baseUrl, model: transcription.model, ...(apiKey && { apiKey }) };
     },
     /** The model a session's next run resolves to, as the runtime resolves it from the same inputs. */
     async resolved(pick: string | undefined, agentModel: string | undefined): Promise<string | undefined> {
-      const model = resolveModel(agentModel, await discovered(), { session: pick, default: (await settings()).defaultModel });
+      const model = resolveModel(agentModel, (await discovered()).deployment, { session: pick, default: (await settings()).defaultModel });
       return typeof model === 'string' ? model : undefined;
     },
     /** Sets the Settings default (null clears it); a string is why the model is refused. */

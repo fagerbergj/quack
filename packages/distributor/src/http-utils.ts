@@ -82,7 +82,7 @@ async function serveStatic(root: string, pathname: string, req: IncomingMessage,
 export async function serveWeb(root: string | undefined, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
   if (!root || req.method !== 'GET') return false;
   const { pathname } = new URL(req.url ?? '', 'http://distributor');
-  return !/^\/(sessions|agents|workflows|version|models|settings|config|extensions)(\/|$)/.test(pathname) && serveStatic(root, pathname, req, res);
+  return !/^\/(sessions|agents|workflows|version|models|settings|config|extensions|transcribe)(\/|$)/.test(pathname) && serveStatic(root, pathname, req, res);
 }
 
 function parseTrustParam(raw: string | null): TrustLevel | undefined {

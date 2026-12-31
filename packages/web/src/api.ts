@@ -191,8 +191,19 @@ function coalesce<T>(key: string, run: () => Promise<T>): Promise<T> {
   return p;
 }
 
-/** The available models, and `defaultModel`, what a session runs when neither it nor its agent names one. */
-export const listModels = () => coalesce('models', async () => json<{ models: ModelInfo[]; defaultModel?: string }>(await apiFetch('models')));
+/** The available models, `defaultModel`, and whether a speech-to-text model is available for voice input. */
+export const listModels = () => coalesce('models', async () => json<{ models: ModelInfo[]; defaultModel?: string; transcription?: boolean }>(await apiFetch('models')));
+
+/** Transcribes a recorded WAV/MP3/FLAC audio clip via the distributor's speech-to-text proxy. */
+export async function transcribeAudio(audio: Blob, signal?: AbortSignal): Promise<string> {
+  const res = await apiFetch('transcribe', {
+    method: 'POST',
+    headers: { 'content-type': audio.type || 'audio/wav' },
+    body: audio,
+    signal,
+  });
+  return (await json<{ text: string }>(res)).text;
+}
 /** How a session handles gated tool approvals. */
 export type PermissionsMode = 'ask' | 'auto';
 /** The session's own pick (`model`, absent when it has none) and the model its next run resolves to, plus permissions mode. */

@@ -9,6 +9,7 @@ import { PasteTray } from './PasteTray.tsx';
 import { pendingInput } from './sessions.ts';
 import { Alert } from './ui/index.ts';
 import type { Queued, Send, SocketState, Unqueue } from './useSessionSocket.ts';
+import { appendTranscript, useVoiceInput, VoiceButton, VoiceNotice } from './VoiceInput.tsx';
 
 const chipBtn = 'focus-ring h-11 flex-none cursor-pointer rounded-[10px] border-0 bg-transparent text-[13px] lg:h-8';
 
@@ -52,7 +53,12 @@ function useSeed(sessionKey: string, state: SocketState, send: Send) {
 // The composer owns its draft, so a keystroke re-renders it alone, never the transcript.
 export const Composer = memo(function Composer({ sessionKey, state, busy, send, queued, unqueue, onStop }: { sessionKey: string; state: SocketState; busy: boolean; send: Send; queued: Queued[]; unqueue: Unqueue; onStop: () => Promise<unknown> }) {
   const { input, setInput, attach } = useSeed(sessionKey, state, send);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const paste = usePaste();
+  const voice = useVoiceInput((text) => {
+    setInput((prev) => appendTranscript(prev, text));
+    inputRef.current?.focus();
+  });
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState('');
@@ -81,12 +87,14 @@ export const Composer = memo(function Composer({ sessionKey, state, busy, send, 
       {queued.map((q) => <QueuedChip key={q.id} text={q.text} failed={q.failed} onNow={() => unqueue('steer', q.id)} onRemove={() => unqueue('withdraw', q.id)} />)}
       <PasteTray paste={paste} />
       <Pending attach={attach} />
+      <VoiceNotice voice={voice} />
       {stopError && <Alert className="pointer-events-auto">{stopError}</Alert>}
       <form onSubmit={submit} {...attach.handlers} className="focus-ring pointer-events-auto flex flex-col rounded-[26px] bg-soft py-1.5 shadow-lift ring-1 ring-line-strong transition">
         <div className="flex items-center gap-1 pr-1.5 pl-1">
           <AttachButton attach={attach} />
           <label htmlFor="steer" className="sr-only">Message</label>
-          <textarea id="steer" value={input} onChange={(e) => setInput(e.target.value)} onPaste={(e) => { paste.handlePaste(e, input, setInput); }} onKeyDown={(e) => { if (!paste.handleKeyDown(e)) composerKeyDown(e, setInput); }} rows={1} placeholder={busy ? 'Message (sends after this step)' : 'Message'} className="field-grow max-h-[220px] min-h-[40px] min-w-0 flex-1 resize-none bg-transparent px-1 py-2 text-[15px] leading-relaxed outline-none placeholder:text-muted" />
+          <textarea ref={inputRef} id="steer" value={input} onChange={(e) => setInput(e.target.value)} onPaste={(e) => { paste.handlePaste(e, input, setInput); }} onKeyDown={(e) => { if (!paste.handleKeyDown(e)) composerKeyDown(e, setInput); }} rows={1} placeholder={busy ? 'Message (sends after this step)' : 'Message'} className="field-grow max-h-[220px] min-h-[40px] min-w-0 flex-1 resize-none bg-transparent px-1 py-2 text-[15px] leading-relaxed outline-none placeholder:text-muted" />
+          <VoiceButton voice={voice} disabled={state !== 'open'} />
           {busy && empty ? (
             <button type="button" onClick={stop} disabled={state !== 'open' || stopping} aria-busy={stopping} aria-label="Stop" title={queued.length ? 'Stop this run; queued messages still send' : 'Stop this run'} className={btn}>
               <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2" /></svg>
