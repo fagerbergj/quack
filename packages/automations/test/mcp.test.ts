@@ -218,17 +218,19 @@ test('sessions_list and sessions_organize MCP tools list compact metadata and va
         { key: 'home:main', archive: true },
         { key: 'pinned:1', archive: true },
         { key: 'routine:1', archive: true },
+        { key: 'promoting:1', labels: ['quack/routines/daily'], archive: true },
         { key: 'flaky:1', archive: true },
         { key: 'malformed:1', archive: true },
         { key: 'running:1', archive: true },
       ],
     });
     assert.equal(org.isError, false);
-    assert.match(org.text, /3 applied, 6 skipped, 1 error/);
+    assert.match(org.text, /3 applied, 7 skipped, 1 error/);
     assert.match(org.text, /noop:1: skipped/);
     assert.match(org.text, /home:main: skipped \(protected standing session\)/);
     assert.match(org.text, /pinned:1: skipped \(pinned session\)/);
     assert.match(org.text, /routine:1: skipped \(protected routine session\)/);
+    assert.match(org.text, /promoting:1: skipped \(protected routine session\)/);
     assert.match(org.text, /flaky:1: skipped \(unable to verify session state\)/);
     assert.match(org.text, /malformed:1: skipped \(unable to verify session state\)/);
     assert.match(org.text, /running:1: error \(409:/);

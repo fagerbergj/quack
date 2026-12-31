@@ -300,6 +300,7 @@ export function conformance(name: string, fresh: Fresh, skip?: string | false) {
         ['sessions', 'group:"Web UI"'], ['sessions', 'group:Inf*'], ['sessions', 'pinned:true'], ['sessions', 'pinned:false'],
         ['sessions', 'snoozedUntil:>0'], ['sessions', '-snoozedUntil:>0'], ['sessions', 'ticket.ref:"github.issue:acme/app#1"'], ['sessions', String.raw`ticket.ref:github.issue\:*`],
         ['sessions', 'label:quack'], ['sessions', 'label:quack/prs'], ['sessions', '-label:quack'], ['sessions', 'label:home-server'], ['sessions', 'label:quack*'],
+        ['sessions', 'label:Quack'], ['sessions', 'label:Quack/*'], ['sessions', 'label:*PRs'], ['sessions', 'label:["Quack" TO "Quack/z"]'],
         ['sessions', 'lineup'], ['sessions', 'rotation'], ['sessions', '"matchday 3"'], ['sessions', 'mono*'], ['sessions', 'st?rters'], ['sessions', 'café'], ['sessions', 'review AND NOT pendingAsks:0'],
         ['asks', ''], ['asks', 'state:pending'], ['asks', 'type:approval'], ['asks', String.raw`session:sleeper\:*`], ['asks', 'tool:merge?pr'], ['asks', 'tool:submit*'], ['asks', 'resolvedAt:>"2026-11-01T00:00:00Z"'],
         ['asks', 'createdAt:["2026-11-01T00:00:00Z" TO "2026-11-01T00:00:00.150Z"]'], ['asks', 'starter'], ['asks', '"tired starter"'], ['asks', 'merge'], ['asks', '-state:pending'],
@@ -538,6 +539,9 @@ export function conformance(name: string, fresh: Fresh, skip?: string | false) {
 
       const queryKeys = async (q: string) => (await catalog.listSessions({ q, pageSize: 100 })).rows.map((r) => r.key).sort();
       assert.deepEqual(await queryKeys('label:quack'), ['lbl:1', 'lbl:2'], 'label:quack matches exact and descendant, NOT quack2');
+      assert.deepEqual(await queryKeys('label:Quack'), ['lbl:1', 'lbl:2'], 'label:Quack matches case-insensitively');
+      assert.deepEqual(await queryKeys('label:Quack/*'), ['lbl:2'], 'label:Quack/* prefix matches case-insensitively');
+      assert.deepEqual(await queryKeys('label:*PRs'), ['lbl:2', 'lbl:3'], 'label:*PRs wildcard matches case-insensitively');
       assert.deepEqual(await queryKeys('label:quack/prs'), ['lbl:2'], 'label:quack/prs matches only quack/prs');
       assert.deepEqual(await queryKeys('-label:quack'), ['lbl:3'], 'negated label excludes exact and descendants');
 

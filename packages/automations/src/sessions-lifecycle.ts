@@ -224,7 +224,7 @@ async function collectIssueCandidates(opts: SessionClientOpts, fullRepo: string,
 }
 
 const canAutoArchiveDeliverables = (s: SessionWireSummary) =>
-  s.state !== 'running' && s.state !== 'archived' && s.pinned !== true && (s.pendingAsks ?? 0) === 0 && !isRoutineSession(s);
+  s.state !== 'running' && s.state !== 'archived' && s.pinned !== true && !s.group && (s.pendingAsks ?? 0) === 0 && !isRoutineSession(s);
 
 const matchesDeliverable = (d: TriageDeliverable, kind: string, ref: string) =>
   d.kind === kind && (d.ref === ref || d.ref === `${kind}:${ref}`);
@@ -308,7 +308,7 @@ async function syncPrClosed(opts: SessionClientOpts, ref: string, reviewKey: str
   if (handled.has(reviewKey)) return;
   const found = await fetchSession(opts, reviewKey).catch(() => null);
   const s = found?.session;
-  if (!s || !canAutoArchiveDeliverables(s) || s.group || s.ticket || hasIncompleteDeliverables(s)) return;
+  if (!s || !canAutoArchiveDeliverables(s) || s.ticket || hasIncompleteDeliverables(s)) return;
   await patchSession(opts, reviewKey, { state: 'archived' }).catch(() => {});
 }
 
@@ -363,7 +363,11 @@ export async function syncIssueTicketLifecycle(opts: SessionClientOpts, event: L
   }
   if (event.type.startsWith('github.dependabot_alert.') || event.type === 'dependabot-alert') {
     const info = issueRefOf(event.data);
-    if (info) await applyDeterministicTriage(opts, `dependabot-alert:${info.fullRepo}#${info.number}`, event);
+    if (!info) return;
+    const alertKey = `dependabot-alert:${info.fullRepo}#${info.number}`;
+    for (const key of new Set([linkedSession, alertKey].filter((k): k is string => Boolean(k)))) {
+      await applyDeterministicTriage(opts, key, event);
+    }
   }
 }
 
@@ -545,6 +549,15 @@ function parseOrganizeItem(raw: unknown, idx: number): { key: string; patch: Rec
   return { key, patch: buildOrganizePatch(raw) };
 }
 
+function hasRoutineLabels(labels: unknown): boolean {
+  if (!Array.isArray(labels)) return false;
+  return labels.some((l) => {
+    const raw = typeof l === 'string' ? l : (isPlainObject(l) ? l.path : undefined);
+    const path = normalizeLabelPath(raw);
+    return path !== undefined && isRoutineLabelPath(path);
+  });
+}
+
 async function archiveBlockReason(opts: SessionClientOpts, key: string, patch: Record<string, unknown>): Promise<string | undefined> {
   if (patch.state !== 'archived') return undefined;
   if (isStandingSession(key)) return 'protected standing session';
@@ -552,7 +565,7 @@ async function archiveBlockReason(opts: SessionClientOpts, key: string, patch: R
   if (!found || (found.status !== 200 && found.status !== 404)) return 'unable to verify session state';
   const s = found.session;
   if (!s) return found.status === 404 ? undefined : 'unable to verify session state';
-  if (isRoutineSession(s)) return 'protected routine session';
+  if (hasRoutineLabels(patch.labels !== undefined ? patch.labels : s.labels)) return 'protected routine session';
   if (s.pinned === true && patch.pinned !== false) return 'pinned session';
   if (s.state === 'running') return 'running session';
   if ((s.pendingAsks ?? 0) > 0) return 'has pending asks';

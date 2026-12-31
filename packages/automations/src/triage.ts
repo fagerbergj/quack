@@ -19,8 +19,7 @@ const PR_URL_RE = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/i;
 
 const nonEmpty = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
 
-export const isRoutineLabelPath = (path: string): boolean =>
-  path === 'routines' || path.endsWith('/routines') || path.startsWith('routines/');
+export const isRoutineLabelPath = (path: string): boolean => path.split('/').includes('routines');
 
 export function isDeliverableResolved(d: TriageDeliverable): boolean {
   if (d.status === 'merged' || d.status === 'closed' || d.status === 'delivered') return true;
@@ -160,12 +159,11 @@ export function mergeLabels(
 }
 
 function findDeliverableIndex(list: readonly TriageDeliverable[], item: TriageDeliverable): number {
-  return list.findIndex((cur) => {
-    if (cur.kind !== item.kind) return false;
-    if (item.ref && cur.ref) return cur.ref === item.ref;
-    if (item.url && cur.url) return cur.url === item.url;
-    return !item.ref && !cur.ref;
-  });
+  const exact = list.findIndex((cur) => cur.kind === item.kind
+    && ((Boolean(item.ref) && cur.ref === item.ref) || (Boolean(item.url) && cur.url === item.url)));
+  if (exact >= 0) return exact;
+  const isBare = (d: TriageDeliverable) => !d.ref && !d.url;
+  return list.findIndex((cur) => cur.kind === item.kind && (isBare(cur) || isBare(item)));
 }
 
 /** Merges derived deliverables by (kind, ref/url) while preserving any resolved status/deliveredAt. */

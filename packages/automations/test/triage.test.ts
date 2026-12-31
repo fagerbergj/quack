@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
 import { manifest } from '../src/manifest.ts';
 import { settingsProblems } from '../src/settings.ts';
-import { deriveDeterministicTriage, mergeDeliverables, mergeLabels } from '../src/triage.ts';
+import { deriveDeterministicTriage, isRoutineLabelPath, mergeDeliverables, mergeLabels } from '../src/triage.ts';
 import {
   createAutomationsHarness, ev, makeMockSessionDistributor as makeMockDistributor,
   type MockDeliverable, type MockLabel,
@@ -78,7 +78,7 @@ test('mergeLabels preserves user/locked labels and never re-adds dismissed label
   assert.equal(second.changed, false);
 });
 
-test('mergeDeliverables deduplicates by kind+ref without downgrading resolved status', () => {
+test('mergeDeliverables deduplicates by kind+ref without downgrading resolved status and upgrades legacy bare entries in place', () => {
   const existing: MockDeliverable[] = [
     { kind: 'github.pr', ref: 'acme/quack#1', url: 'https://github.com/acme/quack/pull/1', status: 'merged', deliveredAt: '2026-12-10T00:00:00.000Z' },
   ];
@@ -89,6 +89,30 @@ test('mergeDeliverables deduplicates by kind+ref without downgrading resolved st
   const added = mergeDeliverables(existing, [{ kind: 'github.pr', ref: 'acme/quack#2', url: 'https://github.com/acme/quack/pull/2', status: 'open' }]);
   assert.equal(added.changed, true);
   assert.equal(added.deliverables.length, 2);
+
+  // Bare legacy entry upgrades in place instead of creating a duplicate that would block auto-archive.
+  const bareUpgraded = mergeDeliverables(
+    [{ kind: 'github.pr' }],
+    [{ kind: 'github.pr', ref: 'acme/quack#9', url: 'https://github.com/acme/quack/pull/9', status: 'open' }],
+  );
+  assert.equal(bareUpgraded.changed, true);
+  assert.deepEqual(bareUpgraded.deliverables, [
+    { kind: 'github.pr', ref: 'acme/quack#9', url: 'https://github.com/acme/quack/pull/9', status: 'open' },
+  ]);
+
+  // Bare derived entry does not duplicate an existing ref-bearing entry of the same kind.
+  const bareDerived = mergeDeliverables(existing, [{ kind: 'github.pr' }]);
+  assert.equal(bareDerived.changed, false);
+  assert.equal(bareDerived.deliverables.length, 1);
+});
+
+test('isRoutineLabelPath matches any path containing a routines segment', () => {
+  for (const p of ['routines', 'routines/briefing', 'quack/routines', 'quack/routines/daily', 'a/routines/b/c']) {
+    assert.equal(isRoutineLabelPath(p), true, p);
+  }
+  for (const p of ['quack/prs', 'my-routines', 'routines2/daily', 'quack/routine']) {
+    assert.equal(isRoutineLabelPath(p), false, p);
+  }
 });
 
 test('session.created and artifact.delivered trigger deterministic auto-triage while respecting user/dismissed labels', async () => {
@@ -97,7 +121,7 @@ test('session.created and artifact.delivered trigger deterministic auto-triage w
     { key: 'impl:acme/quack#9', state: 'idle', pinned: false, pendingAsks: 0, lastActivity: '2026-12-10T00:00:00Z', dismissedLabels: ['quack/issues'] },
     { key: 'work:pr', state: 'idle', pinned: false, pendingAsks: 0, lastActivity: '2026-12-10T00:00:00Z' },
   ]);
-  const { svc } = h.start({ fetch: mock.doFetch });
+  const { svc, api } = h.start({ fetch: mock.doFetch });
 
   await svc.dispatchEvent('github:acme/quack#12', ev('session.created', { agent: 'quack', createdAt: 1000 }, { id: 'c1' }));
   assert.deepEqual(mock.map.get('github:acme/quack#12')?.labels, [{ path: 'quack/reviews', source: 'rule', rule: 'session key (github PR review)' }]);
@@ -115,13 +139,17 @@ test('session.created and artifact.delivered trigger deterministic auto-triage w
     { kind: 'github.pr', ref: 'acme/quack#55', url: 'https://github.com/acme/quack/pull/55', status: 'open' },
   ]);
 
-  // Webhook PR synchronize, issue opened, and dependabot alert deterministically merge labels + deliverables onto target sessions.
+  // Webhook PR synchronize, issue opened, and dependabot alert deterministically merge labels + deliverables onto target sessions (including linked sessions).
   mock.map.set('dependabot-alert:acme/quack#7', { key: 'dependabot-alert:acme/quack#7', state: 'idle', pinned: false, pendingAsks: 0, lastActivity: '2026-12-10T00:00:00Z' });
+  mock.map.set('sec:linked-7', { key: 'sec:linked-7', state: 'idle', pinned: false, pendingAsks: 0, lastActivity: '2026-12-10T00:00:00Z' });
+  await api('PUT', '/links/alert%3Aacme%2Fquack%237', { sessionKey: 'sec:linked-7' });
   await svc.dispatchEvent('', ev('github.pr.synchronize', { fullRepo: 'acme/quack', number: 55, url: 'https://github.com/acme/quack/pull/55' }, { id: 'sync-55' }));
   await svc.dispatchEvent('', ev('github.issue.opened', { fullRepo: 'acme/quack', number: 9, url: 'https://github.com/acme/quack/issues/9' }, { id: 'open-9' }));
-  await svc.dispatchEvent('', ev('github.dependabot_alert.created', { fullRepo: 'acme/quack', number: 7, url: 'https://github.com/acme/quack/security/dependabot/7' }, { id: 'alert-7' }));
+  await svc.dispatchEvent('', ev('github.dependabot_alert.created', { fullRepo: 'acme/quack', number: 7, linkKey: 'alert:acme/quack#7', url: 'https://github.com/acme/quack/security/dependabot/7' }, { id: 'alert-7' }));
   assert.deepEqual(mock.map.get('dependabot-alert:acme/quack#7')?.labels, [{ path: 'quack/issues', source: 'rule', rule: 'session key (dependabot alert)' }]);
   assert.equal(mock.map.get('dependabot-alert:acme/quack#7')?.expectedDeliverables?.[0]?.ref, 'acme/quack#7');
+  assert.deepEqual(mock.map.get('sec:linked-7')?.labels, [{ path: 'quack/issues', source: 'rule', rule: 'event (dependabot alert)' }]);
+  assert.equal(mock.map.get('sec:linked-7')?.expectedDeliverables?.[0]?.ref, 'acme/quack#7');
 });
 
 test('multi-deliverable webhook lifecycle updates status, uniformly auto-archives when all resolve, spares routines/pinned/running, and reopens cleanly', async () => {
@@ -144,9 +172,31 @@ test('multi-deliverable webhook lifecycle updates status, uniformly auto-archive
       pinned: false,
       pendingAsks: 0,
       lastActivity: '2026-12-10T00:00:00Z',
-      labels: [{ path: 'quack/routines', source: 'rule' }],
+      labels: [{ path: 'quack/routines/daily', source: 'rule' }],
       expectedDeliverables: [
         { kind: 'github.pr', ref: 'acme/quack#11', url: 'https://github.com/acme/quack/pull/11', status: 'open' },
+      ],
+    },
+    {
+      key: 'grouped:pr',
+      state: 'idle',
+      pinned: false,
+      group: 'Release',
+      pendingAsks: 0,
+      lastActivity: '2026-12-10T00:00:00Z',
+      expectedDeliverables: [
+        { kind: 'github.pr', ref: 'acme/quack#11', url: 'https://github.com/acme/quack/pull/11', status: 'open' },
+      ],
+    },
+    {
+      key: 'grouped:issue',
+      state: 'stopped',
+      pinned: false,
+      group: 'Release',
+      pendingAsks: 0,
+      lastActivity: '2026-12-10T00:00:00Z',
+      expectedDeliverables: [
+        { kind: 'github.issue', ref: 'acme/quack#20', url: 'https://github.com/acme/quack/issues/20', status: 'open' },
       ],
     },
     {
@@ -175,7 +225,9 @@ test('multi-deliverable webhook lifecycle updates status, uniformly auto-archive
   assert.equal(mock.map.get('feat:multi')?.state, 'archived');
   assert.equal(mock.map.get('feat:multi')?.expectedDeliverables?.[1]?.status, 'closed');
   assert.equal(mock.map.get('routine:custom')?.expectedDeliverables?.[0]?.status, 'closed');
-  assert.equal(mock.map.get('routine:custom')?.state, 'idle', '*/routines labeled session is never auto-archived');
+  assert.equal(mock.map.get('routine:custom')?.state, 'idle', '*/routines/* labeled session is never auto-archived');
+  assert.equal(mock.map.get('grouped:pr')?.expectedDeliverables?.[0]?.status, 'closed');
+  assert.equal(mock.map.get('grouped:pr')?.state, 'idle', 'grouped deliverable-bearing session is spared on PR close');
 
   // Reopening PR #11 flips deliverable back to open (clearing deliveredAt) and unarchives feat:multi.
   await svc.dispatchEvent('', ev('github.pr.reopened', { fullRepo: 'acme/quack', number: 11 }, { id: 'reopen-11' }));
@@ -187,6 +239,8 @@ test('multi-deliverable webhook lifecycle updates status, uniformly auto-archive
   await svc.dispatchEvent('', ev('github.issue.closed', { fullRepo: 'acme/quack', number: 20 }, { id: 'iss-close-20', at: Date.parse('2026-12-12T12:00:00.000Z') }));
   assert.equal(mock.map.get('issue:multi')?.state, 'archived');
   assert.equal(mock.map.get('issue:multi')?.expectedDeliverables?.[0]?.status, 'closed');
+  assert.equal(mock.map.get('grouped:issue')?.expectedDeliverables?.[0]?.status, 'closed');
+  assert.equal(mock.map.get('grouped:issue')?.state, 'stopped', 'grouped deliverable-bearing session is spared on issue close');
 
   await svc.dispatchEvent('', ev('github.issue.reopened', { fullRepo: 'acme/quack', number: 20 }, { id: 'iss-reopen-20' }));
   assert.equal(mock.map.get('issue:multi')?.state, 'stopped');

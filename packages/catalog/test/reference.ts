@@ -61,11 +61,14 @@ function labelLeaf(r: Row, n: Node): boolean {
         const want = String(n.value).toLowerCase();
         return path === want || path.startsWith(`${want}/`);
       }
-      case 'prefix': return path.startsWith(String(n.value));
-      case 'wildcard': return glob(n.pattern!, path);
-      case 'compare': return { gt: path > String(n.value), gte: path >= String(n.value), lt: path < String(n.value), le: path <= String(n.value) }[n.op as 'gt']!;
-      case 'range': return (!n.from || (n.from.inclusive ? path >= String(n.from.value) : path > String(n.from.value)))
-        && (!n.to || (n.to.inclusive ? path <= String(n.to.value) : path < String(n.to.value)));
+      case 'prefix': return path.startsWith(String(n.value).toLowerCase());
+      case 'wildcard': return glob(n.pattern!.toLowerCase(), path);
+      case 'compare': {
+        const want = String(n.value).toLowerCase();
+        return { gt: path > want, gte: path >= want, lt: path < want, le: path <= want }[n.op as 'gt']!;
+      }
+      case 'range': return (!n.from || (n.from.inclusive ? path >= String(n.from.value).toLowerCase() : path > String(n.from.value).toLowerCase()))
+        && (!n.to || (n.to.inclusive ? path <= String(n.to.value).toLowerCase() : path < String(n.to.value).toLowerCase()));
     }
     return false;
   });

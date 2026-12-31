@@ -78,13 +78,27 @@ function text(d: QueryDialect, table: Table, alias: string, n: Text): Fragment {
 
 const join = (parts: Fragment[], op: 'and' | 'or'): Fragment => ({ sql: `(${parts.map((p) => p.sql).join(` ${op} `)})`, params: parts.flatMap((p) => p.params) });
 
+function lowercaseLeaf(n: Leaf): Leaf {
+  switch (n.kind) {
+    case 'match': case 'compare': return { ...n, value: String(n.value).toLowerCase() };
+    case 'prefix': return { ...n, value: n.value.toLowerCase() };
+    case 'wildcard': return { ...n, pattern: n.pattern.toLowerCase() };
+    case 'range': return {
+      ...n,
+      ...(n.from && { from: { ...n.from, value: String(n.from.value).toLowerCase() } }),
+      ...(n.to && { to: { ...n.to, value: String(n.to.value).toLowerCase() } }),
+    };
+  }
+}
+
 function labelPredicate(d: QueryDialect, alias: string, n: Leaf): Fragment {
-  if (n.kind === 'match') {
-    const v = String(n.value).toLowerCase();
+  const lowered = lowercaseLeaf(n);
+  if (lowered.kind === 'match') {
+    const v = String(lowered.value);
     // ASCII '/' (0x2F) is immediately followed by '0' (0x30), so [v/, v0) is an index-seekable descendant range.
     return { sql: `${alias}.key in (select session from catalog_session_labels where path = ? or (path >= ? and path < ?))`, params: [v, `${v}/`, `${v}0`] };
   }
-  const inner = leaf(d, 'path', n);
+  const inner = leaf(d, 'path', lowered);
   return { sql: `${alias}.key in (select session from catalog_session_labels where ${inner.sql})`, params: inner.params };
 }
 
