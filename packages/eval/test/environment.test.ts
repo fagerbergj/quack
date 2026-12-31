@@ -336,10 +336,12 @@ test('evaluateAgentPass closes false-pass holes for delivery defaults, code gate
   assert.equal(evaluateAgentPass(null, { ...baseAssertions, toolCalls: 1 }, { track: 'agent' }, STUB_METRICS, undefined, { subject: { agent: 'general' }, evalCase: wsCase, outcomeAnswer: 'verified answer', toolCalls: 1 }), true);
   assert.equal(evaluateAgentPass(null, { ...baseAssertions, toolCalls: 0 }, { track: 'agent', requireToolCalls: false }, STUB_METRICS, undefined, { subject: { agent: 'general' }, evalCase: wsCase, outcomeAnswer: 'ok', toolCalls: 0 }), true);
 
-  // mustFind failures fail the trial; full mustFind match satisfies workspace tool-use fallback.
+  // Descriptive labels.mustFind is ignored for literal matching by default; opt-in requireMustFind enforces substring needles.
   const mustFindCase = mkAgentCase('m1', { agentKind: 'general', inputs: ['Find bug'], fixture: { docs: {}, workspace: { owner: 'acme', repo: 'demo' } } }, { labels: { mustFind: ['race condition'] } });
-  assert.equal(evaluateAgentPass(null, { ...baseAssertions, missingMustFind: ['race condition'], toolCalls: 2 }, { track: 'agent' }, STUB_METRICS, undefined, { subject: { agent: 'general' }, evalCase: mustFindCase, outcomeAnswer: 'looks fine', toolCalls: 2 }), false);
-  assert.equal(evaluateAgentPass(null, { ...baseAssertions, toolCalls: 0 }, { track: 'agent' }, STUB_METRICS, undefined, { subject: { agent: 'general' }, evalCase: mustFindCase, outcomeAnswer: 'Found race condition in handler.', toolCalls: 0 }), true);
+  assert.equal(evaluateAgentPass(null, { ...baseAssertions, missingMustFind: ['race condition'], toolCalls: 2 }, { track: 'agent' }, STUB_METRICS, undefined, { subject: { agent: 'general' }, evalCase: mustFindCase, outcomeAnswer: 'looks fine', toolCalls: 2 }), true);
+  assert.equal(evaluateAgentPass(null, { ...baseAssertions, missingMustFind: ['race condition'], toolCalls: 2 }, { track: 'agent', requireMustFind: true }, STUB_METRICS, undefined, { subject: { agent: 'general' }, evalCase: mustFindCase, outcomeAnswer: 'looks fine', toolCalls: 2 }), false);
+  assert.equal(evaluateAgentPass(null, { ...baseAssertions, toolCalls: 0 }, { track: 'agent' }, STUB_METRICS, undefined, { subject: { agent: 'general' }, evalCase: mustFindCase, outcomeAnswer: 'Found race condition in handler.', toolCalls: 0 }), false);
+  assert.equal(evaluateAgentPass(null, { ...baseAssertions, toolCalls: 0 }, { track: 'agent', requireMustFind: true }, STUB_METRICS, undefined, { subject: { agent: 'general' }, evalCase: mustFindCase, outcomeAnswer: 'Found race condition in handler.', toolCalls: 0 }), true);
 });
 
 test('scoreRecordedTrial skips secondary artifact keys, evaluates mustFind, tracks toolCalls, and fails pending outcomes', async () => {
@@ -386,12 +388,14 @@ test('scoreRecordedTrial skips secondary artifact keys, evaluates mustFind, trac
   await sess.close();
 
   const contractCase = mkAgentCase('c-spec', { agentKind: 'contracts', inputs: ['Write spec'], fixture: { docs: {} } }, { labels: { mustFind: ['idempotency-key'] } });
-  const passOut = await scoreRecordedTrial('eval:r:c-spec:0', sessDir, { wallMs: 50, activeMs: 40 }, undefined, [], contractCase, { track: 'agent', agent: 'contracts' }, { track: 'agent' }, baseDeps);
+  const passOut = await scoreRecordedTrial('eval:r:c-spec:0', sessDir, { wallMs: 50, activeMs: 40 }, undefined, [], contractCase, { track: 'agent', agent: 'contracts' }, { track: 'agent', requireMustFind: true }, baseDeps);
   assert.deepEqual([passOut.passed, passOut.assertions.delivered, passOut.assertions.toolCalls, passOut.assertions.missingMustFind], [true, true, 1, undefined]);
   assert.equal((passOut.delivered[0] as { kind: string }).kind, 'contract.spec');
 
   const missCase = mkAgentCase('c-miss', { agentKind: 'contracts', inputs: ['Write spec'], fixture: { docs: {} } }, { labels: { mustFind: ['idempotency-key', 'webhook-signature'] } });
-  const missOut = await scoreRecordedTrial('eval:r:c-miss:0', sessDir, { wallMs: 50, activeMs: 40 }, undefined, [], missCase, { track: 'agent', agent: 'contracts' }, { track: 'agent' }, baseDeps);
+  const defaultOut = await scoreRecordedTrial('eval:r:c-miss:0', sessDir, { wallMs: 50, activeMs: 40 }, undefined, [], missCase, { track: 'agent', agent: 'contracts' }, { track: 'agent' }, baseDeps);
+  assert.deepEqual([defaultOut.passed, defaultOut.assertions.missingMustFind], [true, undefined]);
+  const missOut = await scoreRecordedTrial('eval:r:c-miss:0', sessDir, { wallMs: 50, activeMs: 40 }, undefined, [], missCase, { track: 'agent', agent: 'contracts' }, { track: 'agent', requireMustFind: true }, baseDeps);
   assert.deepEqual([missOut.passed, missOut.assertions.missingMustFind], [false, ['webhook-signature']]);
 
   // 3) Secondary-only artifact (only .changes) does not satisfy delivery.

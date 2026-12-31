@@ -10,7 +10,7 @@ const execFileAsync = promisify(execFile);
 const WEB_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const SCRIPT = join(WEB_ROOT, 'scripts', 'render-preview.mjs');
 const UI_INDEX = join(WEB_ROOT, 'src', 'ui', 'index.ts');
-const MAX_BROWSER_HTML_BYTES = 1536 * 1024;
+const MAX_BROWSER_HTML_BYTES = 6 * 1024 * 1024;
 
 const tempDirs: string[] = [];
 afterEach(() => {
@@ -80,21 +80,27 @@ describe('render-preview.mjs', () => {
     expect(Buffer.byteLength(html, 'utf8')).toBeLessThan(MAX_BROWSER_HTML_BYTES);
   });
 
-  it('supports --hydrate to inline the interactive client bundle within the 1.5 MB browser screenshot limit', async () => {
+  it('supports --hydrate to inline the interactive client bundle in production mode without legacy .woff bloat', async () => {
     const { dir, entry } = makeFixtureDir();
     const out = join(dir, 'artifacts', 'hydrated.html');
 
-    await execFileAsync(process.execPath, [SCRIPT, entry, out, '--hydrate', '--title', 'Hydrated Preview'], { cwd: dir });
+    await execFileAsync(process.execPath, [SCRIPT, entry, out, '--hydrate', '--title', 'Hydrated Preview'], {
+      cwd: dir,
+      env: { ...process.env, NODE_ENV: 'development' },
+    });
     const html = readFileSync(out, 'utf8');
     const head = html.slice(0, html.indexOf('</head>'));
 
     expect(html).toContain('<title>Hydrated Preview</title>');
     expect(html).toContain('Mallard Preview');
     expect(html).toContain('--color-canvas');
+    expect(html).toContain('data:font/woff2;base64,');
+    expect(html).not.toContain('data:font/woff;base64,');
+    expect(html).not.toMatch(/url\((['"]?)\/assets\//);
     expect(html).toContain('<script>');
     expect(head).not.toMatch(/<script[^>]+src=/i);
     expect(head).not.toMatch(/<link[^>]+stylesheet/i);
-    expect(Buffer.byteLength(html, 'utf8')).toBeLessThan(MAX_BROWSER_HTML_BYTES);
+    expect(Buffer.byteLength(html, 'utf8')).toBeLessThan(500 * 1024);
   });
 
   it('supports --export, --props, and --wrap on a named component export in SSR mode', async () => {

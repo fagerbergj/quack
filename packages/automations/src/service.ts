@@ -2,7 +2,7 @@ import { isPlainObject, minTrust, submitToSession, type App, type AppContext, ty
 import { defaultLinkKey, eventVars, matchesEvent, renderStrictTemplate, renderTemplate } from './events.ts';
 import { createAutomationsRouter, sweepIdleRetention } from './http-routes.ts';
 import { between, expiry, type ActionParams, type Automation } from './automation.ts';
-import { openAutomationsStore, type AutomationRow, type PauseState, type PendingTrigger } from './store.ts';
+import { openAutomationsStore, PENDING_TTL_MS, type AutomationRow, type PauseState, type PendingTrigger } from './store.ts';
 
 export type ServiceConfig = {
   distributorUrl: string;
@@ -21,7 +21,6 @@ export type ServiceConfig = {
 export type EventDispatchResult = { matched: number; fired: number; queued: number; capped: number; dropped: number };
 
 const DAY_MS = 86_400_000;
-const PENDING_TTL_MS = 6 * 3_600_000;
 const PR_URL_RE = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/i;
 
 type PendingSessionPayload = { kind?: 'session'; submission: SessionSubmission; dedupeKey: string; roundKey?: string };
@@ -130,11 +129,11 @@ export function createAutomationsService(config: ServiceConfig): App & { tick():
     if (!config.invokeAction) return;
     const { res, durationMs, atIso } = await invokeEventAction(payload.action, payload.params, { trust: payload.trust, event: payload.event });
     if (res.ok) {
-      store.deletePending(item.id);
+      if (!store.deletePending(item.id)) return;
       store.updateRunStatus(item.triggerId, payload.dedupeKey, 'fired', atIso, { detail: res.detail ?? payload.action, durationMs });
       if (payload.roundKey) store.incrementRound(item.triggerId, payload.roundKey, atIso);
     } else if ((res.status ?? 500) < 500) {
-      store.deletePending(item.id);
+      if (!store.deletePending(item.id)) return;
       store.updateRunStatus(item.triggerId, payload.dedupeKey, 'dropped', atIso, { detail: res.detail ?? `HTTP ${res.status}`, durationMs });
     }
   }
@@ -145,7 +144,7 @@ export function createAutomationsService(config: ServiceConfig): App & { tick():
       const check = await doFetch(`${config.distributorUrl}/sessions/${encodeURIComponent(submission.key)}`).catch(() => null);
       if (!check || check.status >= 500) return;
       if (!check.ok) {
-        store.deletePending(item.id);
+        if (!store.deletePending(item.id)) return;
         store.updateRunStatus(item.triggerId, dedupeKey, 'dropped', now().toISOString(), { sessionKey: submission.key, title: submission.title, detail: 'session does not exist' });
         return;
       }
@@ -154,11 +153,11 @@ export function createAutomationsService(config: ServiceConfig): App & { tick():
     if (!res) return;
     const atIso = now().toISOString();
     if (res.ok) {
-      store.deletePending(item.id);
+      if (!store.deletePending(item.id)) return;
       store.updateRunStatus(item.triggerId, dedupeKey, 'fired', atIso, { sessionKey: submission.key, title: submission.title, durationMs });
       if (roundKey) store.incrementRound(item.triggerId, roundKey, atIso);
     } else if (res.status < 500 && !(await isRetryableConflict(res))) {
-      store.deletePending(item.id);
+      if (!store.deletePending(item.id)) return;
       store.updateRunStatus(item.triggerId, dedupeKey, 'dropped', atIso, { sessionKey: submission.key, title: submission.title, detail: `HTTP ${res.status}`, durationMs });
     }
   }

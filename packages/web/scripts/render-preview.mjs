@@ -78,7 +78,9 @@ function isRenderableTarget(target) {
 }
 
 function inlineAssetUrls(css, assetsDir) {
-  return css.replace(/url\((['"]?)\.\/([^)'"]+)\1\)/g, (_match, _q, file) => {
+  // Drop legacy .woff fallbacks; headless Chromium renders .woff2 natively.
+  const withoutWoff = css.replace(/,\s*url\([^)]+\)\s*format\((['"]?)woff\1\)/gi, '');
+  return withoutWoff.replace(/url\((['"]?)(?:\.\/|\/assets\/)([^)'"]+)\1\)/g, (_match, _q, file) => {
     const clean = file.split(/[?#]/, 1)[0];
     if (!clean.endsWith('.woff2')) return 'url(data:application/octet-stream;base64,)';
     const full = assetsDir ? join(assetsDir, clean) : '';
@@ -92,11 +94,12 @@ async function compileMallardCss() {
     root: WEB_ROOT,
     configFile: false,
     logLevel: 'silent',
+    mode: 'production',
     plugins: [tailwindcss()],
     build: {
       write: false,
       minify: true,
-      assetsInlineLimit: 100_000,
+      assetsInlineLimit: (filePath) => filePath.endsWith('.woff2'),
       rolldownOptions: { input: join(WEB_ROOT, 'src', 'index.css') },
     },
   });
@@ -222,22 +225,32 @@ async function bundleHydratedClient(entryAbs, renderOpts = {}) {
     },
   };
 
-  const result = await viteBuild({
-    root: WEB_ROOT,
-    configFile: false,
-    logLevel: 'silent',
-    plugins: [virtualPlugin, react(), tailwindcss()],
-    build: {
-      write: false,
-      minify: true,
-      cssCodeSplit: false,
-      assetsInlineLimit: 100_000,
-      rolldownOptions: {
-        input: VIRTUAL_ENTRY_ID,
-        output: { format: 'iife', codeSplitting: false },
+  const prevNodeEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'production';
+  let result;
+  try {
+    result = await viteBuild({
+      root: WEB_ROOT,
+      configFile: false,
+      logLevel: 'silent',
+      mode: 'production',
+      define: { 'process.env.NODE_ENV': '"production"' },
+      plugins: [virtualPlugin, react(), tailwindcss()],
+      build: {
+        write: false,
+        minify: true,
+        cssCodeSplit: false,
+        assetsInlineLimit: (filePath) => filePath.endsWith('.woff2'),
+        rolldownOptions: {
+          input: VIRTUAL_ENTRY_ID,
+          output: { format: 'iife', codeSplitting: false },
+        },
       },
-    },
-  });
+    });
+  } finally {
+    if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevNodeEnv;
+  }
 
   const outputs = Array.isArray(result) ? result : [result];
   const cssParts = [];
