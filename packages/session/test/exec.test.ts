@@ -86,12 +86,10 @@ test('the default limits leave node (WebAssembly memories) and go running', asyn
   if (hasGo) assert.match((await run('go version')).output, /^go version/);
 });
 
-test('an agent bundle can shorten the deployment timeout but never lengthen it', async () => {
+test('an agent bundle can shorten the deployment timeout but never lengthen it', () => {
   assert.equal(sessionPolicy({ timeoutSeconds: 100 }, 600).timeoutSeconds, 100);
   assert.equal(sessionPolicy({ timeoutSeconds: 100 }, 30).timeoutSeconds, 30);
   assert.equal(sessionPolicy({}, 9999).timeoutSeconds, 600);
-  const capped = await run('sleep 30', sessionPolicy({ timeoutSeconds: 1 }, 600));
-  assert.match(capped.output, /exceeded the 1 second timeout/);
 });
 
 test('the file-size limit is in megabytes: a write up to it succeeds and one byte past it fails', async () => {

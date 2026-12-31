@@ -6,7 +6,7 @@ import { appClient } from '@quack/sdk/testing';
 import { createTrialCapacity } from '../src/capacity-lease.ts';
 import { classifyTrialFailure, compareRuns, createScheduler, mcnemarPValue, renderComparisonMarkdown, summarizeFailures, summarizeRun, wilsonInterval } from '../src/index.ts';
 import type { EvalRun, EvalTrial } from '../src/types.ts';
-import { createEvalHarness, evalReq, mkMetrics, mkRun, mkTrial, seedStoreRuns } from './helpers.ts';
+import { createEvalHarness, evalReq, mkMetrics, mkRun, mkTrial, seedStoreRuns, urlStr } from './helpers.ts';
 
 const h = createEvalHarness();
 afterEach(() => h.cleanup());
@@ -152,10 +152,26 @@ test('scheduler drains queued runs older than the newest-100 runs window without
   assert.deepEqual(ran, [oldRun!.id]);
 });
 
+function makeBarriers(targets: Record<string, number>) {
+  return new Map(Object.entries(targets).map(([model, target]) => {
+    let release = () => {};
+    const promise = new Promise<void>((r) => { release = r; });
+    return [model, { target, count: 0, release, promise }];
+  }));
+}
+
 test('createEvalApp shares live capacity leases and limits with sessions, falls back to maxConcurrency for ungated models, and cancels queued waits cleanly', async () => {
-  const cap = createCapacityService({ dbPath: ':memory:', capacity: { local: 8, 'local/deepseek-v4.1-flash': 1, 'local/ungated-model': 0, small: 3 } });
+  let nowMs = 1_700_000_000_000;
+  const cap = createCapacityService({ dbPath: ':memory:', capacity: { local: 8, 'local/deepseek-v4.1-flash': 1, 'local/ungated-model': 0, small: 3 }, now: () => nowMs });
   h.track(() => cap.stop());
-  const capFetch = inProcessFetch((req, res) => cap.handle(req, res));
+  let onQueued: (() => void) | undefined;
+  const waitForQueued = () => new Promise<void>((r) => { onQueued = r; });
+  const baseCapFetch = inProcessFetch((req, res) => cap.handle(req, res));
+  const capFetch: typeof fetch = (url, init) => {
+    const res = baseCapFetch(url, init);
+    if (urlStr(url).includes('ahead=')) { const notify = onQueued; onQueued = undefined; notify?.(); }
+    return res;
+  };
   const capApi = appClient(cap);
 
   const liveLease = (await capApi.put<{ state: string; leaseToken?: string }>('/endpoints/local%2Fdeepseek-v4.1-flash/leases/session%3Alive')).json;
@@ -168,11 +184,13 @@ test('createEvalApp shares live capacity leases and limits with sessions, falls 
   let liveHeld = true;
   const activeModels = new Set<string>();
   const peakByModel = new Map<string, number>();
+  const barriers = makeBarriers({ 'small/mini': 3, 'local/ungated-model': 2 });
 
   const app = h.app({
     settings: { maxConcurrency: 2 }, deployment: { providers: {} } as never,
     peerFetch: (name) => (name === 'capacity' ? capFetch : async () => new Response('{}', { status: 404 })),
   }, {
+    now: () => new Date(nowMs),
     executeTrial: async (run) => {
       if (run.name === 'ds41-cancel') executedCancelled = true;
       const model = run.subject.track === 'agent' ? `${run.subject.model!.provider}/${run.subject.model!.modelId}` : '';
@@ -181,21 +199,27 @@ test('createEvalApp shares live capacity leases and limits with sessions, falls 
       activeModels.add(model);
       if (activeModels.size > 1) mixedModels = true;
       peakByModel.set(model, Math.max(peakByModel.get(model) ?? 0, inFlight));
-      await new Promise((r) => setTimeout(r, 25));
+      const barrier = barriers.get(model);
+      if (barrier && barrier.count < barrier.target) {
+        if (++barrier.count === barrier.target) barrier.release();
+        await barrier.promise;
+      }
       inFlight--;
       if (inFlight === 0) activeModels.clear();
       return { passed: true, metrics: mkMetrics({ wallMs: 25, activeMs: 25 }) };
     },
   });
 
-  const { datasetId, cases, runs: [ds41Run] } = seedStoreRuns(app.store, {
+  const { datasetId, runs: [ds41Run] } = seedStoreRuns(app.store, {
     datasetName: 'cap-ds', caseIds: ['c1', 'c2', 'c3'], complete: false,
     runs: [{ name: 'ds41', provider: 'local', modelId: 'deepseek-v4.1-flash' }, { name: 'small', provider: 'small', modelId: 'mini' }, { name: 'ungated', provider: 'local', modelId: 'ungated-model' }],
   });
 
+  const ds41Queued = waitForQueued();
   void app.start();
-  await new Promise((r) => setTimeout(r, 40));
+  await ds41Queued;
   assert.equal(ds41StartedWhileHeld, false);
+  nowMs += 25;
   liveHeld = false;
   await capApi.del('/endpoints/local%2Fdeepseek-v4.1-flash/leases/session%3Alive', undefined, liveLease.leaseToken ? { 'x-lease-token': liveLease.leaseToken } : {});
   await app.waitIdle();
@@ -205,12 +229,18 @@ test('createEvalApp shares live capacity leases and limits with sessions, falls 
 
   const holdLease = (await capApi.put<{ state: string; leaseToken?: string }>('/endpoints/local%2Fdeepseek-v4.1-flash/leases/session%3Ablock')).json;
   assert.equal(holdLease.state, 'granted');
-  const cancelledRun = app.store.createRun({ track: 'agent', name: 'ds41-cancel', gitSha: 'a', subject: { track: 'agent', agent: 'reviewer', model: { provider: 'local', modelId: 'deepseek-v4.1-flash' } }, datasetId, datasetVersion: 1, criteria: { track: 'agent' }, repeat: 1, seed: 1 }, cases);
-  await new Promise((r) => setTimeout(r, 25));
-  assert.equal((await evalReq(app, 'POST', `/runs/${cancelledRun.id}/cancel`)).status, 200);
+  const cancelQueued = waitForQueued();
+  const created = await evalReq<{ id: string }>(app, 'POST', '/runs', {
+    track: 'agent', name: 'ds41-cancel',
+    subject: { track: 'agent', agent: 'reviewer', model: { provider: 'local', modelId: 'deepseek-v4.1-flash' } },
+    datasetId, datasetVersion: 1, criteria: { track: 'agent' }, repeat: 1, seed: 1,
+  });
+  assert.equal(created.status, 201);
+  await cancelQueued;
+  assert.equal((await evalReq(app, 'POST', `/runs/${created.data.id}/cancel`)).status, 200);
   await capApi.del('/endpoints/local%2Fdeepseek-v4.1-flash/leases/session%3Ablock', undefined, holdLease.leaseToken ? { 'x-lease-token': holdLease.leaseToken } : {});
   await app.waitIdle();
-  assert.deepEqual([executedCancelled, app.store.getRun(cancelledRun.id)?.status, app.store.listTrials(cancelledRun.id).every((t) => t.status === 'cancelled')], [false, 'cancelled', true]);
+  assert.deepEqual([executedCancelled, app.store.getRun(created.data.id)?.status, app.store.listTrials(created.data.id).every((t) => t.status === 'cancelled')], [false, 'cancelled', true]);
 });
 
 test('createTrialCapacity clears heartbeat timer, marks lease lost, and invokes onLost when heartbeat returns undefined', async () => {

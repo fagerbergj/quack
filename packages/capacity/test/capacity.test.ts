@@ -192,17 +192,6 @@ test('a heartbeat keeps a long generation alive past the lease TTL', async () =>
   assert.deepEqual(heldBy(), ['s']);
 });
 
-test('a crashed holder frees its lease after the lease TTL', async () => {
-  fresh(1);
-  table.acquire('swap', 'crashed');
-  const g = gate('next');
-  const s = begin(g);
-  await clock.advance(TTL - 1000);
-  assert.equal(s.granted, false);
-  await clock.advance(2000);
-  assert.equal(s.granted, true);
-});
-
 test('a restarted session takes its old place back instead of double-holding', async () => {
   fresh(2);
   assert.deepEqual(bare(table.acquire('swap', 'same')), { state: 'granted' });

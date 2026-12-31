@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, test } from 'node:test';
+import { after, afterEach, before, test } from 'node:test';
 import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
 import { defineExtension } from '@earendil-works/pi-durable';
 import { artifactsExtension, evalNowMs, seal, type ArtifactKind, type EvalAdapter } from '@quack/sdk';
@@ -16,6 +16,14 @@ import { createEvalHarness, evalReq, mkAgentCase, mkMetrics, routedEvalFetch, ur
 
 const h = createEvalHarness();
 afterEach(() => h.cleanup());
+
+let sharedGit!: { sessionDir: string; repoDir: string; baseSha: string; headSha: string };
+before(() => {
+  const sessionDir = mkdtempSync(join(tmpdir(), 'quack-git-shared-'));
+  const repoDir = join(sessionDir, 'workspace', 'demo');
+  sharedGit = { sessionDir, repoDir, ...makeTestGitRepo(repoDir) };
+});
+after(() => rmSync(sharedGit.sessionDir, { recursive: true, force: true }));
 
 const STUB_METRICS = mkMetrics({ wallMs: 10, activeMs: 10, tokens: { input: 1, cacheRead: 0, cacheWrite: 0, output: 1, reasoning: 0 } });
 
@@ -73,13 +81,12 @@ test('HTTP VCR replays recorded responses offline, rejects misses with 599, and 
 });
 
 test('git bundle mirror clones offline and seedFiles writes workspace files while rejecting traversal', () => {
-  const work = h.dir('quack-git-src-');
   const sessionDir = h.dir('quack-ws-sess-');
   const cloneDir = h.dir('quack-git-clone-');
   const blobs = openBlobStore();
-  const { baseSha, headSha } = makeTestGitRepo(work);
+  const { repoDir, baseSha, headSha } = sharedGit;
 
-  const bundleBlob = bundleRepoRefs(work, baseSha, headSha, blobs);
+  const bundleBlob = bundleRepoRefs(repoDir, baseSha, headSha, blobs);
   assert.ok(bundleBlob);
   const seedBlob = blobs.put(JSON.stringify({ 'notes/plan.md': 'hello' }));
   const ws = prepareWorkspace({ owner: 'acme', repo: 'demo', baseSha, headSha, gitBundleBlob: bundleBlob, seedFilesBlob: seedBlob }, sessionDir, blobs);
@@ -257,9 +264,8 @@ test('mergeAgentBundle forwards reasoningEffort, strips home/github offline, and
 });
 
 test('captureCase auto-discovers local session workspace git repo when gitRepoDir is omitted', async () => {
-  const dir = h.dir('quack-capture-auto-');
   const blobs = openBlobStore();
-  const { baseSha, headSha } = makeTestGitRepo(join(dir, 'workspace', 'demo'));
+  const { sessionDir, baseSha, headSha } = sharedGit;
   const exp = {
     session: { key: 'github:acme/demo#42', agent: 'reviewer', title: 'PR #42' },
     transcript: [{ kind: 'pi.user', model: [{ role: 'user', content: 'Review PR #42' }] }],
@@ -267,7 +273,7 @@ test('captureCase auto-discovers local session workspace git repo when gitRepoDi
     docs: { 'github.pr': { pr: { owner: 'acme', repo: 'demo', number: 42, baseRef: 'main', headSha } } },
   };
   const draft = await captureCase({ datasetId: 'ds-pr', track: 'agent', sessionKey: 'github:acme/demo#42' }, {
-    distributorUrl: 'http://dist.local', fetch: async () => jsonRes(exp), adapters: [], blobs, localSessionDir: () => dir,
+    distributorUrl: 'http://dist.local', fetch: async () => jsonRes(exp), adapters: [], blobs, localSessionDir: () => sessionDir,
   });
   const ws = (draft.body as { fixture: { workspace?: { baseSha?: string; headSha?: string; gitBundleBlob?: string } } }).fixture.workspace;
   assert.ok(ws?.gitBundleBlob);
@@ -275,9 +281,7 @@ test('captureCase auto-discovers local session workspace git repo when gitRepoDi
 });
 
 test('POST /datasets/:id/hydrate-bundles backfills missing git bundles and pins a hydrated version', async () => {
-  const dir = h.dir('quack-hydrate-');
-  const repoDir = join(dir, 'demo-repo');
-  const { baseSha, headSha } = makeTestGitRepo(repoDir);
+  const { repoDir, baseSha, headSha } = sharedGit;
 
   const app = h.app({ settings: { maxConcurrency: 1, defaultRetainDays: 7, allowHostPaths: true }, deployment: { providers: {} } as never }, { adapters: [], models: createModels() });
   const ds = app.store.createDataset({ name: 'reviewer-core', track: 'agent', description: '' });

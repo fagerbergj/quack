@@ -34,15 +34,6 @@ test('a full K/V pool is retried like a transient refusal', async () => {
   await session.close();
 });
 
-test('a 400 fails at once as model_error', async () => {
-  const { session, faux } = await open('bad-request', [fail('400 invalid request'), fauxAssistantMessage('never')]);
-  const r = await session.submit('hi', 'q', true);
-  assert.equal(r.status, 'unanswered');
-  assert.equal((r as { reason: string }).reason, 'model_error');
-  assert.equal(faux.state.callCount, 1);
-  await session.close();
-});
-
 test('retries are bounded: an exhausted budget fails as model_error', async () => {
   const { session, faux } = await open('exhausted', [bad502(), bad502(), bad502(), fauxAssistantMessage('never')], { ...FAST, maxRetries: 2 });
   const r = await session.submit('hi', 'q', true);
@@ -175,9 +166,11 @@ test('a model failure present at open is recorded, not retried', async () => {
   await again.session.close();
 });
 
-test('a non-abort model error records a failure at once without a rerun', async () => {
+test('a 400 fails at once as model_error and records a failure without a rerun', async () => {
   const { session, faux } = await open('bad-request-failure', [fail('400 invalid request'), fauxAssistantMessage('never')]);
-  await session.submit('hi', 'q', true);
+  const r = await session.submit('hi', 'q', true);
+  assert.equal(r.status, 'unanswered');
+  assert.equal((r as { reason: string }).reason, 'model_error');
   await waitFailure(session);
   assert.equal(faux.state.callCount, 1);
   assert.match((await failures(session))[0].error, /400/);

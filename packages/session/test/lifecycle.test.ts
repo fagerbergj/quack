@@ -9,7 +9,7 @@ import { obj } from '@earendil-works/pi-schema';
 import { createCatalog, eventsRoute, fileJournal, sqliteCatalog } from '@quack/catalog';
 import { Approvals, Artifacts, EVENT_MAX_BYTES, Questions, eventBytes, inProcessFetch, SessionTitle, setDefaultSessionTitle, type Question } from '@quack/sdk';
 import { tempDirs } from '@quack/sdk/testing';
-import { currentEvents, LifecycleStream, readStream, revisions, sessionFacts, startLifecycleSender } from '../src/index.ts';
+import { currentEvents, LifecycleStream, readStream, revisions, runsIn, sessionFacts, startLifecycleSender } from '../src/index.ts';
 import { fauxSession } from './helpers.ts';
 
 const dirs = tempDirs();
@@ -89,12 +89,18 @@ async function harness(key = KEY, setup: Setup = {}) {
   const arrived = new Promise<void>((r) => { arrive = r; });
   const served$: Array<() => void> = [];
   const nextPost = () => new Promise<void>((r) => served$.push(r));
+  let inFlight = 0;
   const fetcher: typeof fetch = async (url, init) => {
-    arrive();
-    await setup.hold;
-    const res = await send(url, init);
-    served$.splice(0).forEach((r) => r());
-    return res;
+    inFlight++;
+    try {
+      arrive();
+      await setup.hold;
+      const res = await send(url, init);
+      served$.splice(0).forEach((r) => r());
+      return res;
+    } finally {
+      inFlight--;
+    }
   };
   const send: typeof fetch = async (url, init) => {
     const body = typeof init?.body === 'string' ? init.body : '';
@@ -106,15 +112,36 @@ async function harness(key = KEY, setup: Setup = {}) {
   };
   const timers: Array<() => void> = [];
   const fire = () => timers.splice(0).forEach((fn) => fn());
+  const lastMessage = async () => {
+    inFlight++;
+    try { return (await session.messages(4)).filter((x) => x.role === 'assistant').at(-1)?.text; }
+    finally { inFlight--; }
+  };
   const starting = startLifecycleSender(session, {
     url: 'http://distributor', token: 't', key, facts: () => sessionFacts(dir), fetch: fetcher, setTimer: (fn) => (timers.push(fn), () => {}),
-    lastMessage: async () => (await session.messages(4)).filter((x) => x.role === 'assistant').at(-1)?.text, ...(setup.now && { now: () => +setup.now!() }), sweep: session.withdrawEnded,
+    lastMessage, ...(setup.now && { now: () => +setup.now!() }), sweep: session.withdrawEnded,
   });
   const sender = setup.hold ? (undefined as never) : await starting;
   cleanups.push(async () => { await (await starting).stop(); await session.close(); await store.close(); });
   const stream = () => session.harness.snapshot(LifecycleStream, session.root.id, ctx);
-  // Settles the sender's watch-driven flushes without a wall-clock wait.
-  const settle = async () => { for (let i = 0; i < 50; i++) { await sender.flush(); await new Promise((r) => setImmediate(r)); } };
+  const liveRun = async () => {
+    const [w, g] = await Promise.all([session.root.watch(ctx), session.harness.watchTaskGraph(ctx)]);
+    const active = runsIn(w.value) || Object.values(g.value.tasks).some((t) => t.conversationId === session.root.id && t.owner === undefined && !t.background);
+    await Promise.all([w.stop(), g.stop()]);
+    return active;
+  };
+  // Settles the sender's watch-driven flushes without a wall-clock wait, stopping once state is quiet and synchronized.
+  const settle = async (target: Pick<typeof sender, 'flush'> = sender) => {
+    for (let i = 0, quiet = 0; i < 50 && quiet < 2; i++) {
+      const before = gate.posts.length;
+      await target.flush();
+      await new Promise((r) => setImmediate(r));
+      const [doc, active] = await Promise.all([stream(), liveRun()]);
+      const open = doc?.runs.at(-1)?.endedAt === null;
+      const synced = open === active && (gate.mode === 'down' || gate.mode === 'unauthorized' || (doc?.acked ?? 0) === (doc?.events.length ?? 0));
+      quiet = inFlight === 0 && gate.posts.length === before && synced ? quiet + 1 : 0;
+    }
+  };
   return { dir, session, catalog, store, gate, fire, timers, sender, starting, arrived, nextPost, stream, settle, restart: () => startLifecycleSender(session, { url: 'http://distributor', token: 't', key, facts: () => sessionFacts(dir), fetch: fetcher, setTimer: () => () => {} }) };
 }
 
@@ -315,7 +342,7 @@ test('a process that comes up mid-run reports running again, after the distribut
   assert.equal((await h.catalog.getSession(KEY))?.state, 'running');
   release();
   await h.session.root.waitForIdle(ctx);
-  for (let i = 0; i < 50; i++) { await again.flush(); await new Promise((r) => setImmediate(r)); }
+  await h.settle(again);
   await again.stop();
   const row = await h.catalog.getSession(KEY);
   assert.deepEqual([row?.state, row?.lastRun?.outcome], ['idle', 'succeeded']);

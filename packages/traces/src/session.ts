@@ -22,7 +22,7 @@ export function remember<V>(map: Map<number, V>, key: number, value: V) {
 /** Fire-and-forget OTLP/HTTP JSON batches; a failed batch is dropped and reported once on stderr, the oldest spans go first when the queue is full. */
 export class Sender {
   #queue: Span[] = [];
-  #running = false;
+  #draining: Promise<void> | null = null;
   #reported = false;
   #url: string;
   #auth: string;
@@ -36,11 +36,14 @@ export class Sender {
   push(spans: Span[]) {
     this.#queue.push(...spans);
     this.#queue.splice(0, this.#queue.length - MAX_QUEUE);
-    if (!this.#running) void this.#drain();
+    this.#draining ??= this.#drain().finally(() => { this.#draining = null; });
+  }
+
+  flush(): Promise<void> {
+    return this.#draining ?? Promise.resolve();
   }
 
   async #drain() {
-    this.#running = true;
     while (this.#queue.length) {
       const spans = this.#queue.splice(0, BATCH);
       const body = { resourceSpans: [{ resource: { attributes: [] }, scopeSpans: [{ scope: { name: 'quack' }, spans }] }] };
@@ -52,7 +55,6 @@ export class Sender {
         this.#fail(String(err));
       }
     }
-    this.#running = false;
   }
 
   // Tracing is best effort and must not touch the generation; one stderr line per process is enough to notice it.

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { after, test } from 'node:test';
+import { after, before, describe, test } from 'node:test';
 import { listenServer, tempDirs } from '@quack/sdk/testing';
 import { admit, credentialBroker, dockerApi, dockerGate, dockerLauncher, sessionDirName, sessionHost, type SessionContainers } from '../src/index.ts';
 
@@ -146,15 +146,19 @@ const refusedCreates: Array<[string, unknown, string?]> = [
   ['no body', undefined],
 ];
 
-for (const [what, body, name = NAME] of refusedCreates) {
-  test(`a create with ${what} is refused with 403 and never reaches dockerd`, async () => {
-    const { dockerd, gate } = await setup();
-    const res = await gate('POST', `/containers/create?name=${name}`, body);
-    assert.equal(res.status, 403, JSON.stringify(res.body));
-    assert.match((res.body as { message: string }).message, /^docker gate: /);
-    assert.equal(dockerd.calls.filter((c) => c.startsWith('POST /containers/create')).length, 0);
-  });
-}
+describe('refused container creates', () => {
+  let shared!: Awaited<ReturnType<typeof setup>>;
+  before(async () => { shared = await setup(); });
+
+  for (const [what, body, name = NAME] of refusedCreates) {
+    test(`a create with ${what} is refused with 403 and never reaches dockerd`, async () => {
+      const res = await shared.gate('POST', `/containers/create?name=${name}`, body);
+      assert.equal(res.status, 403, JSON.stringify(res.body));
+      assert.match((res.body as { message: string }).message, /^docker gate: /);
+      assert.equal(shared.dockerd.calls.filter((c) => c.startsWith('POST /containers/create')).length, 0);
+    });
+  }
+});
 
 test('start, stop, wait and delete reach only containers with the session label, by their id', async () => {
   const { dockerd, gate } = await setup();
