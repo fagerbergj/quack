@@ -139,8 +139,17 @@ export function createAutomationsService(config: ServiceConfig): App & { tick():
     }
   }
 
-  async function deliverPendingSession(item: PendingTrigger, payload: PendingSessionPayload) {
+  async function deliverPendingSession(item: PendingTrigger, payload: PendingSessionPayload, def: Automation) {
     const { submission, dedupeKey, roundKey } = payload;
+    if (def.on?.when?.sessionExists) {
+      const check = await doFetch(`${config.distributorUrl}/sessions/${encodeURIComponent(submission.key)}`).catch(() => null);
+      if (!check || check.status >= 500) return;
+      if (!check.ok) {
+        store.deletePending(item.id);
+        store.updateRunStatus(item.triggerId, dedupeKey, 'dropped', now().toISOString(), { sessionKey: submission.key, title: submission.title, detail: 'session does not exist' });
+        return;
+      }
+    }
     const { res, durationMs } = await timedSubmit(submission);
     if (!res) return;
     const atIso = now().toISOString();
@@ -158,7 +167,8 @@ export function createAutomationsService(config: ServiceConfig): App & { tick():
     const payload = item.payload as unknown as PendingPayload;
     const meta = payload.kind === 'action' ? {} : { sessionKey: payload.submission.key, title: payload.submission.title };
     const row = store.rowOf(item.triggerId);
-    if (!row || (JSON.parse(row.def) as Automation).enabled === false) {
+    const def = row ? (JSON.parse(row.def) as Automation) : undefined;
+    if (!def || def.enabled === false) {
       store.deletePending(item.id);
       store.updateRunStatus(item.triggerId, payload.dedupeKey, 'dropped', now().toISOString(), { ...meta, detail: 'automation disabled or removed' });
       return;
@@ -169,8 +179,14 @@ export function createAutomationsService(config: ServiceConfig): App & { tick():
       store.updateRunStatus(item.triggerId, payload.dedupeKey, 'expired', now().toISOString(), { ...meta, detail: 'queued trigger expired' });
       return;
     }
+    const maxRounds = def.on?.when?.maxRounds;
+    if (payload.roundKey && maxRounds && store.getRound(item.triggerId, payload.roundKey) >= maxRounds) {
+      store.deletePending(item.id);
+      store.updateRunStatus(item.triggerId, payload.dedupeKey, 'capped', now().toISOString(), { ...meta, detail: `maxRounds (${maxRounds}) reached` });
+      return;
+    }
     if (payload.kind === 'action') return deliverPendingAction(item, payload);
-    return deliverPendingSession(item, payload);
+    return deliverPendingSession(item, payload, def);
   }
 
   function deliverPending(item: PendingTrigger): Promise<void> {
@@ -207,7 +223,8 @@ export function createAutomationsService(config: ServiceConfig): App & { tick():
   }
 
   async function checkSessionGate(s: Automation, targetKey: string, dedupeKey: string, out: EventDispatchResult, paused: boolean): Promise<boolean> {
-    const checkBusyDrop = !paused && s.whenBusy === 'drop';
+    if (paused) return true;
+    const checkBusyDrop = s.whenBusy === 'drop';
     if (!s.on?.when?.sessionExists && !checkBusyDrop) return true;
     const res = await doFetch(`${config.distributorUrl}/sessions/${encodeURIComponent(targetKey)}`).catch(() => null);
     const body = res?.ok ? ((await res.json().catch(() => null)) as { state?: string } | null) : null;

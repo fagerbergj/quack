@@ -345,3 +345,25 @@ test('GET /agreement?modality= backfills legacy null human modalities before fil
   const uiOnly = (await evalReq<AgreementReport>(app, 'GET', `/agreement?datasetId=${ds.id}&modality=ui`)).data;
   assert.deepEqual([uiOnly.pairedCount, uiOnly.humanCount, uiOnly.llmCount], [1, 1, 1]);
 });
+
+test('computeAgreement resolves humanCount deterministically under conflicting judge modalities regardless of input order', () => {
+  const human = pref({ caseId: 'c1', winner: 'left', modality: 'prose' });
+  const judgeCode = pref({ caseId: 'c1', winner: 'left', source: 'llm', judgeModel: 'local/j-code', modality: 'code' });
+  const judgeUi = pref({ caseId: 'c1', winner: 'right', source: 'llm', judgeModel: 'local/j-ui', modality: 'ui' });
+
+  const orderA = [human, judgeCode, judgeUi];
+  const orderB = [human, judgeUi, judgeCode];
+
+  for (const modality of ['code', 'ui'] as const) {
+    const a = computeAgreement(orderA, { modality });
+    const b = computeAgreement(orderB, { modality });
+    assert.deepEqual([a.humanCount, a.pairedCount, a.llmCount], [1, 1, 1], modality);
+    assert.deepEqual([b.humanCount, b.pairedCount, b.llmCount], [a.humanCount, a.pairedCount, a.llmCount], modality);
+    assert.ok(a.pairedCount <= a.humanCount, modality);
+  }
+
+  const proseA = computeAgreement(orderA, { modality: 'prose' });
+  const proseB = computeAgreement(orderB, { modality: 'prose' });
+  assert.deepEqual([proseA.humanCount, proseA.pairedCount], [0, 0]);
+  assert.deepEqual([proseB.humanCount, proseB.pairedCount], [0, 0]);
+});

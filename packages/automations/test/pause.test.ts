@@ -296,3 +296,121 @@ test('one-shot times skipped during pause do not fire on resume, while future ti
   await svc.tick();
   assert.deepEqual(submitted, ['schedule:oneshot:2026-01-01T14:00:00.000Z']);
 });
+
+test('resume drain enforces maxRounds across queued events and caps excess deliveries', async () => {
+  let clock = new Date('2026-01-01T08:00:00Z');
+  const submitted: string[] = [];
+  const { svc, api } = h.start({
+    now: () => clock,
+    fetch: (async (_url: string, init?: RequestInit) => {
+      submitted.push((JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as { requestId: string }).requestId);
+      return jsonRes({}, 202);
+    }) as typeof fetch,
+  });
+
+  await api('PUT', '/capped', { agent: 'quack', on: { event: 'demo.round', when: { maxRounds: 2 } }, sessionKey: 's:r', input: 'go' });
+  await api('POST', '/pause');
+
+  for (const [i, id] of ['r1', 'r2', 'r3'].entries()) {
+    clock = new Date(`2026-01-01T08:0${i + 1}:00Z`);
+    const res = await svc.dispatchEvent('src', ev('demo.round', {}, { seq: i + 1, id, at: +clock }));
+    assert.equal(res.queued, 1);
+  }
+
+  clock = new Date('2026-01-01T09:00:00Z');
+  await api('POST', '/resume');
+  await flush();
+
+  assert.deepEqual(submitted, ['trigger:capped:r1', 'trigger:capped:r2']);
+  const { json: fired } = await api<RunsJson>('GET', '/runs?status=fired');
+  assert.deepEqual(fired.runs.map((r) => r.occurrence).sort(), ['r1', 'r2']);
+  const { json: capped } = await api<RunsJson>('GET', '/runs?status=capped');
+  assert.deepEqual(capped.runs.map((r) => [r.occurrence, r.detail]), [['r3', 'maxRounds (2) reached']]);
+  const { json: rounds } = await api<{ rounds: Array<{ triggerId: string; count: number }> }>('GET', '/rounds');
+  assert.deepEqual(rounds.rounds.map((r) => `${r.triggerId}:${r.count}`), ['capped:2']);
+});
+
+test('sessionExists gate is deferred while paused, fires if session exists on resume, drops on 404, and retries on 5xx', async () => {
+  let clock = new Date('2026-01-01T08:00:00Z');
+  const getCalls: string[] = [];
+  const submitted: string[] = [];
+  const existing = new Set<string>();
+  let fail500Key: string | null = 's:retry';
+
+  const { svc, api } = h.start({
+    now: () => clock,
+    fetch: (async (url: string, init?: RequestInit) => {
+      if (!init?.method || init.method === 'GET') {
+        const key = decodeURIComponent(url.split('/sessions/')[1] ?? '');
+        getCalls.push(key);
+        if (key === fail500Key) return jsonRes({ detail: 'boom' }, 503);
+        return jsonRes({}, existing.has(key) ? 200 : 404);
+      }
+      submitted.push((JSON.parse(typeof init.body === 'string' ? init.body : '{}') as { requestId: string }).requestId);
+      return jsonRes({}, 202);
+    }) as typeof fetch,
+  });
+
+  await api('PUT', '/sync', { agent: 'quack', on: { event: 'demo.sync', when: { sessionExists: true } }, sessionKey: 's:{{data.key}}', input: 'sync' });
+  await api('POST', '/pause');
+
+  for (const [i, key] of ['ready', 'missing', 'retry'].entries()) {
+    clock = new Date(`2026-01-01T08:0${i + 1}:00Z`);
+    const res = await svc.dispatchEvent('src', ev('demo.sync', { key }, { seq: i + 1, id: `e-${key}`, at: +clock }));
+    assert.equal(res.queued, 1);
+  }
+  assert.deepEqual(getCalls, []);
+
+  existing.add('s:ready');
+  clock = new Date('2026-01-01T09:00:00Z');
+  await api('POST', '/resume');
+  await flush();
+
+  assert.deepEqual(submitted, ['trigger:sync:e-ready']);
+  const { json: dropped } = await api<RunsJson>('GET', '/runs?status=dropped');
+  assert.deepEqual(dropped.runs.map((r) => [r.occurrence, r.detail]), [['e-missing', 'session does not exist']]);
+  const { json: stillQueued } = await api<RunsJson>('GET', '/runs?status=queued');
+  assert.deepEqual(stillQueued.runs.map((r) => r.occurrence), ['e-retry']);
+
+  fail500Key = null;
+  existing.add('s:retry');
+  await svc.tick();
+  assert.deepEqual(submitted, ['trigger:sync:e-ready', 'trigger:sync:e-retry']);
+});
+
+test('overlapping resume drain and tick deduplicate delivery via the in-flight map', async () => {
+  let clock = new Date('2026-01-01T08:00:00Z');
+  let fetchCalls = 0;
+  let releaseFetch!: () => void;
+  const gate = new Promise<void>((resolve) => { releaseFetch = resolve; });
+
+  const { svc, api } = h.start({
+    now: () => clock,
+    fetch: (async () => {
+      fetchCalls++;
+      await gate;
+      return jsonRes({}, 202);
+    }) as typeof fetch,
+  });
+
+  await api('PUT', '/once', { agent: 'quack', on: { event: 'demo.once' }, sessionKey: 's:once', input: 'once' });
+  await api('POST', '/pause');
+  await svc.dispatchEvent('src', ev('demo.once', {}, { id: 'e-once', at: +clock }));
+  assert.equal(fetchCalls, 0);
+
+  clock = new Date('2026-01-01T09:00:00Z');
+  await api('POST', '/resume');
+  await flush();
+  assert.equal(fetchCalls, 1);
+
+  const tickPromise = svc.tick();
+  await flush();
+  assert.equal(fetchCalls, 1);
+
+  releaseFetch();
+  await tickPromise;
+  await flush();
+  assert.equal(fetchCalls, 1);
+  const { json: fired } = await api<RunsJson>('GET', '/runs?status=fired');
+  assert.deepEqual(fired.runs.map((r) => r.occurrence), ['e-once']);
+});
