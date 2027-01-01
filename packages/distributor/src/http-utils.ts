@@ -5,7 +5,7 @@ import { connect } from 'node:net';
 import { extname, resolve, sep } from 'node:path';
 import type { Duplex } from 'node:stream';
 import { isModelRef, SESSION_KEY, type Caller } from '@quack/catalog';
-import { HttpError, isPlainObject, safeDecode, safeEqual, sendProblem, type Principal, type TrustLevel } from '@quack/sdk';
+import { HttpError, isPlainObject, safeDecode, safeEqual, sendProblem, tooLarge, type Principal, type TrustLevel } from '@quack/sdk';
 import { PRINCIPAL_HEADER } from '@quack/session';
 import { AgentError } from './process-driver.ts';
 
@@ -82,7 +82,7 @@ async function serveStatic(root: string, pathname: string, req: IncomingMessage,
 export async function serveWeb(root: string | undefined, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
   if (!root || req.method !== 'GET') return false;
   const { pathname } = new URL(req.url ?? '', 'http://distributor');
-  return !/^\/(sessions|agents|workflows|version|models|settings|config|extensions|transcribe)(\/|$)/.test(pathname) && serveStatic(root, pathname, req, res);
+  return !/^\/(sessions|agents|workflows|version|models|settings|config|extensions|transcribe|sentry)(\/|$)/.test(pathname) && serveStatic(root, pathname, req, res);
 }
 
 function parseTrustParam(raw: string | null): TrustLevel | undefined {
@@ -179,6 +179,25 @@ export function announced<V>(announce: (key: string) => void): Map<string, V> {
 
 export function firstHeader(v: string | string[] | undefined): string | undefined {
   return typeof v === 'string' ? v : Array.isArray(v) ? v[0] : undefined;
+}
+
+/** Reads a request body up to maxBytes, rejecting oversized Content-Length before buffering. */
+export async function readBoundedBody(
+  req: IncomingMessage,
+  readBody: (r: IncomingMessage) => Promise<Buffer>,
+  maxBytes: number,
+  label = 'request body',
+): Promise<Buffer | { status: number; detail: string }> {
+  const declared = Number(firstHeader(req.headers['content-length']) ?? 0);
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    req.resume();
+    return { status: 413, detail: `${label} exceeds size limit` };
+  }
+  try {
+    return await readBody(req);
+  } catch (err) {
+    return tooLarge(err) ? { status: 413, detail: `${label} exceeds size limit` } : { status: 400, detail: `could not read ${label}` };
+  }
 }
 
 /** Reads a Fetch Response body as UTF-8 while enforcing a strict byte limit. */

@@ -19,7 +19,9 @@ import { crossSession, declaredApps, loadManifests } from '@quack/runtime/catalo
 import { rubricFrom } from './rubrics.ts';
 import { appStream, appsGateway } from './apps.ts';
 import { appManifestNames, createExtensionManager } from './extension-manager.ts';
+import { build } from './http-utils.ts';
 import { sessionModels } from './models.ts';
+import { initSentry, sentryRoutes } from './sentry.ts';
 
 function env(name: string, fallback?: string): string {
   const value = process.env[name] ?? fallback;
@@ -36,6 +38,18 @@ const dataDir = env('QUACK_DATA_DIR');
 const manifests = await loadManifests();
 let loadedManifests = () => manifests;
 const configStore = openConfigStore({ dataDir, manifests: () => loadedManifests(), env: process.env });
+const sentryEnvironment = process.env.QUACK_SENTRY_ENVIRONMENT || 'production';
+const sentry = initSentry({
+  dsn: process.env.QUACK_SENTRY_DSN || process.env.SENTRY_DSN,
+  release: build().commit,
+  environment: sentryEnvironment,
+  sanitizeError: (msg) => configStore.redactSecrets(msg),
+});
+const sentryApi = sentryRoutes({
+  webDsn: process.env.QUACK_SENTRY_WEB_DSN,
+  release: build().commit,
+  environment: sentryEnvironment,
+});
 const toSessionDeployment = (file: DeploymentFile): DeploymentConfig =>
   Object.keys(file.providers ?? {}).length
     ? parseDeployment(file)
@@ -122,18 +136,21 @@ const sessions = { sessionOf: broker.sessionOf, crossSession: async (key: string
   void push.notify(key, events).catch((err) => console.error('push:', err));
 }) };
 const routes = async (req: IncomingMessage, res: ServerResponse, who?: { kind: string }) =>
-  (!!who && ((await configRoutes(req, res, who)) || (await push.routes(req, res)) || (await extensions.routes(req, res)))) || (await apps(req, res)) || (await broker.route(req, res));
-const server = createDistributor(driver, { refuse, sessions, catalog, models, routes, outbox: openOutbox(join(dataDir, 'outbox.sqlite')), proxySecret: process.env.QUACK_PROXY_SECRET || undefined, webDir: process.env.QUACK_WEB_DIR }).listen(port);
+  (!!who && ((await configRoutes(req, res, who)) || (await push.routes(req, res)) || (await sentryApi(req, res)) || (await extensions.routes(req, res)))) || (await apps(req, res)) || (await broker.route(req, res));
+const server = createDistributor(driver, { refuse, sessions, catalog, models, routes, onError: (err, ctx) => sentry.captureException(err, ctx), outbox: openOutbox(join(dataDir, 'outbox.sqlite')), proxySecret: process.env.QUACK_PROXY_SECRET || undefined, webDir: process.env.QUACK_WEB_DIR }).listen(port);
 server.sessions.listen(sessionPort, listenAddress);
 // A failed start (an extension finding its agent unpromoted, say) exits so compose restarts it, as the separate service did.
-void extensions.startAll().catch((err) => {
+void extensions.startAll().catch(async (err) => {
   console.error('extension failed to start:', err);
+  sentry.captureException(err, { phase: 'extensions.startAll' });
+  await sentry.flush(2000);
   process.exit(1);
 });
 const drain = async () => {
   await extensions.stopAll();
   await server.drain();
   configStore.close();
+  await sentry.close(2000);
 };
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   // Apps stop first so their loops end, then sessions: their logs are durable, so a request cut here is answered after the restart.

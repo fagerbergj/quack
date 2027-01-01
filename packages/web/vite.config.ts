@@ -46,6 +46,7 @@ export default defineConfig({
       '/asks': target,
       '/artifacts': target,
       '/push': target,
+      '/sentry': target,
       '/version': target,
     },
   },
