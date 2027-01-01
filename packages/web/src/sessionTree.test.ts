@@ -72,13 +72,19 @@ test('buildSessionTree enforces one-band precedence, multi-label duplication, fi
   expect(tree.running.map((r) => r.key)).toEqual(['ui:cross']);
   expect(tree.untaggedCount).toBe(1);
 
-  // Scopes are alphabetical with Other (untagged) always last.
+  // In activity mode, scopes order by most recent activity descending with Other always last.
   expect(tree.scopes.map((s) => [s.id, s.name, s.distinctCount, s.hasNeeds])).toEqual([
-    ['home-server', 'home-server', 1, false],
     ['lintdec', 'lintdec', 1, true],
+    ['home-server', 'home-server', 1, false],
     ['quack', 'quack', 9, false],
     ['untagged', 'Other', 1, false],
   ]);
+
+  // Title mode orders scopes alphabetically, keeping Other last.
+  expect(buildSessionTree(rows, 'title').scopes.map((s) => s.id)).toEqual(['home-server', 'lintdec', 'quack', 'untagged']);
+
+  // Needs mode orders scopes with Needs you, then Running, then recency, keeping Other last.
+  expect(buildSessionTree(rows, 'needs').scopes.map((s) => s.id)).toEqual(['lintdec', 'home-server', 'quack', 'untagged']);
 
   // Multi-label duplication puts ui:cross in both home-server/prs and quack/prs.
   const hs = tree.scopes.find((s) => s.id === 'home-server')!;
@@ -140,16 +146,17 @@ test('legacy sessions without labels fall back to group, repo scope, extension n
     row('ui:plain', { lastActivity: ago(6) }),
   ];
   const tree = buildSessionTree(rows);
-  expect(tree.scopes.map((s) => [s.id, s.name])).toEqual([
-    ['alice.quack', 'alice.quack'],
-    ['bob.quack', 'bob.quack'],
-    ['homelab', 'homelab'],
-    ['mockups', 'mockups'],
-    ['news', 'news'],
-    ['research', 'research'],
-    ['unique', 'unique'],
-    ['web-ui', 'web-ui'],
-    ['untagged', 'Other'],
+  // Activity order puts most recently active scopes first, Other always last; repo scopes set isRepo=true while extension/custom scopes do not.
+  expect(tree.scopes.map((s) => [s.id, s.name, s.isRepo])).toEqual([
+    ['alice.quack', 'alice.quack', true],
+    ['bob.quack', 'bob.quack', true],
+    ['unique', 'unique', true],
+    ['web-ui', 'web-ui', false],
+    ['mockups', 'mockups', false],
+    ['research', 'research', false],
+    ['news', 'news', false],
+    ['homelab', 'homelab', false],
+    ['untagged', 'Other', false],
   ]);
   expect(tree.scopes.find((s) => s.id === 'alice.quack')?.subLayers[0]?.segment).toBe('reviews');
   expect(tree.scopes.find((s) => s.id === 'bob.quack')?.subLayers[0]?.segment).toBe('issues');

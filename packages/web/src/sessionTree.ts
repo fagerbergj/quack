@@ -16,8 +16,11 @@ export type ScopeFolder = {
   id: string;
   name: string;
   isUntagged: boolean;
+  isRepo: boolean;
   distinctCount: number;
   hasNeeds: boolean;
+  hasRunning: boolean;
+  lastActivityMs: number;
   pinnedRoutines: Row[];
   directRows: Row[];
   subLayers: SubLayer[];
@@ -427,17 +430,39 @@ function finalizeScope(id: string, draft: ScopeDraft, sortMode: SortMode, labelO
     ? sortRows(pureDirect, sortMode, labelOf, (r) => Boolean(r.pinned))
     : [];
 
+  const isRepo = !isUntagged && (
+    allRows.some((r) => Boolean(repoScopeOf(r.key)))
+    || subLayers.some((s) => s.segment === 'prs' || s.segment === 'issues' || s.segment === 'reviews')
+  );
+  const lastActivityMs = allRows.reduce((max, r) => Math.max(max, activityMs(r)), 0);
+
   return {
     id,
     name: isUntagged ? OTHER_LABEL : id,
     isUntagged,
+    isRepo,
     distinctCount: draft.allByKey.size,
     hasNeeds: allRows.some(needsAttention),
+    hasRunning: allRows.some((r) => r.state === 'running'),
+    lastActivityMs,
     pinnedRoutines,
     directRows,
     subLayers,
     allRows,
   };
+}
+
+function compareScopes(a: ScopeFolder, b: ScopeFolder, mode: SortMode): number {
+  const otherDiff = Number(a.isUntagged) - Number(b.isUntagged);
+  if (otherDiff !== 0) return otherDiff;
+  if (mode === 'title') return a.name.localeCompare(b.name);
+  if (mode === 'needs') {
+    const needsDiff = Number(b.hasNeeds) - Number(a.hasNeeds);
+    if (needsDiff !== 0) return needsDiff;
+    const runDiff = Number(b.hasRunning) - Number(a.hasRunning);
+    if (runDiff !== 0) return runDiff;
+  }
+  return b.lastActivityMs - a.lastActivityMs || a.name.localeCompare(b.name);
 }
 
 /** Organizes rows into top state bands (Pinned > Needs you > Running) and 2-layer collapsible scope folders. */
@@ -479,7 +504,7 @@ export function buildSessionTree(
   const scopes = [...scopeDrafts.entries()]
     .map(([id, draft]) => finalizeScope(id, draft, sortMode, labelOf))
     .filter((s) => s.distinctCount > 0)
-    .sort((a, b) => Number(a.isUntagged) - Number(b.isUntagged) || a.name.localeCompare(b.name));
+    .sort((a, b) => compareScopes(a, b, sortMode));
 
   return {
     pinned: sortRows(pinnedRaw, sortMode, labelOf, () => true),
