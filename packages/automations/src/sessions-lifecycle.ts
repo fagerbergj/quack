@@ -22,7 +22,7 @@ const STANDING_PREFIXES = [
   'test-audit:', 'doc-audit:', 'code-hygiene:', 'dep-adopt:', 'maint:',
 ] as const;
 
-const EPHEMERAL_PREFIXES = ['github:', 'dependabot-alert:', 'sleeper:', 'homelab:alerts:', 'sentry:'] as const;
+const EPHEMERAL_PREFIXES = ['github:', 'dependabot-alert:', 'sleeper:', 'homelab:alerts:', 'sentry:', 'playtest:'] as const;
 
 const ORGANIZE_FIELDS = new Set(['key', 'archive', 'unarchive', 'group', 'labels', 'pinned', 'snoozedUntil', 'ticket', 'expectedDeliverables']);
 

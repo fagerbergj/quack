@@ -20,8 +20,8 @@ const LEGACY_ROUTINE_RE = /^(briefing|inbox|news|watch)\/routines$/;
 const GITHUB_REPO_LABEL_RE = /^github\/([^/]+)\/(prs|issues|reviews|routines)$/;
 const MOCKUP_REPO_LABEL_RE = /^mockups\/([^/]+)$/;
 export const EXTENSION_NAMESPACES = new Set([
-  'automations', 'briefing', 'browser', 'contracts', 'doctor', 'eval',
-  'google', 'homelab', 'inbox', 'memory', 'mockups', 'news',
+  'automations', 'briefing', 'browser', 'computer-use', 'contracts', 'doctor', 'eval',
+  'google', 'homelab', 'inbox', 'memory', 'mockups', 'news', 'playtest',
   'remarkable', 'research', 'sentry', 'sleeper', 'watch',
 ]);
 const PR_URL_RE = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/i;

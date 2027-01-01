@@ -12,6 +12,7 @@ COPY packages/browser/package.json packages/browser/
 COPY packages/capacity/package.json packages/capacity/
 COPY packages/catalog/package.json packages/catalog/
 COPY packages/cli/package.json packages/cli/
+COPY packages/computer-use/package.json packages/computer-use/
 COPY packages/contracts/package.json packages/contracts/
 COPY packages/distributor/package.json packages/distributor/
 COPY packages/doctor/package.json packages/doctor/

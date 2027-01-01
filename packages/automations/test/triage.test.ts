@@ -42,7 +42,7 @@ test('deriveDeterministicTriage derives labels and deliverables from session key
   for (const prefix of ['briefing', 'inbox', 'news', 'watch']) {
     assert.deepEqual(deriveDeterministicTriage({ sessionKey: `${prefix}:daily` }).labels.map((l) => l.path), [`${prefix}/routines`], prefix);
   }
-  for (const ns of ['research', 'sleeper', 'contracts', 'doctor', 'eval', 'memory', 'remarkable']) {
+  for (const ns of ['research', 'sleeper', 'contracts', 'doctor', 'eval', 'memory', 'remarkable', 'playtest', 'computer-use']) {
     assert.deepEqual(deriveDeterministicTriage({ sessionKey: `${ns}:run-1` }).labels.map((l) => l.path), [ns], ns);
   }
 

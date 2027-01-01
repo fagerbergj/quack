@@ -134,6 +134,7 @@ test('sweepAutoArchive archives completed deliverables past grace and idle ephem
     { key: 'sleeper:L1:9:lineup', state: 'stopped', pinned: false, pendingAsks: 0, lastActivity: '2026-12-10T00:00:00.000Z' },
     { key: 'homelab:alerts:disk', state: 'stopped', pinned: false, pendingAsks: 0, lastActivity: '2026-12-10T00:00:00.000Z' },
     { key: 'sentry:quack-backend#42', state: 'stopped', pinned: false, pendingAsks: 0, lastActivity: '2026-12-10T00:00:00.000Z' },
+    { key: 'playtest:quackstorm', state: 'stopped', pinned: false, pendingAsks: 0, lastActivity: '2026-12-10T00:00:00.000Z' },
     // Path B: ephemeral under 48h -> keep
     { key: 'github:acme/app#100', state: 'idle', pinned: false, pendingAsks: 0, lastActivity: '2026-12-14T12:00:00.000Z' },
     // Protected by group, ticket, pinned, or standing prefix (including with completed deliverables) -> keep
@@ -161,6 +162,7 @@ test('sweepAutoArchive archives completed deliverables past grace and idle ephem
     'dependabot-alert:acme/app#3',
     'github:acme/app#99',
     'homelab:alerts:disk',
+    'playtest:quackstorm',
     'sentry:quack-backend#42',
     'sleeper:L1:9:lineup',
   ]);
