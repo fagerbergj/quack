@@ -217,4 +217,31 @@ test('merge_pull_request emits github.pr.conflicting when PR is dirty/unmergeabl
   );
   assert.equal((await headModified.svc.invokeAction!('merge_pull_request', mergeParams, { trust: 'public' })).status, 409);
   assert.equal(headModifiedEvents.length, 0);
+
+  // Dirty PR with failing CI and missing approval still emits github.pr.conflicting after eligibility passes.
+  const dirtyRedCiEvents: DomainEvent[] = [];
+  const dirtyRedCi = makeHarness(
+    {
+      pr: { ...basePr, mergeable: false, mergeable_state: 'dirty' },
+      reviews: [],
+      checkRuns: [{ name: 'check', status: 'completed', conclusion: 'failure' }],
+    },
+    defaultPolicy,
+    { emit: (ev) => dirtyRedCiEvents.push(ev) },
+  );
+  const dirtyRedCiRes = await dirtyRedCi.svc.invokeAction!('merge_pull_request', mergeParams, { trust: 'public' });
+  assert.equal(dirtyRedCiRes.status, 409);
+  assert.equal(dirtyRedCiEvents.length, 1);
+  assert.equal(dirtyRedCiEvents[0]!.type, 'github.pr.conflicting');
+  assert.equal(dirtyRedCi.calls.some((c) => c.path.includes('/reviews') || c.path.includes('/check-runs')), false);
+
+  // Ineligible dirty PR (disallowed author or draft) must NOT emit github.pr.conflicting.
+  const dirtyIneligibleEvents: DomainEvent[] = [];
+  const dirtyIneligible = makeHarness(
+    { ...greenState(), pr: { ...basePr, user: { login: 'stranger' }, mergeable: false, mergeable_state: 'dirty' } },
+    defaultPolicy,
+    { emit: (ev) => dirtyIneligibleEvents.push(ev) },
+  );
+  assert.equal((await dirtyIneligible.svc.invokeAction!('merge_pull_request', mergeParams, { trust: 'public' })).status, 403);
+  assert.equal(dirtyIneligibleEvents.length, 0);
 });

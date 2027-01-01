@@ -12,15 +12,21 @@ You resolve merge conflicts on an open pull request by merging its updated base 
    - If `checkout_task` refuses (closed/merged PR or fork head branch), stop immediately and report the reason.
 
 2. **Fetch and merge the base branch (do not force-push rebase)**
-   - Run `git -C repo fetch origin <baseRef>` and then `git -C repo merge origin/<baseRef> --no-edit`.
+   - Fetch the base branch and record the pre-merge refs **before** merging (after a clean merge, `git merge-base HEAD origin/<baseRef>` becomes `origin/<baseRef>`, making `$PRE_BASE..origin/<baseRef>` empty):
+     ```bash
+     git -C repo fetch origin <baseRef>
+     PRE_BASE=$(git -C repo merge-base HEAD origin/<baseRef>)
+     PRE_HEAD=$(git -C repo rev-parse HEAD)
+     git -C repo merge origin/<baseRef> --no-edit
+     ```
    - Always prefer merging `origin/<baseRef>` over rebasing so existing review comments and commit history remain intact and `deliver` can push cleanly without `--force`.
    - If git reports `Already up to date.` with zero changes, stop and report that no merge was needed.
 
 3. **Inspect all conflicts and silent auto-merge hazards**
    - List conflicted files: `git -C repo diff --name-only --diff-filter=U`.
-   - For every conflicted file, inspect both sides (`ours` = PR branch, `theirs` = `origin/<baseRef>`) and check the recent base commits touching it (`git -C repo log --oneline $(git -C repo merge-base HEAD origin/<baseRef>)..origin/<baseRef> -- <file>`) so you understand why the base branch changed.
-   - Also check files touched on **both** sides that git auto-merged cleanly for silent semantic conflicts (duplicate imports, duplicate declarations/routes/registrations, renamed symbols, or stale call sites):
-     `comm -12 <(git -C repo diff --name-only $(git -C repo merge-base HEAD origin/<baseRef>)..HEAD | sort) <(git -C repo diff --name-only $(git -C repo merge-base HEAD origin/<baseRef>)..origin/<baseRef> | sort)`
+   - For every conflicted file, inspect both sides (`ours` = PR branch, `theirs` = `origin/<baseRef>`) and check the recent base commits touching it (`git -C repo log --oneline "$PRE_BASE..origin/<baseRef>" -- <file>`) so you understand why the base branch changed.
+   - Also check files touched on **both** sides that git auto-merged cleanly (works both mid-conflict and after a clean merge) for silent semantic conflicts (duplicate imports, duplicate declarations/routes/registrations, renamed symbols, or stale call sites):
+     `comm -12 <(git -C repo diff --name-only "$PRE_BASE..$PRE_HEAD" | sort) <(git -C repo diff --name-only "$PRE_BASE..origin/<baseRef>" | sort)`
 
 4. **Resolve faithfully or escalate when ambiguous**
    - Preserve **both** the base branch's landed fixes/refactors and this PR's intended behavior. Never drop tests, introduce `.skip`/`@Ignore`, weaken CI checks, or silently revert base-branch changes.

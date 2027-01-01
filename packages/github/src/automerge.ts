@@ -83,9 +83,7 @@ function checkPrEligibility(pr: LivePr | undefined, parsed: ParsedMerge, policy:
   return undefined;
 }
 
-async function verifyMergeGuards(app: GithubApp, pr: LivePr | undefined, parsed: ParsedMerge, policy: AutoMergeSettings): Promise<TriggerActionResult | undefined> {
-  const prErr = checkPrEligibility(pr, parsed, policy);
-  if (prErr) return prErr;
+async function verifyReviewAndCi(app: GithubApp, parsed: ParsedMerge, policy: AutoMergeSettings): Promise<TriggerActionResult | undefined> {
   if (policy.requireAppApproval !== false) {
     const revErr = await checkReviews(app, parsed.owner, parsed.repo, parsed.number, parsed.headSha);
     if (revErr) return revErr;
@@ -125,12 +123,14 @@ export async function mergePullRequest(
   let pr: LivePr | undefined;
   try {
     pr = (await app.asInstallation(parsed.owner, parsed.repo, 'GET', `/repos/${parsed.owner}/${parsed.repo}/pulls/${parsed.number}`)).json as LivePr | undefined;
-    const guardErr = await verifyMergeGuards(app, pr, parsed, policy);
-    if (guardErr) return guardErr;
+    const prErr = checkPrEligibility(pr, parsed, policy);
+    if (prErr) return prErr;
     if (isPrConflicting(pr)) {
       emitConflict(emit, parsed, pr);
       return fail(409, 'pull request is not mergeable due to merge conflicts');
     }
+    const guardErr = await verifyReviewAndCi(app, parsed, policy);
+    if (guardErr) return guardErr;
     const merged = await app.asInstallation(parsed.owner, parsed.repo, 'PUT', `/repos/${parsed.owner}/${parsed.repo}/pulls/${parsed.number}/merge`, { sha: parsed.headSha, merge_method: parsed.method });
     if (merged.status < 200 || merged.status >= 300) {
       const msg = typeof (merged.json as { message?: unknown } | undefined)?.message === 'string' ? (merged.json as { message: string }).message : '';

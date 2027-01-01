@@ -23,6 +23,7 @@ function makeConflictHarness(opts: {
   repoPrivate?: boolean;
   repoStatus?: number;
   listPulls?: MockPr[];
+  listPages?: Array<{ items: MockPr[]; nextPage?: number }>;
   details?: Record<number, MockPr[]>;
   throwOnList?: Error;
 }) {
@@ -48,6 +49,13 @@ function makeConflictHarness(opts: {
       }
       if (method === 'GET' && /\/pulls\?/.test(path)) {
         if (opts.throwOnList) throw opts.throwOnList;
+        if (opts.listPages) {
+          const pageNum = Number(/[?&]page=(\d+)/.exec(path)?.[1] ?? '1');
+          const entry = opts.listPages[pageNum - 1];
+          const basePath = path.replace(/&page=\d+/, '');
+          const link = entry?.nextPage ? `<https://api.github.com${basePath}&page=${entry.nextPage}>; rel="next"` : '';
+          return { status: 200, json: entry?.items ?? [], link };
+        }
         return { status: 200, json: opts.listPulls ?? [], link: '' };
       }
       const prMatch = /\/pulls\/(\d+)$/.exec(path);
@@ -229,6 +237,40 @@ test('check_pr_conflicts supports includeDrafts, skips closed/missing PRs on det
   assert.equal(emitted.length, 1);
   assert.equal(emitted[0]!.data.number, 30);
   assert.equal(emitted[0]!.data.draft, true);
+});
+
+test('check_pr_conflicts paginates past page 1 when page 1 has only drafts or other authors, stopping once maxPrs matches are collected', async () => {
+  const page1Draft = prItem(40, { draft: true, user: { login: 'quack-jason[bot]' }, mergeable: false, mergeable_state: 'dirty' });
+  const page1Other = prItem(41, { user: { login: 'someone-else' }, mergeable: false, mergeable_state: 'dirty' });
+  const page2Match1 = prItem(42, { user: { login: 'quack-jason[bot]' }, head: { sha: HEAD_1, ref: 'quack/42' }, mergeable: false, mergeable_state: 'dirty' });
+  const page2Match2 = prItem(43, { user: { login: 'quack-jason[bot]' }, head: { sha: HEAD_2, ref: 'quack/43' }, mergeable: true, mergeable_state: 'clean' });
+  const page3Match = prItem(44, { user: { login: 'quack-jason[bot]' }, head: { sha: HEAD_3, ref: 'quack/44' }, mergeable: false, mergeable_state: 'dirty' });
+
+  const { svc, calls, emitted } = makeConflictHarness({
+    listPages: [
+      { items: [page1Draft, page1Other], nextPage: 2 },
+      { items: [page2Match1, page2Match2], nextPage: 3 },
+      { items: [page3Match] },
+    ],
+    details: { 42: [page2Match1], 43: [page2Match2], 44: [page3Match] },
+  });
+
+  const res = await svc.invokeAction!(
+    'check_pr_conflicts',
+    { owner: 'acme', repo: 'widgets', baseRef: 'main', author: 'quack-jason[bot]', maxPrs: 2 },
+    { trust: 'public' },
+  );
+  assert.equal(res.ok, true);
+  assert.deepEqual(res.data, { checked: 2, conflicting: 1, emitted: 1, pending: 0 });
+  assert.deepEqual(
+    calls.filter((c) => /\/pulls\?/.test(c.path)).map((c) => c.path),
+    [
+      '/repos/acme/widgets/pulls?state=open&base=main&per_page=30',
+      '/repos/acme/widgets/pulls?state=open&base=main&per_page=30&page=2',
+    ],
+  );
+  assert.equal(emitted.length, 1);
+  assert.equal(emitted[0]!.data.number, 42);
 });
 
 test('loadSkillsDir loads resolve-conflicts cleanly with valid frontmatter and real GitHub tools', () => {

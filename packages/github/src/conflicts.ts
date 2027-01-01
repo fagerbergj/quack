@@ -1,5 +1,5 @@
 import type { AppContext, DomainEvent, TriggerActionResult } from '@quack/sdk';
-import { GithubError, NoInstallation, RateLimited, type GithubApp } from './app.ts';
+import { GithubError, NoInstallation, pagedGet, RateLimited, type GithubApp } from './app.ts';
 
 const NAME_RE = /^[\w.-]+$/;
 const DEFAULT_MAX_PRS = 20;
@@ -208,6 +208,21 @@ async function scanCandidates(
   return { checked, conflictingNums, emitted, pending };
 }
 
+async function collectMatchingCandidates(app: GithubApp, parsed: ParsedConflictParams, baseRef: string): Promise<ConflictPrPayload[]> {
+  const candidates: ConflictPrPayload[] = [];
+  const listPath = `/repos/${parsed.owner}/${parsed.repo}/pulls?state=open&base=${encodeURIComponent(baseRef)}&per_page=30`;
+  await pagedGet<ConflictPrPayload>(app, parsed.owner, parsed.repo, listPath, {
+    onPage: (page) => {
+      for (const pr of page) {
+        if (!matchesCandidate(pr, parsed)) continue;
+        candidates.push(pr);
+        if (candidates.length >= parsed.maxPrs) return false;
+      }
+    },
+  });
+  return candidates;
+}
+
 /** Deterministically checks open PRs targeting a base branch for merge conflicts and emits `github.pr.conflicting` events. */
 export async function checkPrConflicts(
   app: GithubApp,
@@ -219,12 +234,7 @@ export async function checkPrConflicts(
   try {
     const resolved = await resolveBase(app, parsed);
     if ('ok' in resolved) return resolved;
-    const perPage = Math.min(100, Math.max(30, parsed.maxPrs));
-    const listPath = `/repos/${parsed.owner}/${parsed.repo}/pulls?state=open&base=${encodeURIComponent(resolved.baseRef)}&per_page=${perPage}`;
-    const rawList = (await app.asInstallation(parsed.owner, parsed.repo, 'GET', listPath)).json;
-    const candidates = (Array.isArray(rawList) ? (rawList as ConflictPrPayload[]) : [])
-      .filter((pr) => matchesCandidate(pr, parsed))
-      .slice(0, parsed.maxPrs);
+    const candidates = await collectMatchingCandidates(app, parsed, resolved.baseRef);
     const { checked, conflictingNums, emitted, pending } = await scanCandidates(app, deps, parsed, candidates, resolved.isPrivate);
     const conflicting = conflictingNums.length;
     const numsNote = conflicting ? ` (#${conflictingNums.join(', #')})` : '';
