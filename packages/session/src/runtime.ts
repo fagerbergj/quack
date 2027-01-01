@@ -5,7 +5,7 @@ import { AssistantEntry, createRegistry, defineExtension, GenerationTask, Harnes
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { actionable, Approvals, Failures, MODEL_RETRY, modelWait, pendingApprovals, Questions, withdrawApprovals, withdrawForMessages, type DispatchingExtension, type ModelWait, type Principal, type SubmitResult } from '@quack/sdk';
+import { actionable, activateSkills, Approvals, Failures, MODEL_RETRY, modelWait, pendingApprovals, Questions, skillsOf, withdrawApprovals, withdrawForMessages, type DispatchingExtension, type ModelWait, type Principal, type SubmitResult } from '@quack/sdk';
 import { loopGuardExtension } from './loop-guard.ts';
 import { cutOffExtension } from './cut-off.ts';
 import { unknownToolExtension } from './unknown-tool.ts';
@@ -182,6 +182,7 @@ export async function openSession(opts: { dir: string; models: MutableModels; ag
 
   const dispatch = (opts.agent.extensions as DispatchingExtension[] | undefined)?.find((e) => e.dispatch)?.dispatch;
   const resume = (opts.agent.extensions as DispatchingExtension[] | undefined)?.find((e) => e.resume)?.resume;
+  const sessionSkills = skillsOf(opts.agent.extensions);
 
   async function answerText(entryId: unknown): Promise<string> {
     const entry = await root.commit((tx) => tx.entry(AssistantEntry, entryId as never), ctx);
@@ -311,12 +312,14 @@ export async function openSession(opts: { dir: string; models: MutableModels; ag
     },
     // Images ride in the user message, so the transcript shows them after a reload; a model without image input is refused.
     // `by` is the principal the distributor named on the request; none means a service sent it.
-    async submit(input: string, requestId?: string, wait = false, whenBusy?: 'steer' | 'followUp', images: ImageContent[] = [], by?: Principal): Promise<SubmitResult> {
-      if (!images.length) return this.submitContent(input, requestId, wait, whenBusy, by);
+    activateSkills: (names: readonly string[]) => activateSkills(root, sessionSkills, names, ctx),
+    async submit(input: string, requestId?: string, wait = false, whenBusy?: 'steer' | 'followUp', images: ImageContent[] = [], by?: Principal, skills?: readonly string[]): Promise<SubmitResult> {
+      if (!images.length) return this.submitContent(input, requestId, wait, whenBusy, by, skills);
       if (!sees) throw new Error(CANNOT_SEE_IMAGES);
-      return this.submitContent([...(input ? [{ type: 'text' as const, text: input }] : []), ...images], requestId, wait, whenBusy, by);
+      return this.submitContent([...(input ? [{ type: 'text' as const, text: input }] : []), ...images], requestId, wait, whenBusy, by, skills);
     },
-    async submitContent(content: UserInput, requestId?: string, wait = false, whenBusy?: 'steer' | 'followUp', by?: Principal): Promise<SubmitResult> {
+    async submitContent(content: UserInput, requestId?: string, wait = false, whenBusy?: 'steer' | 'followUp', by?: Principal, skills?: readonly string[]): Promise<SubmitResult> {
+      if (skills?.length) await activateSkills(root, sessionSkills, skills, ctx);
       const taken = typeof content === 'string' ? await dispatch?.({ harness, root }, content, requestId, wait) : undefined;
       if (taken) return taken;
       const submission = (await harness.submission(await admit(content, requestId, whenBusy, by), ctx))!;

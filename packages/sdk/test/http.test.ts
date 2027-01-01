@@ -77,6 +77,10 @@ test('submitToSession encodes the key and agent and sends only the given fields'
   await submitToSession('http://d', { key: 'a b:1/2', agent: 'x y', input: 'hi', requestId: 'r', whenBusy: 'followUp' }, fake);
   assert.deepEqual(seen, [{ url: 'http://d/sessions/a%20b%3A1%2F2/invocations?agent=x%20y', body: { input: 'hi', requestId: 'r', whenBusy: 'followUp' } }]);
   assert.equal(invocationRequest('http://d', { key: 'k', agent: 'a', input: 'i', requestId: 'r', wait: true }).body, '{"input":"i","requestId":"r","wait":true}');
+  assert.deepEqual(
+    JSON.parse(invocationRequest('http://d', { key: 'k', agent: 'a', input: 'i', requestId: 'r', skills: ['pr-review', 'doctor'] }).body),
+    { input: 'i', requestId: 'r', skills: ['pr-review', 'doctor'] },
+  );
   const wf = invocationRequest('http://d', { key: 'sleeper:L1:9:lineup', workflow: 'sleeper.lineup', input: '{}', requestId: 'r1' });
   assert.deepEqual([wf.url, wf.body], ['http://d/sessions/sleeper%3AL1%3A9%3Alineup/invocations?workflow=sleeper.lineup', '{"input":"{}","requestId":"r1"}']);
   assert.throws(() => invocationRequest('http://d', { key: 'k', input: 'i', requestId: 'r' }), /requires agent or workflow/);

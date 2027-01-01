@@ -434,6 +434,9 @@ test('POST /checkups attaches structured Diagnosis to snapshot and enforces 409/
   assert.deepEqual([startRes.status, startRes.headers.get('location')], [202, `/apps/doctor/checkups/${checkup.id}`]);
   await h.app.waitIdle();
   assert.equal(h.submittedSessions.length, 1);
+  assert.deepEqual(h.submittedSessions[0]?.body.skills, ['doctor']);
+  assert.match(String(h.submittedSessions[0]?.body.input), new RegExp(`^Run checkup \`${checkup.id}\` \\(trigger: manual\\)\\.`));
+  assert.doesNotMatch(String(h.submittedSessions[0]?.body.input), /Load the/i);
 
   const dup = await h.api.post<{ activeCheckupId?: string }>('/checkups');
   assert.deepEqual([dup.status, dup.json.activeCheckupId], [409, checkup.id]);

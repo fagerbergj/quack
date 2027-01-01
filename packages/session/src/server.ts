@@ -28,18 +28,25 @@ function parseVerdict(body: unknown): { decision: 'approve' | 'reject'; reason?:
   return reason !== undefined && typeof reason !== 'string' ? 'reason must be a string' : { decision, reason };
 }
 
-type Invocation = { input: string; requestId?: string; wait?: boolean; whenBusy?: 'followUp' | 'steer'; title?: string; meta?: Record<string, unknown> };
+type Invocation = { input: string; requestId?: string; wait?: boolean; whenBusy?: 'followUp' | 'steer'; title?: string; meta?: Record<string, unknown>; skills?: string[] };
+
+const isValidSkills = (v: unknown): v is string[] | undefined =>
+  v === undefined || (Array.isArray(v) && v.every((s) => typeof s === 'string' && s.trim().length > 0));
+
+const isValidMeta = (v: unknown): v is Record<string, unknown> | undefined =>
+  v === undefined || (isPlainObject(v) && typeof v.id === 'string');
 
 function parseInvocation(body: unknown): Invocation | string {
   if (!isPlainObject(body)) return 'body must be a JSON object';
-  const { input, requestId, wait, whenBusy, title, meta } = body;
+  const { input, requestId, wait, whenBusy, title, meta, skills } = body;
   if (typeof input !== 'string' || !input) return 'input must be a non-empty string';
   if (requestId !== undefined && typeof requestId !== 'string') return 'requestId must be a string';
   if (wait !== undefined && typeof wait !== 'boolean') return 'wait must be a boolean';
   if (![undefined, 'followUp', 'steer'].includes(whenBusy as string)) return 'whenBusy must be followUp or steer';
   if (title !== undefined && typeof title !== 'string') return 'title must be a string';
-  if (meta !== undefined && (!isPlainObject(meta) || typeof meta.id !== 'string')) return 'meta must be an object with a string id';
-  return { input, requestId, wait, whenBusy: whenBusy as Invocation['whenBusy'], title, meta };
+  if (!isValidMeta(meta)) return 'meta must be an object with a string id';
+  if (!isValidSkills(skills)) return 'skills must be an array of non-empty strings';
+  return { input, requestId, wait, whenBusy: whenBusy as Invocation['whenBusy'], title, meta, skills };
 }
 
 type Route = (session: Session, req: IncomingMessage, match: RegExpExecArray, who: Principal | undefined) => Promise<[number, unknown]>;
@@ -60,6 +67,7 @@ async function answer(session: Session, req: IncomingMessage, match: RegExpExecA
 async function invoke(session: Session, req: IncomingMessage, _match: RegExpExecArray, who: Principal | undefined): Promise<[number, unknown]> {
   const inv = parseInvocation(await readJson(req));
   if (typeof inv === 'string') return [400, { error: inv }];
+  if (inv.skills?.length) await session.activateSkills(inv.skills);
   if (inv.title) await session.recordTitle(inv.title);
   if (inv.meta) await session.recordMeta(inv.meta);
   return [inv.wait ? 200 : 202, await session.submit(inv.input, inv.requestId, inv.wait, inv.whenBusy, [], who)];

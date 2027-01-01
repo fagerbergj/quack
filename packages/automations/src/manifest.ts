@@ -1,7 +1,17 @@
-import { checkedSettings, deferredFromConfig, type ConfigFieldDef, type ExtensionManifest } from '@quack/sdk';
+import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { checkedSettings, deferredFromConfig, loadSkillsDir, type ConfigFieldDef, type ExtensionManifest } from '@quack/sdk';
 import { createAutomationsService } from './service.ts';
 import { settingsProblems, type AutomationsSettings } from './settings.ts';
 import { automationsSessionExtensions } from './tools.ts';
+
+const DEFAULT_SKILLS_DIR = fileURLToPath(new URL('../../../skills', import.meta.url));
+
+function resolveKnownSkills(env: Record<string, string | undefined>): ReadonlySet<string> | undefined {
+  const override = env.QUACK_SKILLS_DIR?.trim();
+  const dir = override && existsSync(override) ? override : DEFAULT_SKILLS_DIR;
+  return existsSync(dir) ? new Set(loadSkillsDir(dir).map((s) => s.name)) : undefined;
+}
 
 const AUTOMATIONS_CONFIG_SCHEMA: readonly ConfigFieldDef[] = [
   {
@@ -86,6 +96,7 @@ export const manifest: ExtensionManifest = {
       subscribe: (on) => ctx.subscribe(on),
       invokeAction: ctx.invokeAction ? (a, p, c) => ctx.invokeAction!(a, p, c) : undefined,
       manifests: ctx.manifests,
+      knownSkills: resolveKnownSkills(ctx.env),
     });
   },
 };

@@ -406,3 +406,84 @@ test('GET /pending lists queued triggers with pendingCount on GET / and DELETE /
   const delAgain = await api('DELETE', `/pending/${encodeURIComponent('sdlc/pr-review:ev-sess')}`);
   assert.equal(delAgain.status, 404);
 });
+
+test('automations validate, patch, expose via MCP, and forward first-class skills on cron, event, and manual runs', async () => {
+  let clock = new Date('2026-01-01T08:00:00Z');
+  const sent: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const { svc, api } = h.start({
+    now: () => clock,
+    knownSkills: new Set(['pr-review', 'daily-briefing', 'doctor']),
+    fetch: (async (url: string, init?: RequestInit) => {
+      if (url.includes('/invocations')) {
+        const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as Record<string, unknown>;
+        sent.push({ url, body });
+      }
+      return jsonRes({}, 202);
+    }) as typeof fetch,
+  });
+
+  // Validation rejects skills with action, empty array, blank/non-string items, and unknown skills.
+  for (const bad of [
+    { action: 'github.merge_pull_request', cron: '0 9 * * *', skills: ['pr-review'] },
+    { agent: 'quack', cron: '0 9 * * *', sessionKey: 's:1', input: 'hi', skills: [] },
+    { agent: 'quack', cron: '0 9 * * *', sessionKey: 's:1', input: 'hi', skills: [''] },
+    { agent: 'quack', cron: '0 9 * * *', sessionKey: 's:1', input: 'hi', skills: [123] },
+    { agent: 'quack', cron: '0 9 * * *', sessionKey: 's:1', input: 'hi', skills: ['nonexistent'] },
+  ]) {
+    const res = await api('PUT', '/bad-skills', bad);
+    assert.equal(res.status, 400, JSON.stringify(bad));
+  }
+
+  // Cron schedule with skills forwards skills on tick() and runNow(), and PATCH updates or clears skills.
+  const created = await api<ScheduleView & { skills?: string[] }>('PUT', '/morning', {
+    agent: 'quack',
+    cron: '0 9 * * *',
+    sessionKey: 'briefing:morning',
+    input: 'Build the morning briefing.',
+    skills: ['daily-briefing'],
+  });
+  assert.deepEqual([created.status, created.json.skills], [201, ['daily-briefing']]);
+
+  clock = new Date('2026-01-01T09:00:00Z');
+  await svc.tick();
+  assert.deepEqual(sent.at(-1)?.body.skills, ['daily-briefing']);
+
+  const manual = await api('POST', '/morning/run', {});
+  assert.equal(manual.status, 200);
+  assert.deepEqual(sent.at(-1)?.body.skills, ['daily-briefing']);
+
+  // PATCH updates skills, rejects invalid skills with 422, and clears with null.
+  const patched = await api<ScheduleView & { skills?: string[] }>('PATCH', '/morning', { skills: ['daily-briefing', 'doctor'] });
+  assert.deepEqual([patched.status, patched.json.skills], [200, ['daily-briefing', 'doctor']]);
+  assert.equal((await api('PATCH', '/morning', { skills: ['nope'] })).status, 422);
+  const cleared = await api<ScheduleView & { skills?: string[] }>('PATCH', '/morning', { skills: null });
+  assert.deepEqual([cleared.status, cleared.json.skills], [200, undefined]);
+
+  // Event trigger forwards skills in buildTriggerSubmission.
+  const evAuto = await api('PUT', '/pr-ev', {
+    agent: 'quack',
+    on: { event: 'github.pr.labeled' },
+    sessionKey: 'github:{{data.repo}}#{{data.number}}',
+    input: 'Review pull request {{data.repo}}#{{data.number}}.',
+    skills: ['pr-review'],
+  });
+  assert.equal(evAuto.status, 201);
+  await svc.dispatchEvent('', ev('github.pr.labeled', { repo: 'acme/app', number: 12 }, { id: 'ev-pr-1' }));
+  assert.deepEqual(sent.at(-1)?.body.skills, ['pr-review']);
+  assert.equal(sent.at(-1)?.body.input, 'Review pull request acme/app#12.');
+
+  // MCP automations_upsert persists skills and automations_list includes them.
+  const upsert = await api<{ result?: { isError?: boolean; content?: Array<{ text?: string }> } }>('POST', '/mcp', {
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: {
+      name: 'automations_upsert',
+      arguments: { id: 'mcp-skill-job', agent: 'quack', cron: '0 10 * * *', sessionKey: 'ops:doc', input: 'Run check.', skills: ['doctor'] },
+    },
+  });
+  assert.equal(upsert.status, 200);
+  assert.ok(!upsert.json.result?.isError, JSON.stringify(upsert.json));
+  const fetched = await api<{ skills?: string[] }>('GET', '/mcp-skill-job');
+  assert.deepEqual(fetched.json.skills, ['doctor']);
+});

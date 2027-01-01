@@ -5,7 +5,7 @@ import { reviewPullRequest } from '../src/action.ts';
 
 afterEach(() => primeSessionEndpoint(undefined));
 
-const sent: Array<{ url: string; body: Record<string, string> }> = [];
+const sent: Array<{ url: string; body: Record<string, unknown> }> = [];
 const fakeFetch = (async (url: string, init?: RequestInit) => {
   if (url.endsWith('/pulls/acme/secret/9/head')) return new Response(JSON.stringify({ headSha: 'abc', body: '', private: true }), { status: 200 });
   if (url.endsWith('/pulls/acme/widgets/7/head')) return new Response(JSON.stringify({ headSha: 'abc', body: '', private: false }), { status: 200 });
@@ -21,7 +21,9 @@ test('review_pull_request starts the reviewer under the label\'s session key wit
   const started = await reviewPullRequest.start({ url: 'https://github.com/acme/widgets/pull/7' }, ctx);
   assert.deepEqual(started, { session: 'github:acme/widgets#7', title: 'Review acme/widgets#7' });
   assert.equal(sent[0].url, 'http://d/sessions/github%3Aacme%2Fwidgets%237/invocations?agent=quack&trust=public');
-  assert.match(sent[0].body.input, /review pull request acme\/widgets#7/i);
+  assert.deepEqual(sent[0].body.skills, ['pr-review']);
+  assert.match(String(sent[0].body.input), /^Review pull request acme\/widgets#7/);
+  assert.doesNotMatch(String(sent[0].body.input), /Load the/i);
   assert.equal(sent[0].body.title, 'Review acme/widgets#7');
 });
 

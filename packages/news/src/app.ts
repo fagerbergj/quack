@@ -42,7 +42,7 @@ function buildRunPrompt(opts: Parameters<DispatchRunFn>[0]): string {
     ? `source_ids=${JSON.stringify(opts.sourceIds)}`
     : `force_all_sources=${Boolean(opts.forceAllSources)}`;
   const note = opts.note?.trim() ? ` Focus note: ${opts.note.trim()}` : '';
-  return `Load the news-curator skill and run a News Report curation pass for run_id="${opts.run.id}" (${scope}).${note}`;
+  return `Run a News Report curation pass for run_id="${opts.run.id}" (${scope}).${note}`;
 }
 
 function createSessionDispatcher(distributorUrl: string, doFetch: typeof fetch): DispatchRunFn {
@@ -55,6 +55,7 @@ function createSessionDispatcher(distributorUrl: string, doFetch: typeof fetch):
         agent: 'quack',
         title: 'News Report',
         requestId: `news-run:${opts.run.id}`,
+        skills: ['news-curator'],
         input: buildRunPrompt(opts),
         whenBusy: 'followUp',
         wait: false,

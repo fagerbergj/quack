@@ -76,6 +76,8 @@ export type Automation = {
   on?: EventTrigger;
   sessionKey?: string;
   input?: string;
+  /** Optional skill names activated on the target session before submitting `input` (invalid with `action`). */
+  skills?: string[];
   /** Optional session title (supports `{{...}}` templates for event triggers). */
   title?: string;
   /** Behavior when target session is busy mid-run (default `'queue'`). */
@@ -88,7 +90,7 @@ export type Automation = {
 
 export const AUTOMATION_FIELDS = new Set([
   'enabled', 'agent', 'workflow', 'action', 'params', 'trust', 'cron', 'tz', 'times', 'on',
-  'sessionKey', 'input', 'title', 'whenBusy', 'dedupeKey', 'deadline',
+  'sessionKey', 'input', 'skills', 'title', 'whenBusy', 'dedupeKey', 'deadline',
 ]);
 
 const MAX_BACKLOG = 1000;
@@ -147,24 +149,35 @@ function validateParams(params: unknown, allowTemplates: boolean) {
   }
 }
 
-function validateTarget(s: Automation) {
+function validateSkills(skills: unknown, knownSkills?: ReadonlySet<string>) {
+  if (!Array.isArray(skills) || skills.length === 0 || !skills.every((x) => typeof x === 'string' && x.trim().length > 0)) {
+    throw new Error('skills must be a non-empty array of skill names');
+  }
+  if (!knownSkills) return;
+  const unknown = skills.map((s) => s.trim()).filter((name) => !knownSkills.has(name));
+  if (unknown.length) throw new Error(`unknown skill${unknown.length > 1 ? 's' : ''}: ${unknown.join(', ')}`);
+}
+
+function validateTarget(s: Automation, knownSkills?: ReadonlySet<string>) {
   const hasAgent = typeof s.agent === 'string' && s.agent.length > 0;
   const hasWorkflow = typeof s.workflow === 'string' && s.workflow.length > 0;
   const hasAction = typeof s.action === 'string' && s.action.length > 0;
   if (Number(hasAgent) + Number(hasWorkflow) + Number(hasAction) !== 1) throw new Error('need exactly one of agent, workflow, or action');
   if (hasAction) {
     if (!ACTION_RE.test(s.action!)) throw new Error('action must be <app>.<name>');
+    if (s.skills !== undefined) throw new Error('skills is not valid with action');
     validateParams(s.params, Boolean(s.on));
     return;
   }
   if (s.params !== undefined) throw new Error('params is only valid with action');
   if (typeof s.sessionKey !== 'string' || !s.sessionKey || typeof s.input !== 'string') throw new Error('need id, sessionKey and input');
+  if (s.skills !== undefined) validateSkills(s.skills, knownSkills);
 }
 
 /** Rejects a definition the timer or trigger engine could not honor; returns it unchanged. */
-export function validate(s: Automation): Automation {
+export function validate(s: Automation, opts?: { knownSkills?: ReadonlySet<string> }): Automation {
   if (typeof s.id !== 'string' || !s.id) throw new Error('need id');
-  validateTarget(s);
+  validateTarget(s, opts?.knownSkills);
   const triggerModes = [Boolean(s.cron), Boolean(s.times), Boolean(s.on)].filter(Boolean).length;
   if (triggerModes !== 1) throw new Error('need exactly one of cron, times, or on');
   validateOptionalMeta(s);

@@ -11,9 +11,9 @@ Manage recurring cron schedules, one-shot timers, and event-driven triggers in Q
 1. Call `automations_list` first to see existing ids, cron/times/event rules, targets, and last/next run times so you do not duplicate or clobber an existing rule.
 2. Use `automations_upsert` (mutating — requires person approval) with a unique `id`, **one target**, and **one trigger**:
    - **Target (pick exactly one):**
-     - `agent` (e.g. `"quack"`) + `sessionKey` + `input`
-     - `workflow` (e.g. `"sleeper.lineup"`) + `sessionKey` + `input`
-     - `action` (e.g. `"github.merge_pull_request"`) + `params` (deterministic server-side action; string params support strict `{{field}}` templates for event triggers)
+     - `agent` (e.g. `"quack"`) + `sessionKey` + `input` + optional `skills` (array of skill names activated structurally before submitting `input`, instead of prepending `"Load the <name> skill..."`)
+     - `workflow` (e.g. `"sleeper.lineup"`) + `sessionKey` + `input` + optional `skills`
+     - `action` (e.g. `"github.merge_pull_request"`) + `params` (deterministic server-side action; string params support strict `{{field}}` templates for event triggers; `skills` is invalid with `action`)
    - **Trigger (pick exactly one):**
      - `cron` (5-field expression) + optional IANA `tz` + optional `deadline`
      - `times` (array of ISO-8601 timestamps) + optional `deadline`
