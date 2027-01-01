@@ -277,7 +277,7 @@ function SubLayerSection({ sub, scopeId, open, onToggle, ctx }: {
   sub: SubLayer;
   scopeId: string;
   open: boolean;
-  onToggle: (id: string) => void;
+  onToggle: (id: string, currentlyOpen: boolean) => void;
   ctx: RowListContext;
 }) {
   return (
@@ -285,7 +285,7 @@ function SubLayerSection({ sub, scopeId, open, onToggle, ctx }: {
       <button
         type="button"
         aria-expanded={open}
-        onClick={() => onToggle(sub.id)}
+        onClick={() => onToggle(sub.id, open)}
         className="focus-ring mx-2 flex min-h-8 w-[calc(100%-1rem)] cursor-pointer items-center gap-1.5 rounded-lg border-0 bg-transparent py-1 pr-2 pl-5 text-left text-[12.5px] font-medium text-ink-2 transition hover:bg-soft/70 hover:text-ink"
       >
         <Chevron open={open} size={12} />
@@ -305,14 +305,16 @@ function SubLayerSection({ sub, scopeId, open, onToggle, ctx }: {
   );
 }
 
-export function ScopeSection({ scope, expanded, onToggle, ctx, onArchiveScope }: {
+export function ScopeSection({ scope, autoExpand = false, isOpen, onToggle, ctx, onArchiveScope }: {
   scope: ScopeFolder;
-  expanded: ReadonlySet<string>;
-  onToggle: (id: string) => void;
+  autoExpand?: boolean;
+  isOpen: (id: string, defaultOpen?: boolean) => boolean;
+  onToggle: (id: string, currentlyOpen: boolean) => void;
   ctx: RowListContext;
   onArchiveScope: (scope: ScopeFolder, targets: Row[]) => void;
 }) {
-  const open = expanded.has(scope.id);
+  const open = isOpen(scope.id, autoExpand);
+  const soloSub = scope.subLayers.length === 1 && scope.pinnedRoutines.length === 0 && scope.directRows.length === 0;
   const archivable = archivableInBranch(scope.allRows);
   return (
     <section aria-label={scope.name} className="group/scope mt-0.5">
@@ -320,7 +322,7 @@ export function ScopeSection({ scope, expanded, onToggle, ctx, onArchiveScope }:
         <button
           type="button"
           aria-expanded={open}
-          onClick={() => onToggle(scope.id)}
+          onClick={() => onToggle(scope.id, open)}
           className="focus-ring flex min-h-9 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg border-0 bg-transparent px-2 py-1.5 text-left text-[13.5px] font-semibold text-ink"
         >
           <Chevron open={open} />
@@ -356,7 +358,7 @@ export function ScopeSection({ scope, expanded, onToggle, ctx, onArchiveScope }:
               key={sub.id}
               sub={sub}
               scopeId={scope.id}
-              open={expanded.has(sub.id)}
+              open={isOpen(sub.id, soloSub)}
               onToggle={onToggle}
               ctx={ctx}
             />
@@ -429,7 +431,7 @@ export function TriageBanner({ count, onReview, onDismiss }: {
   return (
     <div className="mt-2.5 flex items-center gap-2 rounded-full bg-accent-soft px-3 py-1.5 text-xs font-medium text-accent-ink">
       <span aria-hidden="true" className="flex-none text-[11px]">✦</span>
-      <span className="min-w-0 flex-1 truncate">{count} untagged to triage</span>
+      <span className="min-w-0 flex-1 truncate">{count} {count === 1 ? 'session' : 'sessions'} to organize</span>
       <button
         type="button"
         onClick={onReview}
@@ -439,7 +441,7 @@ export function TriageBanner({ count, onReview, onDismiss }: {
       </button>
       <button
         type="button"
-        aria-label="Dismiss untagged reminder"
+        aria-label="Dismiss organize reminder"
         onClick={onDismiss}
         className="focus-ring grid h-5 w-5 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-sm leading-none text-accent-ink hover:bg-surface/60"
       >

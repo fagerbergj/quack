@@ -18,7 +18,7 @@ const TICKET_REF_MAX = 160;
 const TICKET_URL_MAX = 500;
 
 const STANDING_PREFIXES = [
-  'home:', 'briefing:', 'inbox:', 'news:', 'homelab:updates',
+  'home:', 'briefing:', 'inbox:', 'news:', 'watch:', 'homelab:updates',
   'test-audit:', 'doc-audit:', 'code-hygiene:', 'maint:',
 ] as const;
 

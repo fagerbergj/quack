@@ -230,8 +230,8 @@ function OrganizeRowsSection({ rows, now, onApply, onClose }: {
       </div>
       <p className="m-0 text-xs text-muted">
         {rows.length > 0
-          ? 'Archive finished untagged or stale threads in place (pinned and routine threads are protected).'
-          : 'No untagged or stale threads need cleanup right now.'}
+          ? 'Archive finished uncategorized or stale threads in place (pinned and routine threads are protected).'
+          : 'No uncategorized or stale threads need cleanup right now.'}
       </p>
       {rows.length > 0 && (
         <>

@@ -15,6 +15,12 @@ const ALERT_KEY_RE = /^dependabot-alert:([^/\s#]+)\/([^/\s#]+)#(\d+)$/;
 const REPO_ROUTINE_RE = /^(?:test-audit|doc-audit|code-hygiene|maint):([^/\s:]+)\/([^/\s:]+)/;
 const MOCKUP_REPO_RE = /^mockups:([^/\s:]+)\/([^/\s:]+)/;
 const ROUTINE_PREFIX_RE = /^(briefing|inbox|news|watch):/;
+const LEGACY_ROUTINE_RE = /^(briefing|inbox|news|watch)\/routines$/;
+export const EXTENSION_NAMESPACES = new Set([
+  'automations', 'briefing', 'browser', 'contracts', 'doctor', 'eval',
+  'google', 'homelab', 'inbox', 'memory', 'mockups', 'news',
+  'remarkable', 'research', 'sleeper', 'watch',
+]);
 const PR_URL_RE = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/i;
 
 const nonEmpty = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
@@ -66,9 +72,16 @@ function deriveFromKey(sessionKey: string, labels: TriageLabel[], deliverables: 
     const m = MOCKUP_REPO_RE.exec(sessionKey);
     return addLabel(m ? `${m[2]}/mockups` : 'mockups', 'session key (mockups)');
   }
-  if (sessionKey.startsWith('homelab:')) return addLabel('homelab', 'session key (homelab)');
+  if (sessionKey === 'homelab:updates' || sessionKey.startsWith('homelab:updates:')) {
+    return addLabel('homelab/routines', 'session key (routine)');
+  }
   const routine = ROUTINE_PREFIX_RE.exec(sessionKey);
-  if (routine) addLabel(`routines/${routine[1]}`, 'session key (routine)');
+  if (routine) return addLabel(`${routine[1]}/routines`, 'session key (routine)');
+  const colon = sessionKey.indexOf(':');
+  if (colon > 0) {
+    const ns = sessionKey.slice(0, colon).toLowerCase();
+    if (EXTENSION_NAMESPACES.has(ns)) addLabel(ns, 'session key (extension namespace)');
+  }
 }
 
 function deriveFromArtifactEvent(data: Record<string, unknown>, labels: TriageLabel[], deliverables: TriageDeliverable[]) {
@@ -121,6 +134,39 @@ export function deriveDeterministicTriage(input: TriageInput): DerivedTriage {
   return { labels, deliverables };
 }
 
+function supersededRulePaths(derived: readonly TriageLabel[], dismissed: ReadonlySet<string>): Set<string> {
+  const out = new Set<string>();
+  for (const d of derived) {
+    if (d.source !== 'rule') continue;
+    const path = normalizeLabelPath(d.path);
+    if (!path || dismissed.has(path)) continue;
+    const m = LEGACY_ROUTINE_RE.exec(path);
+    if (m) out.add(`routines/${m[1]}`);
+    else if (path === 'homelab/routines') out.add('homelab');
+  }
+  return out;
+}
+
+function copyExistingLabels(
+  existing: readonly TriageLabel[] | undefined,
+  superseded: ReadonlySet<string>,
+): { out: TriageLabel[]; byPath: Map<string, number>; changed: boolean } {
+  const out: TriageLabel[] = [];
+  const byPath = new Map<string, number>();
+  let changed = false;
+  for (const item of existing ?? []) {
+    const path = normalizeLabelPath(item.path);
+    if (!path || byPath.has(path)) continue;
+    if (superseded.has(path) && item.source !== 'user' && item.locked !== true) {
+      changed = true;
+      continue;
+    }
+    byPath.set(path, out.length);
+    out.push({ ...item, path });
+  }
+  return { out, byPath, changed };
+}
+
 /** Merges derived labels without overwriting user/locked labels or re-adding dismissed labels. */
 export function mergeLabels(
   existing: readonly TriageLabel[] | undefined,
@@ -128,15 +174,8 @@ export function mergeLabels(
   dismissed?: readonly string[],
 ): { labels: TriageLabel[]; changed: boolean } {
   const dismissedSet = new Set((dismissed ?? []).map((p) => normalizeLabelPath(p)).filter((p): p is string => Boolean(p)));
-  const out: TriageLabel[] = [];
-  const byPath = new Map<string, number>();
-  for (const item of existing ?? []) {
-    const path = normalizeLabelPath(item.path);
-    if (!path || byPath.has(path)) continue;
-    byPath.set(path, out.length);
-    out.push({ ...item, path });
-  }
-  let changed = false;
+  const { out, byPath, changed: initialChanged } = copyExistingLabels(existing, supersededRulePaths(derived, dismissedSet));
+  let changed = initialChanged;
   for (const d of derived) {
     const path = normalizeLabelPath(d.path);
     if (!path || dismissedSet.has(path)) continue;
