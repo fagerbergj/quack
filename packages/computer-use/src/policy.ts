@@ -1,5 +1,15 @@
+import type { LookupAddress } from 'node:dns';
+import { lookup as dnsLookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import { badRequest, isPlainObject, isPublicAddress } from '@quack/sdk';
+
+export type ComputerUrlLookup = (hostname: string) => Promise<LookupAddress[]>;
+
+export type ComputerUrlPolicy = {
+  allowedHosts: readonly string[];
+  allowPublicUrls: boolean;
+  lookup?: ComputerUrlLookup;
+};
 
 export const DEFAULT_ALLOWED_HOSTS = 'games, games:3000';
 
@@ -12,6 +22,8 @@ const BLOCKED_METADATA_HOSTS = new Set([
   'metadata.goog',
   'fd00:ec2::254',
 ]);
+
+const defaultDnsLookup: ComputerUrlLookup = (hostname) => dnsLookup(hostname, { all: true });
 
 function httpUrlProblem(raw: unknown, field: string): string | undefined {
   if (typeof raw !== 'string') return `${field} must be a string`;
@@ -51,13 +63,20 @@ export function computerUseSettingsProblems(raw: unknown): string[] {
   return problems;
 }
 
+function normalizeHostEntry(raw: string): string {
+  const trimmed = raw.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+  const portMatch = /^([^:]+):(\d+)$/.exec(trimmed);
+  if (portMatch) return `${portMatch[1]!.replace(/\.+$/, '')}:${portMatch[2]!}`;
+  return trimmed.replace(/\.+$/, '');
+}
+
 /** Parses a comma- or newline-delimited list of allowed hostnames or `host:port` entries. */
 export function parseAllowedHosts(raw: string | undefined): string[] {
   if (!raw) return [];
   const seen = new Set<string>();
   const out: string[] = [];
   for (const part of raw.split(/[\n,]+/)) {
-    const cleaned = part.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+    const cleaned = normalizeHostEntry(part);
     if (!cleaned || seen.has(cleaned)) continue;
     seen.add(cleaned);
     out.push(cleaned);
@@ -65,8 +84,8 @@ export function parseAllowedHosts(raw: string | undefined): string[] {
   return out;
 }
 
-function stripBrackets(hostname: string): string {
-  return hostname.replace(/^\[|\]$/g, '').toLowerCase();
+function normalizeHostname(hostname: string): string {
+  return hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.+$/, '');
 }
 
 function effectivePort(parsed: URL): string {
@@ -75,11 +94,11 @@ function effectivePort(parsed: URL): string {
 }
 
 function matchesAllowedEntry(parsed: URL, bareHost: string, entry: string): boolean {
-  const normalized = entry.trim().toLowerCase();
+  const normalized = normalizeHostEntry(entry);
   if (!normalized) return false;
-  if (normalized === bareHost || normalized === parsed.host.toLowerCase()) return true;
-  if (normalized === `${bareHost}:${effectivePort(parsed)}`) return true;
-  return false;
+  if (normalized === bareHost) return true;
+  if (parsed.port && normalized === `${bareHost}:${parsed.port}`) return true;
+  return normalized === `${bareHost}:${effectivePort(parsed)}`;
 }
 
 function isPrivateOrLocalHostname(bareHost: string): boolean {
@@ -90,11 +109,27 @@ function isPrivateOrLocalHostname(bareHost: string): boolean {
   return !bareHost.includes('.');
 }
 
-/** Validates a target URL against scheme, cloud-metadata blocklist, explicit allowlist, and optional public-URL policy. */
-export function assertAllowedTargetUrl(
+async function assertResolvesPublic(bareHost: string, lookup: ComputerUrlLookup): Promise<void> {
+  if (isPrivateOrLocalHostname(bareHost)) {
+    throw badRequest(`url host "${bareHost}" is not a public host (add it to allowedHosts to permit access)`);
+  }
+  if (isIP(bareHost)) return;
+  let records: LookupAddress[];
+  try {
+    records = await lookup(bareHost);
+  } catch {
+    throw badRequest(`could not resolve url host "${bareHost}"`);
+  }
+  if (!records.length || records.some((r) => !isPublicAddress(r.address))) {
+    throw badRequest(`url host "${bareHost}" resolves to a non-public address`);
+  }
+}
+
+/** Validates a target URL against scheme, cloud-metadata blocklist, explicit allowlist, and DNS-verified public-URL policy. */
+export async function assertAllowedTargetUrl(
   rawUrl: string,
-  opts: { allowedHosts: readonly string[]; allowPublicUrls: boolean },
-): string {
+  opts: ComputerUrlPolicy,
+): Promise<string> {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl.trim());
@@ -107,7 +142,7 @@ export function assertAllowedTargetUrl(
   if (parsed.username || parsed.password) {
     throw badRequest('url must not contain embedded credentials');
   }
-  const bareHost = stripBrackets(parsed.hostname);
+  const bareHost = normalizeHostname(parsed.hostname);
   if (BLOCKED_METADATA_HOSTS.has(bareHost)) {
     throw badRequest(`url host "${bareHost}" is blocked (cloud metadata endpoint)`);
   }
@@ -117,8 +152,6 @@ export function assertAllowedTargetUrl(
   if (!opts.allowPublicUrls) {
     throw badRequest(`url host "${parsed.host}" is not in allowedHosts`);
   }
-  if (isPrivateOrLocalHostname(bareHost)) {
-    throw badRequest(`url host "${bareHost}" is not a public host (add it to allowedHosts to permit access)`);
-  }
+  await assertResolvesPublic(bareHost, opts.lookup ?? defaultDnsLookup);
   return parsed.toString();
 }

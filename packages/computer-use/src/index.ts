@@ -12,6 +12,8 @@ export {
   computerUseSettingsProblems,
   DEFAULT_ALLOWED_HOSTS,
   parseAllowedHosts,
+  type ComputerUrlLookup,
+  type ComputerUrlPolicy,
 } from './policy.ts';
 export {
   parsePlaytestReport,
@@ -45,6 +47,7 @@ export type {
   ComputerActionLogEntry,
   ComputerActionResult,
   ComputerBinaryScreenshot,
+  ComputerCloseAllResult,
   ComputerCloseResult,
   ComputerColorScheme,
   ComputerConsoleEntry,

@@ -1,5 +1,5 @@
 import { badRequest, isPlainObject } from '@quack/sdk';
-import { assertAllowedTargetUrl } from './policy.ts';
+import { assertAllowedTargetUrl, type ComputerUrlPolicy } from './policy.ts';
 import type { ComputerAction, ComputerMouseButton } from './types.ts';
 
 export const MAX_ACTIONS_PER_CALL = 20;
@@ -91,12 +91,12 @@ function parseScrollAction(rec: Record<string, unknown>, ctx: string): ComputerA
   };
 }
 
-function parseKeyboardOrNavAction(
+async function parseKeyboardOrNavAction(
   type: string,
   rec: Record<string, unknown>,
   ctx: string,
-  urlPolicy: { allowedHosts: readonly string[]; allowPublicUrls: boolean },
-): ComputerAction | undefined {
+  urlPolicy: ComputerUrlPolicy,
+): Promise<ComputerAction | undefined> {
   if (type === 'scroll') return parseScrollAction(rec, ctx);
   if (type === 'type') {
     const text = rec.text;
@@ -116,34 +116,34 @@ function parseKeyboardOrNavAction(
   }
   if (type === 'wait') return { type, ms: Math.round(reqFiniteNumber(rec, 'ms', ctx, 0, MAX_WAIT_MS)) };
   if (type === 'navigate') {
-    return { type, url: assertAllowedTargetUrl(reqNonEmptyString(rec, 'url', ctx, 2_000), urlPolicy) };
+    return { type, url: await assertAllowedTargetUrl(reqNonEmptyString(rec, 'url', ctx, 2_000), urlPolicy) };
   }
   if (type === 'reload') return { type };
   return undefined;
 }
 
 /** Validates one ComputerAction entry, enforcing URL policy on `navigate` actions. */
-export function parseComputerAction(
+export async function parseComputerAction(
   raw: unknown,
   idx: number,
-  urlPolicy: { allowedHosts: readonly string[]; allowPublicUrls: boolean },
-): ComputerAction {
+  urlPolicy: ComputerUrlPolicy,
+): Promise<ComputerAction> {
   const ctx = `actions[${idx}]`;
   if (!isPlainObject(raw)) throw badRequest(`${ctx} must be an object`);
   const type = typeof raw.type === 'string' ? raw.type.trim() : '';
-  const parsed = parsePointerAction(type, raw, ctx) ?? parseKeyboardOrNavAction(type, raw, ctx, urlPolicy);
+  const parsed = parsePointerAction(type, raw, ctx) ?? await parseKeyboardOrNavAction(type, raw, ctx, urlPolicy);
   if (!parsed) throw badRequest(`${ctx}.type "${type}" is not a supported computer action`);
   return parsed;
 }
 
 /** Validates 1..20 actions (either `body.actions` array or a top-level single-action shorthand). */
-export function parseComputerActions(
+export async function parseComputerActions(
   rawActions: unknown,
-  urlPolicy: { allowedHosts: readonly string[]; allowPublicUrls: boolean },
-): ComputerAction[] {
+  urlPolicy: ComputerUrlPolicy,
+): Promise<ComputerAction[]> {
   const list = Array.isArray(rawActions) ? rawActions : isPlainObject(rawActions) ? [rawActions] : null;
   if (!list || list.length === 0 || list.length > MAX_ACTIONS_PER_CALL) {
     throw badRequest(`actions must be a non-empty array of 1 to ${MAX_ACTIONS_PER_CALL} actions`);
   }
-  return list.map((item, idx) => parseComputerAction(item, idx, urlPolicy));
+  return Promise.all(list.map((item, idx) => parseComputerAction(item, idx, urlPolicy)));
 }

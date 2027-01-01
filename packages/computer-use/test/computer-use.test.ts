@@ -104,7 +104,7 @@ function mockDriver(overrides: Partial<ComputerDriver> = {}): ComputerDriver {
   };
 }
 
-test('policy validates settings, parses allowedHosts, blocks metadata/non-http schemes, and enforces allowlist vs allowPublicUrls', () => {
+test('policy validates settings, parses allowedHosts, blocks metadata/trailing-dot/non-http schemes, and DNS-verifies public URLs', async () => {
   assert.deepEqual(computerUseSettingsProblems(undefined), []);
   assert.deepEqual(computerUseSettingsProblems({
     driver: 'browser',
@@ -115,28 +115,36 @@ test('policy validates settings, parses allowedHosts, blocks metadata/non-http s
   }), []);
   assert.ok(computerUseSettingsProblems({ driver: 'ios', url: 'ftp://x', allowPublicUrls: 'yes', extra: 1 }).length >= 4);
 
-  const hosts = parseAllowedHosts('Games, games:3000\nhttps://games.jasonfagerberg.duckdns.org/play, localhost');
+  const hosts = parseAllowedHosts('Games., games:3000\nhttps://games.jasonfagerberg.duckdns.org/play, localhost');
   assert.deepEqual(hosts, ['games', 'games:3000', 'games.jasonfagerberg.duckdns.org', 'localhost']);
 
-  assert.equal(assertAllowedTargetUrl('http://games:3000/games/quackstorm', { allowedHosts: hosts, allowPublicUrls: false }), 'http://games:3000/games/quackstorm');
-  assert.equal(assertAllowedTargetUrl('https://games.jasonfagerberg.duckdns.org/games/blackjack', { allowedHosts: hosts, allowPublicUrls: false }), 'https://games.jasonfagerberg.duckdns.org/games/blackjack');
+  assert.equal(await assertAllowedTargetUrl('http://games:3000/games/quackstorm', { allowedHosts: hosts, allowPublicUrls: false }), 'http://games:3000/games/quackstorm');
+  assert.equal(await assertAllowedTargetUrl('https://games.jasonfagerberg.duckdns.org/games/blackjack', { allowedHosts: hosts, allowPublicUrls: false }), 'https://games.jasonfagerberg.duckdns.org/games/blackjack');
 
-  assert.throws(() => assertAllowedTargetUrl('file:///etc/passwd', { allowedHosts: hosts, allowPublicUrls: true }), /http:\/\/ or https:\/\//);
-  assert.throws(() => assertAllowedTargetUrl('javascript:alert(1)', { allowedHosts: hosts, allowPublicUrls: true }), /http:\/\/ or https:\/\//);
-  assert.throws(() => assertAllowedTargetUrl('data:text/html,hi', { allowedHosts: hosts, allowPublicUrls: true }), /http:\/\/ or https:\/\//);
-  assert.throws(() => assertAllowedTargetUrl('http://169.254.169.254/latest/meta-data/', { allowedHosts: ['169.254.169.254'], allowPublicUrls: true }), /cloud metadata/);
-  assert.throws(() => assertAllowedTargetUrl('http://metadata.google.internal/computeMetadata/v1/', { allowedHosts: ['metadata.google.internal'], allowPublicUrls: true }), /cloud metadata/);
-  assert.throws(() => assertAllowedTargetUrl('https://example.com', { allowedHosts: hosts, allowPublicUrls: false }), /not in allowedHosts/);
+  await assert.rejects(() => assertAllowedTargetUrl('file:///etc/passwd', { allowedHosts: hosts, allowPublicUrls: true }), /http:\/\/ or https:\/\//);
+  await assert.rejects(() => assertAllowedTargetUrl('javascript:alert(1)', { allowedHosts: hosts, allowPublicUrls: true }), /http:\/\/ or https:\/\//);
+  await assert.rejects(() => assertAllowedTargetUrl('data:text/html,hi', { allowedHosts: hosts, allowPublicUrls: true }), /http:\/\/ or https:\/\//);
+  await assert.rejects(() => assertAllowedTargetUrl('http://169.254.169.254/latest/meta-data/', { allowedHosts: ['169.254.169.254'], allowPublicUrls: true }), /cloud metadata/);
+  await assert.rejects(() => assertAllowedTargetUrl('http://metadata.google.internal/computeMetadata/v1/', { allowedHosts: ['metadata.google.internal'], allowPublicUrls: true }), /cloud metadata/);
+  // Trailing-dot bypass regression checks
+  await assert.rejects(() => assertAllowedTargetUrl('http://metadata.google.internal./computeMetadata/v1/', { allowedHosts: ['metadata.google.internal'], allowPublicUrls: true }), /cloud metadata/);
+  await assert.rejects(() => assertAllowedTargetUrl('http://localhost./secret', { allowedHosts: ['games:3000'], allowPublicUrls: true }), /not a public host/);
+  await assert.rejects(() => assertAllowedTargetUrl('https://example.com', { allowedHosts: hosts, allowPublicUrls: false }), /not in allowedHosts/);
 
-  // Public URLs permitted only when allowPublicUrls is true, while private IPs & internal names remain blocked unless allowlisted.
-  assert.equal(assertAllowedTargetUrl('https://example.com/game', { allowedHosts: ['games:3000'], allowPublicUrls: true }), 'https://example.com/game');
-  assert.throws(() => assertAllowedTargetUrl('http://10.0.0.5:8080/', { allowedHosts: ['games:3000'], allowPublicUrls: true }), /not a public host/);
-  assert.throws(() => assertAllowedTargetUrl('http://komodo-core:9120/', { allowedHosts: ['games:3000'], allowPublicUrls: true }), /not a public host/);
+  // Public URLs require DNS resolution to public IPs; private/loopback DNS records are blocked.
+  const publicLookup = async () => [{ address: '93.184.216.34', family: 4 }];
+  const loopbackLookup = async () => [{ address: '127.0.0.1', family: 4 }];
+  const rfc1918Lookup = async () => [{ address: '10.0.0.1', family: 4 }];
+  assert.equal(await assertAllowedTargetUrl('https://example.com/game', { allowedHosts: ['games:3000'], allowPublicUrls: true, lookup: publicLookup }), 'https://example.com/game');
+  await assert.rejects(() => assertAllowedTargetUrl('https://rebind.example/game', { allowedHosts: ['games:3000'], allowPublicUrls: true, lookup: loopbackLookup }), /non-public address/);
+  await assert.rejects(() => assertAllowedTargetUrl('https://internal.example/game', { allowedHosts: ['games:3000'], allowPublicUrls: true, lookup: rfc1918Lookup }), /non-public address/);
+  await assert.rejects(() => assertAllowedTargetUrl('http://10.0.0.5:8080/', { allowedHosts: ['games:3000'], allowPublicUrls: true, lookup: publicLookup }), /not a public host/);
+  await assert.rejects(() => assertAllowedTargetUrl('http://komodo-core:9120/', { allowedHosts: ['games:3000'], allowPublicUrls: true, lookup: publicLookup }), /not a public host/);
 });
 
-test('parseComputerActions validates action unions, caps at 20, and enforces URL policy on navigate', () => {
+test('parseComputerActions validates action unions, caps at 20, and enforces URL policy on navigate', async () => {
   const policy = { allowedHosts: ['games:3000'], allowPublicUrls: false };
-  const parsed = parseComputerActions([
+  const parsed = await parseComputerActions([
     { type: 'click', x: 100, y: 200 },
     { type: 'drag', fromX: 10, fromY: 20, toX: 300, toY: 400, steps: 12, durationMs: 250 },
     { type: 'hold', x: 50, y: 60, durationMs: 500 },
@@ -145,9 +153,9 @@ test('parseComputerActions validates action unions, caps at 20, and enforces URL
     { type: 'reload' },
   ], policy);
   assert.equal(parsed.length, 6);
-  assert.throws(() => parseComputerActions([{ type: 'navigate', url: 'https://evil.example/' }], policy), /not in allowedHosts/);
-  assert.throws(() => parseComputerActions([], policy), /1 to 20/);
-  assert.throws(() => parseComputerActions(Array.from({ length: 21 }, () => ({ type: 'reload' })), policy), /1 to 20/);
+  await assert.rejects(() => parseComputerActions([{ type: 'navigate', url: 'https://evil.example/' }], policy), /not in allowedHosts/);
+  await assert.rejects(() => parseComputerActions([], policy), /1 to 20/);
+  await assert.rejects(() => parseComputerActions(Array.from({ length: 21 }, () => ({ type: 'reload' })), policy), /1 to 20/);
 });
 
 test('createPlaywrightDriver sends Bearer auth (except /health) and resolves future android driver seam cleanly', async () => {
@@ -187,13 +195,19 @@ test('createPlaywrightDriver sends Bearer auth (except /health) and resolves fut
   assert.match(androidRes.reason ?? '', /Android \(ADB\)/);
 });
 
-test('createComputerUseApp serves overview, sessions, binary frame proxy, actions, and playtest launch with defaultGrid=false', async () => {
+test('createComputerUseApp serves overview, sessions, binary frame proxy with defaultGrid, actions, and playtest launch', async () => {
   const openPayloads: unknown[] = [];
+  const frameOpts: unknown[] = [];
   const submitted: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const baseDriver = mockDriver();
   const driver = mockDriver({
     openSession: async (input) => {
       openPayloads.push(input);
-      return mockDriver().openSession(input);
+      return baseDriver.openSession(input);
+    },
+    screenshotBinary: async (id, opts) => {
+      frameOpts.push(opts);
+      return baseDriver.screenshotBinary(id, opts);
     },
   });
   const distributorFetch: typeof fetch = async (input, init) => {
@@ -237,11 +251,12 @@ test('createComputerUseApp serves overview, sessions, binary frame proxy, action
   assert.equal(okOpen.status, 200);
   assert.equal((openPayloads[0] as { grid?: boolean }).grid, false);
 
-  // Binary frame proxy sets Cache-Control: no-store
-  const frameRes = await fetch(`${appUrl}/sessions/player-1/frame?fresh=true&grid=false`);
+  // Binary frame proxy sets Cache-Control: no-store and applies defaultGrid when omitted
+  const frameRes = await fetch(`${appUrl}/sessions/player-1/frame?fresh=true`);
   assert.equal(frameRes.status, 200);
   assert.equal(frameRes.headers.get('content-type'), 'image/jpeg');
   assert.equal(frameRes.headers.get('cache-control'), 'no-store');
+  assert.equal((frameOpts[0] as { grid?: boolean }).grid, false);
 
   // Launch playtest session
   const ptRes = await fetch(`${appUrl}/playtest`, {
@@ -255,6 +270,57 @@ test('createComputerUseApp serves overview, sessions, binary frame proxy, action
   assert.equal(ptJson.game, 'Quackstorm');
   assert.equal(submitted.length, 1);
   assert.match(typeof submitted[0]?.body.input === 'string' ? submitted[0].body.input : '', /game-playtest/);
+
+  // Unconfigured app fails fast with 503 on POST /playtest without calling distributor
+  let unconfiguredDistributorCalls = 0;
+  const unconfiguredApp = createComputerUseApp({
+    settings: { allowedHosts: 'games:3000' },
+    env: {},
+    distributorUrl: 'http://dist.local',
+    fetch: async () => { unconfiguredDistributorCalls++; return new Response('ok'); },
+  });
+  const unconfiguredUrl = await listen((req, res) => unconfiguredApp.handle(req, res));
+  const failPt = await fetch(`${unconfiguredUrl}/playtest`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ url: 'http://games:3000/games/quackstorm' }),
+  });
+  assert.equal(failPt.status, 503);
+  assert.equal(unconfiguredDistributorCalls, 0);
+});
+
+test('DELETE /sessions and computer_close({ all: true }) keep closing remaining sessions on partial failure', async () => {
+  const closedIds: string[] = [];
+  const driver = mockDriver({
+    listSessions: async () => ({
+      sessions: [SAMPLE_SESSION, { ...SAMPLE_SESSION, id: 'player-2' }],
+      maxSessions: 4,
+    }),
+    closeSession: async (id) => {
+      if (id === 'player-1') throw new Error('sidecar timeout');
+      closedIds.push(id);
+      return { ok: true, closed: id };
+    },
+  });
+  const app = createComputerUseApp(
+    { settings: { allowedHosts: 'games:3000' }, env: {}, distributorUrl: 'http://dist.local', fetch },
+    { driver },
+  );
+  const appUrl = await listen((req, res) => app.handle(req, res));
+
+  const tools = computerUseSessionExtensions({ endpoint: { url: appUrl, token: 'tok' }, deferred: true })[0]!.tools!;
+  const closeTool = tools.find((t) => t.name === 'computer_close')!;
+  const res = await closeTool.execute({ all: true } as never, {} as never, BACKGROUND_CONTEXT);
+  assert.equal(res.isError, true);
+  assert.deepEqual(closedIds, ['player-2']);
+  const firstOutput = res.output?.[0];
+  assert.ok(firstOutput && firstOutput.type === 'text');
+  const payload = JSON.parse(firstOutput.text) as { ok: boolean; closed: string[]; errors: Array<{ id: string; error: string }> };
+  assert.equal(payload.ok, false);
+  assert.deepEqual(payload.closed, ['player-2']);
+  assert.equal(payload.errors.length, 1);
+  assert.equal(payload.errors[0]?.id, 'player-1');
+  assert.match(payload.errors[0]?.error ?? '', /sidecar timeout/);
 });
 
 test('session tools return text-before-image Content blocks, support action shorthand and close all, and register playtest.report', async () => {
@@ -299,6 +365,8 @@ test('session tools return text-before-image Content blocks, support action shor
   // Manifest defaults & artifact validation
   assert.equal(manifest.trust, undefined, 'computer-use must remain private (default trust)');
   assert.equal(manifest.configSchema?.find((f) => f.key === 'defaultGrid')?.default, false);
+  assert.ok(manifest.pages?.some((p) => p.method === 'GET' && p.path instanceof RegExp && p.path.test('/sessions/p1/screenshot')));
+  assert.ok(manifest.pages?.some((p) => p.method === 'DELETE' && p.path === '/sessions'));
   const validReport = JSON.stringify({
     game: 'Quackstorm',
     url: 'http://games:3000/games/quackstorm',

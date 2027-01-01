@@ -185,6 +185,12 @@ export type ComputerCloseResult = {
   closed: string;
 };
 
+export type ComputerCloseAllResult = {
+  ok: boolean;
+  closed: string[];
+  errors: Array<{ id: string; error: string }>;
+};
+
 export type ComputerUseSettings = {
   driver?: ComputerDriverKind;
   url?: string;

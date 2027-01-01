@@ -1,10 +1,11 @@
 import { HttpError, submitToSession } from '@quack/sdk';
 import { parseComputerActions } from './actions.ts';
 import type { ComputerDriver } from './driver.ts';
-import { assertAllowedTargetUrl } from './policy.ts';
+import { assertAllowedTargetUrl, type ComputerUrlLookup } from './policy.ts';
 import type {
   ComputerActionInput,
   ComputerActionResult,
+  ComputerCloseAllResult,
   ComputerDriverKind,
   ComputerOpenInput,
   ComputerOpenResult,
@@ -22,6 +23,7 @@ export type ComputerUseServiceDeps = {
   allowedHosts: readonly string[];
   allowPublicUrls: boolean;
   defaultGrid: boolean;
+  lookup?: ComputerUrlLookup;
   distributorUrl?: string;
   distributorFetch?: typeof fetch;
   now?: () => number;
@@ -37,7 +39,7 @@ export type ComputerUseService = Pick<
   readonly allowPublicUrls: boolean;
   readonly defaultGrid: boolean;
   getOverview(): Promise<ComputerOverview>;
-  closeAllSessions(): Promise<{ ok: true; closed: string[] }>;
+  closeAllSessions(): Promise<ComputerCloseAllResult>;
   startPlaytest(input: PlaytestStartInput): Promise<PlaytestStartResult>;
 };
 
@@ -88,7 +90,11 @@ export function buildPlaytestPrompt(input: { url: string; game: string; notes?: 
 
 /** Shared domain service backing `/apps/computer-use/*` routes and session tools. */
 export function createComputerUseService(deps: ComputerUseServiceDeps): ComputerUseService {
-  const urlPolicy = { allowedHosts: deps.allowedHosts, allowPublicUrls: deps.allowPublicUrls };
+  const urlPolicy = {
+    allowedHosts: deps.allowedHosts,
+    allowPublicUrls: deps.allowPublicUrls,
+    ...(deps.lookup && { lookup: deps.lookup }),
+  };
   const now = deps.now ?? Date.now;
   const unconfiguredMessage = deps.unconfiguredReason ?? UNCONFIGURED_MESSAGE;
 
@@ -132,7 +138,7 @@ export function createComputerUseService(deps: ComputerUseServiceDeps): Computer
   }
 
   async function openSession(input: ComputerOpenInput): Promise<ComputerOpenResult> {
-    const validatedUrl = assertAllowedTargetUrl(input.url, urlPolicy);
+    const validatedUrl = await assertAllowedTargetUrl(input.url, urlPolicy);
     return requireDriver().openSession({
       ...input,
       url: validatedUrl,
@@ -141,7 +147,7 @@ export function createComputerUseService(deps: ComputerUseServiceDeps): Computer
   }
 
   async function runActions(id: string, input: ComputerActionInput): Promise<ComputerActionResult> {
-    const actions = parseComputerActions(input.actions, urlPolicy);
+    const actions = await parseComputerActions(input.actions, urlPolicy);
     return requireDriver().runActions(id, {
       ...input,
       actions,
@@ -149,15 +155,20 @@ export function createComputerUseService(deps: ComputerUseServiceDeps): Computer
     });
   }
 
-  async function closeAllSessions(): Promise<{ ok: true; closed: string[] }> {
+  async function closeAllSessions(): Promise<ComputerCloseAllResult> {
     const driver = requireDriver();
     const { sessions } = await driver.listSessions();
     const closed: string[] = [];
+    const errors: Array<{ id: string; error: string }> = [];
     for (const s of sessions) {
-      await driver.closeSession(s.id);
-      closed.push(s.id);
+      try {
+        await driver.closeSession(s.id);
+        closed.push(s.id);
+      } catch (err) {
+        errors.push({ id: s.id, error: err instanceof Error ? err.message : String(err) });
+      }
     }
-    return { ok: true, closed };
+    return { ok: errors.length === 0, closed, errors };
   }
 
   async function resolveFreshPlaytestKey(slug: string): Promise<string> {
@@ -171,7 +182,8 @@ export function createComputerUseService(deps: ComputerUseServiceDeps): Computer
   }
 
   async function startPlaytest(input: PlaytestStartInput): Promise<PlaytestStartResult> {
-    const validatedUrl = assertAllowedTargetUrl(input.url, urlPolicy);
+    requireDriver();
+    const validatedUrl = await assertAllowedTargetUrl(input.url, urlPolicy);
     if (!deps.distributorUrl || !deps.distributorFetch) {
       throw new HttpError(503, 'Distributor session bridge is unavailable for launching playtests.', {
         code: 'computer_use_playtest_unavailable',
@@ -212,7 +224,7 @@ export function createComputerUseService(deps: ComputerUseServiceDeps): Computer
     openSession,
     runActions,
     screenshot: (id, opts) => requireDriver().screenshot(id, { ...opts, grid: opts?.grid ?? deps.defaultGrid }),
-    screenshotBinary: (id, opts) => requireDriver().screenshotBinary(id, opts),
+    screenshotBinary: (id, opts) => requireDriver().screenshotBinary(id, { ...opts, grid: opts?.grid ?? deps.defaultGrid }),
     getLogs: (id) => requireDriver().getLogs(id),
     getDomHints: (id) => requireDriver().getDomHints(id),
     closeSession: (id) => requireDriver().closeSession(id),

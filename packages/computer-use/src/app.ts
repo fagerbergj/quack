@@ -11,7 +11,7 @@ import {
   type AppContext,
 } from '@quack/sdk';
 import { resolveComputerDriver, type ComputerDriver } from './driver.ts';
-import { computerUseSettingsProblems, DEFAULT_ALLOWED_HOSTS, parseAllowedHosts } from './policy.ts';
+import { computerUseSettingsProblems, DEFAULT_ALLOWED_HOSTS, parseAllowedHosts, type ComputerUrlLookup } from './policy.ts';
 import { createComputerUseService, type ComputerUseService } from './service.ts';
 import type {
   ComputerActionInput,
@@ -27,6 +27,7 @@ import type {
 export type ComputerUseAppDeps = {
   driver?: ComputerDriver;
   fetch?: typeof fetch;
+  lookup?: ComputerUrlLookup;
   timeoutMs?: number;
   now?: () => number;
 };
@@ -219,6 +220,7 @@ export function createComputerUseApp(
     allowedHosts: parseAllowedHosts(allowedHostsRaw),
     allowPublicUrls: Boolean(settings.allowPublicUrls),
     defaultGrid: settings.defaultGrid ?? false,
+    ...(deps.lookup && { lookup: deps.lookup }),
     distributorUrl: ctx.distributorUrl,
     distributorFetch: ctx.fetch,
     now: deps.now,
@@ -236,7 +238,8 @@ export function createComputerUseApp(
       if (url.pathname === '/sessions') {
         if (method === 'GET') { http.send(res, 200, await service.listSessions()); return; }
         if (method === 'POST') { http.send(res, 200, await service.openSession(parseOpenBody(await http.jsonObject(req)))); return; }
-        methodNotAllowed(res, 'GET, POST');
+        if (method === 'DELETE') { http.send(res, 200, await service.closeAllSessions()); return; }
+        methodNotAllowed(res, 'GET, POST, DELETE');
         return;
       }
       if (url.pathname === '/playtest') {

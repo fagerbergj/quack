@@ -5,6 +5,7 @@ import { appEndpoint, artifactsExtension, deferTools } from '@quack/sdk';
 import { playtestReportKind } from './report.ts';
 import type {
   ComputerActionResult,
+  ComputerCloseAllResult,
   ComputerCloseResult,
   ComputerDomHintsResponse,
   ComputerLogs,
@@ -327,15 +328,12 @@ export function computerCloseTool(opts: ComputerUseToolOptions = {}) {
     replay: 'safe',
     async execute(args, _api, ctx) {
       if (args.all) {
-        const listed = await callAppJson<ComputerSessionsResponse>(opts, 'GET', '/sessions', undefined, 'computer_close', ctx.abortSignal);
-        if (listed.error || !listed.data) return errResult(listed.error ?? 'Failed to list active sessions.');
-        const closed: string[] = [];
-        for (const s of listed.data.sessions) {
-          const del = await callAppJson<ComputerCloseResult>(opts, 'DELETE', `/sessions/${encodeURIComponent(s.id)}`, undefined, 'computer_close', ctx.abortSignal);
-          if (del.error) return errResult(del.error);
-          closed.push(s.id);
-        }
-        return { output: [{ type: 'text', text: JSON.stringify({ ok: true, closed }, null, 2) }] };
+        const { data, error } = await callAppJson<ComputerCloseAllResult>(opts, 'DELETE', '/sessions', undefined, 'computer_close', ctx.abortSignal);
+        if (error || !data) return errResult(error ?? 'Failed to close active sessions.');
+        return {
+          output: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
+          ...(data.errors.length > 0 && { isError: true }),
+        };
       }
       const id = typeof args.id === 'string' ? args.id.trim() : '';
       if (!id) return errResult('Provide either "id" or "all: true".');
