@@ -148,11 +148,11 @@ export function LiveViewport({
     setCoords({ x, y });
   };
 
-  const maxImgHeight = compact ? 'max-h-[54vh]' : 'max-h-[68vh]';
+  const maxImgHeight = compact ? 'max-h-[62vh]' : 'max-h-[76vh]';
   const aspectStyle = width > 0 && height > 0 ? { aspectRatio: `${width} / ${height}` } : { aspectRatio: '16 / 9' };
 
   return (
-    <Card padding="none" className="overflow-hidden">
+    <Card padding="none" className="flex-none overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-2.5">
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <div className="flex flex-wrap items-center gap-2">
@@ -187,7 +187,7 @@ export function LiveViewport({
             alt={`Live viewport for ${session.id}`}
             onMouseMove={handleMouseMove}
             onMouseLeave={() => setCoords(null)}
-            className={`${maxImgHeight} max-w-full cursor-crosshair rounded-[12px] border border-line object-contain`}
+            className={`${maxImgHeight} h-auto w-auto max-w-full cursor-crosshair rounded-[12px] border border-line object-contain`}
           />
         ) : (
           <div
@@ -302,7 +302,7 @@ export function SessionInspector({ logs, tab, onTab, now, compact = false }: {
   );
 
   return (
-    <Card padding="none" className="overflow-hidden">
+    <Card padding="none" className="flex-none overflow-hidden">
       <div className="px-4 pt-2">
         <TabBar
           label="Session diagnostics"

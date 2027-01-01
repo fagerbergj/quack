@@ -123,10 +123,10 @@ function StudioBody({
       />
     );
   }
-  const title = running ? 'Waiting for browser session…' : 'No active browser sessions';
+  const title = running ? 'Waiting for live session…' : 'No active sessions';
   const detail = running
-    ? (activity || 'Live game frames will appear here as soon as Quack opens a browser session.')
-    : 'No browser sessions are currently open. Launch a playtest or watch live sessions from Computer Use.';
+    ? (activity || 'Live frames will appear here as soon as Quack opens a browser or Android session.')
+    : 'No sessions are currently open. Launch a playtest or watch live sessions from Computer Use.';
   return (
     <EmptyState
       title={title}
@@ -161,7 +161,7 @@ export function PlaytestStudio({ sessionKey, artifacts, running, activity }: Stu
     : '';
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3 p-3 sm:p-4">
+    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3 sm:p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <h2 className="m-0 text-[15px] font-semibold text-ink">Live View</h2>
