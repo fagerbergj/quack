@@ -4,17 +4,11 @@ import type { Row } from './sessions.ts';
 
 export type SortMode = 'activity' | 'needs' | 'title';
 
-export type SubLayer = {
+export type ScopeFolder = {
   id: string;
   segment: string;
   name: string;
-  rows: Row[];
-  hasNeeds: boolean;
-};
-
-export type ScopeFolder = {
-  id: string;
-  name: string;
+  depth: number;
   isUntagged: boolean;
   isRepo: boolean;
   distinctCount: number;
@@ -23,7 +17,7 @@ export type ScopeFolder = {
   lastActivityMs: number;
   pinnedRoutines: Row[];
   directRows: Row[];
-  subLayers: SubLayer[];
+  children: ScopeFolder[];
   allRows: Row[];
 };
 
@@ -189,7 +183,7 @@ function extensionFallbackLabels(key: string): string[] {
   if (key.startsWith('mockups:')) {
     const m = MOCKUP_REPO_RE.exec(key);
     const repo = m?.[2] ? slugifyLabelSegment(m[2]) : undefined;
-    return [repo ? `${repo}/mockups` : 'mockups'];
+    return [repo ? `mockups/${repo}` : 'mockups'];
   }
   if (key === 'homelab:updates' || key.startsWith('homelab:updates:')) return ['homelab/routines'];
   const colon = key.indexOf(':');
@@ -207,10 +201,10 @@ function legacyFallbackLabels(row: Pick<Row, 'key' | 'group'>, repoMap?: Readonl
   if (repo) {
     const base = repoMap?.get(repo) ?? slugifyLabelSegment(shortRepoName(repo));
     if (!base) return [];
-    if (isRepoRoutineKey(row.key)) return [`${base}/routines`];
-    if (row.key.startsWith('github:')) return [`${base}/reviews`];
-    if (row.key.startsWith('impl:') || row.key.startsWith('dependabot-alert:')) return [`${base}/issues`];
-    return [base];
+    if (isRepoRoutineKey(row.key)) return [`github/${base}/routines`];
+    if (row.key.startsWith('github:')) return [`github/${base}/reviews`];
+    if (row.key.startsWith('impl:') || row.key.startsWith('dependabot-alert:')) return [`github/${base}/issues`];
+    return [`github/${base}`];
   }
   return extensionFallbackLabels(row.key);
 }
@@ -340,6 +334,23 @@ function formatSubLayerName(segment: string, hasBothMockupsAndDocs: boolean): st
 
 const subLayerRank = (segment: string): number => SUB_ORDER[segment] ?? 50;
 
+function labelUnit(path: string): string {
+  const parts = path.split('/');
+  return parts[0] === 'github' && parts[1] ? parts[1] : parts[0]!;
+}
+
+function multiUnitCue(units: readonly string[], scopeId?: string): string {
+  if (scopeId && scopeId !== UNTAGGED_ID) {
+    const currentUnit = labelUnit(scopeId);
+    if (units.includes(currentUnit)) {
+      const others = units.filter((u) => u !== currentUnit);
+      if (others.length === 1) return `+ ${others[0]}`;
+      if (others.length > 1) return `+${others.length}`;
+    }
+  }
+  return `+${units.length - 1}`;
+}
+
 /** Quiet single right-aligned cue for a compact session row (multi-scope indicator, deliverable ref, or scope). */
 export function rowCueOf(
   row: Pick<Row, 'key' | 'group' | 'labels' | 'expectedDeliverables'>,
@@ -347,15 +358,8 @@ export function rowCueOf(
   scopeId?: string,
 ): string | undefined {
   const labels = effectiveLabelsOf(row);
-  const scopes = [...new Set(labels.map((p) => p.split('/')[0]!))];
-  if (scopes.length > 1) {
-    if (scopeId && scopeId !== UNTAGGED_ID) {
-      const others = scopes.filter((s) => s !== scopeId);
-      if (others.length === 1) return `+ ${others[0]}`;
-      if (others.length > 1) return `+${others.length}`;
-    }
-    return `+${scopes.length - 1}`;
-  }
+  const units = [...new Set(labels.map(labelUnit))];
+  if (units.length > 1) return multiUnitCue(units, scopeId);
   if (/\d+ of \d+|All delivered|All PRs|PR merged|PR closed/i.test(statusLine)) return undefined;
   const delivs = row.expectedDeliverables ?? [];
   if (delivs.length === 1) {
@@ -367,87 +371,146 @@ export function rowCueOf(
     const allPr = delivs.every((d) => d.kind === 'github.pr');
     return allPr ? `${p.done}/${p.total} PRs` : `${p.done}/${p.total} delivered`;
   }
-  if (!scopeId && scopes.length === 1) return scopes[0];
+  if (!scopeId && units.length === 1) return units[0];
   return undefined;
 }
 
 type ScopeDraft = {
+  id: string;
+  segment: string;
+  depth: number;
+  parentId?: string;
   allByKey: Map<string, Row>;
   routinesByKey: Map<string, Row>;
   directByKey: Map<string, Row>;
-  subs: Map<string, Map<string, Row>>;
+  children: Map<string, ScopeDraft>;
 };
 
-function ensureScope(map: Map<string, ScopeDraft>, id: string): ScopeDraft {
-  let draft = map.get(id);
+function ensureDraft(
+  map: Map<string, ScopeDraft>,
+  id: string,
+  segment: string,
+  depth: number,
+  parentId?: string,
+): ScopeDraft {
+  let draft = map.get(segment);
   if (!draft) {
-    draft = { allByKey: new Map(), routinesByKey: new Map(), directByKey: new Map(), subs: new Map() };
-    map.set(id, draft);
+    draft = {
+      id,
+      segment,
+      depth,
+      ...(parentId !== undefined && { parentId }),
+      allByKey: new Map(),
+      routinesByKey: new Map(),
+      directByKey: new Map(),
+      children: new Map(),
+    };
+    map.set(segment, draft);
   }
   return draft;
 }
 
-function addLabelToDraft(draft: ScopeDraft, row: Row, subSegment: string | undefined) {
-  draft.allByKey.set(row.key, row);
-  if (subSegment === 'routines' || isRepoRoutineKey(row.key)) {
-    draft.routinesByKey.set(row.key, row);
-    return;
-  }
-  if (!subSegment) {
-    draft.directByKey.set(row.key, row);
-    return;
-  }
-  const bucket = draft.subs.get(subSegment) ?? draft.subs.set(subSegment, new Map()).get(subSegment)!;
-  bucket.set(row.key, row);
+function isRepoCandidateNode(draft: ScopeDraft): boolean {
+  return draft.parentId === 'github'
+    || (draft.depth === 0 && draft.id !== 'github' && draft.id !== UNTAGGED_ID);
 }
 
-function finalizeScope(id: string, draft: ScopeDraft, sortMode: SortMode, labelOf: (r: Row) => string): ScopeFolder {
-  const isUntagged = id === UNTAGGED_ID;
+function insertLabelPath(roots: Map<string, ScopeDraft>, segments: readonly string[], row: Row) {
+  let map = roots;
+  let parent: ScopeDraft | undefined;
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i]!;
+    if (seg === 'routines' && parent) {
+      parent.routinesByKey.set(row.key, row);
+      return;
+    }
+    const id = parent ? `${parent.id}/${seg}` : seg;
+    const draft = ensureDraft(map, id, seg, i, parent?.id);
+    draft.allByKey.set(row.key, row);
+    if (isRepoRoutineKey(row.key) && isRepoCandidateNode(draft)) {
+      draft.routinesByKey.set(row.key, row);
+      return;
+    }
+    if (i === segments.length - 1) {
+      draft.directByKey.set(row.key, row);
+      return;
+    }
+    parent = draft;
+    map = draft.children;
+  }
+}
+
+function formatNodeName(draft: ScopeDraft, siblingHasBoth: boolean): string {
+  if (draft.id === UNTAGGED_ID) return OTHER_LABEL;
+  if (draft.depth === 0) return draft.id;
+  if (draft.parentId === 'github' || draft.parentId === 'mockups') {
+    return draft.segment === 'general' ? 'General' : draft.segment;
+  }
+  return formatSubLayerName(draft.segment, siblingHasBoth);
+}
+
+function isRepoNode(draft: ScopeDraft, allRows: readonly Row[], children: readonly ScopeFolder[]): boolean {
+  if (draft.id === UNTAGGED_ID || (draft.depth === 0 && draft.id === 'github')) return false;
+  if (draft.parentId === 'github') return draft.segment !== 'general';
+  if (draft.parentId === 'mockups') {
+    return draft.segment !== 'general' && allRows.some((r) => MOCKUP_REPO_RE.test(r.key) || Boolean(repoScopeOf(r.key)));
+  }
+  if (draft.depth === 0) {
+    return !EXTENSION_NAMESPACES.has(draft.id) && (
+      allRows.some((r) => Boolean(repoScopeOf(r.key)))
+      || children.some((c) => c.segment === 'prs' || c.segment === 'issues' || c.segment === 'reviews')
+    );
+  }
+  return false;
+}
+
+function compareChildren(parentId: string | undefined, a: ScopeFolder, b: ScopeFolder, mode: SortMode): number {
+  if (parentId === undefined) return compareScopes(a, b, mode);
+  if (parentId === 'github' || parentId === 'mockups') {
+    const genDiff = Number(a.segment === 'general') - Number(b.segment === 'general');
+    return genDiff !== 0 ? genDiff : compareScopes(a, b, mode);
+  }
+  return subLayerRank(a.segment) - subLayerRank(b.segment) || a.segment.localeCompare(b.segment);
+}
+
+function finalizeScope(draft: ScopeDraft, sortMode: SortMode, labelOf: (r: Row) => string, siblingHasBoth = false): ScopeFolder {
+  const isUntagged = draft.id === UNTAGGED_ID;
   const allRows = sortRows([...draft.allByKey.values()], sortMode, labelOf, (r) => draft.routinesByKey.has(r.key) || Boolean(r.pinned));
   const pinnedRoutines = sortRows([...draft.routinesByKey.values()], sortMode, labelOf, () => true);
   const pureDirect = [...draft.directByKey.values()].filter((r) => !draft.routinesByKey.has(r.key));
-  const hasSubBuckets = draft.subs.size > 0;
-  if (!isUntagged && hasSubBuckets && pureDirect.length > 0) {
-    const gen = draft.subs.get('general') ?? draft.subs.set('general', new Map()).get('general')!;
-    for (const r of pureDirect) gen.set(r.key, r);
+  const hasChildren = draft.children.size > 0;
+  if (!isUntagged && hasChildren && pureDirect.length > 0) {
+    const gen = ensureDraft(draft.children, `${draft.id}/general`, 'general', draft.depth + 1, draft.id);
+    for (const r of pureDirect) {
+      gen.allByKey.set(r.key, r);
+      gen.directByKey.set(r.key, r);
+    }
   }
-  const hasBoth = draft.subs.has('mockups') && draft.subs.has('docs');
-  const subLayers: SubLayer[] = [...draft.subs.entries()]
-    .map(([segment, byKey]) => {
-      const rows = sortRows([...byKey.values()], sortMode, labelOf, (r) => Boolean(r.pinned));
-      return {
-        id: `${id}/${segment}`,
-        segment,
-        name: formatSubLayerName(segment, hasBoth),
-        rows,
-        hasNeeds: rows.some(needsAttention),
-      };
-    })
-    .filter((s) => s.rows.length > 0)
-    .sort((a, b) => subLayerRank(a.segment) - subLayerRank(b.segment) || a.segment.localeCompare(b.segment));
+  const hasBoth = draft.children.has('mockups') && draft.children.has('docs');
+  const children = [...draft.children.values()]
+    .map((child) => finalizeScope(child, sortMode, labelOf, hasBoth))
+    .filter((c) => c.distinctCount > 0)
+    .sort((a, b) => compareChildren(draft.id, a, b, sortMode));
 
-  const directRows = isUntagged || !hasSubBuckets
+  const directRows = isUntagged || !hasChildren
     ? sortRows(pureDirect, sortMode, labelOf, (r) => Boolean(r.pinned))
     : [];
-
-  const isRepo = !isUntagged && (
-    allRows.some((r) => Boolean(repoScopeOf(r.key)))
-    || subLayers.some((s) => s.segment === 'prs' || s.segment === 'issues' || s.segment === 'reviews')
-  );
   const lastActivityMs = allRows.reduce((max, r) => Math.max(max, activityMs(r)), 0);
 
   return {
-    id,
-    name: isUntagged ? OTHER_LABEL : id,
+    id: draft.id,
+    segment: draft.segment,
+    name: formatNodeName(draft, siblingHasBoth),
+    depth: draft.depth,
     isUntagged,
-    isRepo,
+    isRepo: isRepoNode(draft, allRows, children),
     distinctCount: draft.allByKey.size,
     hasNeeds: allRows.some(needsAttention),
     hasRunning: allRows.some((r) => r.state === 'running'),
     lastActivityMs,
     pinnedRoutines,
     directRows,
-    subLayers,
+    children,
     allRows,
   };
 }
@@ -465,7 +528,7 @@ function compareScopes(a: ScopeFolder, b: ScopeFolder, mode: SortMode): number {
   return b.lastActivityMs - a.lastActivityMs || a.name.localeCompare(b.name);
 }
 
-/** Organizes rows into top state bands (Pinned > Needs you > Running) and 2-layer collapsible scope folders. */
+/** Organizes rows into top state bands (Pinned > Needs you > Running) and recursive collapsible label folders. */
 export function buildSessionTree(
   rows: readonly Row[],
   sortMode: SortMode = 'activity',
@@ -488,23 +551,20 @@ export function buildSessionTree(
     if (labels.length === 0) {
       if (!r.pinned) {
         untaggedCount++;
-        addLabelToDraft(ensureScope(scopeDrafts, UNTAGGED_ID), r, undefined);
+        insertLabelPath(scopeDrafts, [UNTAGGED_ID], r);
       }
       continue;
     }
     for (const path of labels) {
       labelSet.add(path);
-      const slash = path.indexOf('/');
-      const scopeId = slash === -1 ? path : path.slice(0, slash);
-      const subSeg = slash === -1 ? undefined : path.slice(slash + 1).split('/')[0];
-      addLabelToDraft(ensureScope(scopeDrafts, scopeId), r, subSeg);
+      insertLabelPath(scopeDrafts, path.split('/'), r);
     }
   }
 
-  const scopes = [...scopeDrafts.entries()]
-    .map(([id, draft]) => finalizeScope(id, draft, sortMode, labelOf))
+  const scopes = [...scopeDrafts.values()]
+    .map((draft) => finalizeScope(draft, sortMode, labelOf))
     .filter((s) => s.distinctCount > 0)
-    .sort((a, b) => compareScopes(a, b, sortMode));
+    .sort((a, b) => compareChildren(undefined, a, b, sortMode));
 
   return {
     pinned: sortRows(pinnedRaw, sortMode, labelOf, () => true),

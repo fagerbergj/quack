@@ -88,13 +88,14 @@ test('buildSessionTree enforces one-band precedence, multi-label duplication, fi
 
   // Multi-label duplication puts ui:cross in both home-server/prs and quack/prs.
   const hs = tree.scopes.find((s) => s.id === 'home-server')!;
-  expect(hs.subLayers.map((l) => [l.segment, l.name, l.rows.map((r) => r.key)])).toEqual([
+  expect(hs.children.map((l) => [l.segment, l.name, l.directRows.map((r) => r.key)])).toEqual([
     ['prs', 'Pull requests', ['ui:cross']],
   ]);
 
   const quack = tree.scopes.find((s) => s.id === 'quack')!;
+  expect(quack.isRepo).toBe(true);
   expect(quack.pinnedRoutines.map((r) => r.key)).toEqual(['test-audit:fagerbergj/quack']);
-  expect(quack.subLayers.map((l) => [l.segment, l.name])).toEqual([
+  expect(quack.children.map((l) => [l.segment, l.name])).toEqual([
     ['prs', 'Pull requests'],
     ['issues', 'Issues'],
     ['reviews', 'Reviews'],
@@ -106,6 +107,84 @@ test('buildSessionTree enforces one-band precedence, multi-label duplication, fi
   ]);
   expect(allLabelsOf(rows)).toContain('quack/prs');
   expect(allLabelsOf(rows)).toContain('home-server/prs');
+});
+
+test('buildSessionTree nests github/<repo>/{prs,issues,reviews,routines} recursively with smart repo/workstream sorting and isRepo flags', () => {
+  const rows = [
+    row('ui:lintdec-need', {
+      title: 'Lintdec approval',
+      pendingAsks: 1,
+      labels: [{ path: 'github/lintdec/prs', source: 'rule' }],
+      lastActivity: ago(4),
+    }),
+    row('ui:cross', {
+      title: 'Cross-repo rollout',
+      state: 'running',
+      labels: [
+        { path: 'github/quack/prs', source: 'rule' },
+        { path: 'github/home-server/prs', source: 'rule' },
+      ],
+      lastActivity: ago(1),
+    }),
+    row('test-audit:fagerbergj/quack', {
+      title: 'Weekly test suite audit',
+      labels: [{ path: 'github/quack/routines', source: 'rule' }],
+      lastActivity: ago(5),
+    }),
+    row('github:fagerbergj/quack#2903', {
+      title: 'Review PR #2903',
+      labels: [{ path: 'github/quack/reviews', source: 'rule' }],
+      lastActivity: ago(3),
+    }),
+    row('impl:fagerbergj/quack#99', {
+      title: 'Fix reconnect',
+      labels: [{ path: 'github/quack/issues', source: 'rule' }],
+      lastActivity: ago(6),
+    }),
+    row('ui:quack-direct', {
+      title: 'Quack direct note',
+      labels: [{ path: 'github/quack', source: 'user' }],
+      lastActivity: ago(7),
+    }),
+    row('news:daily', {
+      title: 'Daily news',
+      labels: [{ path: 'news/routines', source: 'rule' }],
+      lastActivity: ago(2),
+    }),
+  ];
+
+  const byActivity = buildSessionTree(rows, 'activity');
+  expect(byActivity.scopes.map((s) => [s.id, s.depth, s.isRepo, s.distinctCount, s.hasNeeds])).toEqual([
+    ['github', 0, false, 6, true],
+    ['news', 0, false, 1, false],
+  ]);
+
+  const ghActivity = byActivity.scopes[0]!;
+  expect(ghActivity.children.map((c) => [c.id, c.name, c.depth, c.isRepo, c.distinctCount])).toEqual([
+    ['github/home-server', 'home-server', 1, true, 1],
+    ['github/quack', 'quack', 1, true, 5],
+    ['github/lintdec', 'lintdec', 1, true, 1],
+  ]);
+
+  // Needs-first sorts repo children inside github by hasNeeds -> hasRunning -> recency; title sorts A-Z.
+  const ghNeeds = buildSessionTree(rows, 'needs').scopes[0]!;
+  expect(ghNeeds.children.map((c) => c.segment)).toEqual(['lintdec', 'home-server', 'quack']);
+
+  const ghTitle = buildSessionTree(rows, 'title').scopes[0]!;
+  expect(ghTitle.children.map((c) => c.segment)).toEqual(['home-server', 'lintdec', 'quack']);
+
+  // Inside github/quack: routines pin at the top, workstreams follow SUB_ORDER, direct rows fold into General, and depth=2 nodes have isRepo=false.
+  const quack = ghActivity.children.find((c) => c.id === 'github/quack')!;
+  expect(quack.pinnedRoutines.map((r) => r.key)).toEqual(['test-audit:fagerbergj/quack']);
+  expect(quack.directRows).toEqual([]);
+  expect(quack.children.map((c) => [c.id, c.name, c.depth, c.isRepo])).toEqual([
+    ['github/quack/prs', 'Pull requests', 2, false],
+    ['github/quack/issues', 'Issues', 2, false],
+    ['github/quack/reviews', 'Reviews', 2, false],
+    ['github/quack/general', 'General', 2, false],
+  ]);
+  expect(quack.children[0]!.directRows.map((r) => r.key)).toEqual(['ui:cross']);
+  expect(byActivity.scopes[1]!.pinnedRoutines.map((r) => r.key)).toEqual(['news:daily']);
 });
 
 test('sort modes order rows by activity, needs-first, and title while keeping pinned leads first', () => {
@@ -122,17 +201,17 @@ test('sort modes order rows by activity, needs-first, and title while keeping pi
     row('ui:pin', { title: 'Zulu pinned', pinned: true, labels: [{ path: 'quack/issues', source: 'user' }], lastActivity: ago(9) }),
   ];
 
-  const byActivity = buildSessionTree(rows, 'activity').scopes[0]!.subLayers[0]!.rows.map((r) => r.key);
+  const byActivity = buildSessionTree(rows, 'activity').scopes[0]!.children[0]!.directRows.map((r) => r.key);
   expect(byActivity).toEqual(['ui:pin', 'ui:idle-new', 'ui:run', 'ui:fail', 'ui:need']);
 
-  const byNeeds = buildSessionTree(rows, 'needs').scopes[0]!.subLayers[0]!.rows.map((r) => r.key);
+  const byNeeds = buildSessionTree(rows, 'needs').scopes[0]!.children[0]!.directRows.map((r) => r.key);
   expect(byNeeds).toEqual(['ui:pin', 'ui:need', 'ui:run', 'ui:fail', 'ui:idle-new']);
 
-  const byTitle = buildSessionTree(rows, 'title').scopes[0]!.subLayers[0]!.rows.map((r) => r.key);
+  const byTitle = buildSessionTree(rows, 'title').scopes[0]!.children[0]!.directRows.map((r) => r.key);
   expect(byTitle).toEqual(['ui:pin', 'ui:fail', 'ui:idle-new', 'ui:need', 'ui:run']);
 });
 
-test('legacy sessions without labels fall back to group, repo scope, extension namespace, or Other', () => {
+test('legacy sessions without labels fall back to group, github/<repo>/*, extension namespace, or Other', () => {
   const rows = [
     row('github:alice/quack#1', { lastActivity: ago(1) }),
     row('impl:bob/quack#2', { lastActivity: ago(2) }),
@@ -146,11 +225,9 @@ test('legacy sessions without labels fall back to group, repo scope, extension n
     row('ui:plain', { lastActivity: ago(6) }),
   ];
   const tree = buildSessionTree(rows);
-  // Activity order puts most recently active scopes first, Other always last; repo scopes set isRepo=true while extension/custom scopes do not.
+  // Activity order puts most recently active scopes first, Other always last; github groups repos under depth 0 isRepo=false.
   expect(tree.scopes.map((s) => [s.id, s.name, s.isRepo])).toEqual([
-    ['alice.quack', 'alice.quack', true],
-    ['bob.quack', 'bob.quack', true],
-    ['unique', 'unique', true],
+    ['github', 'github', false],
     ['web-ui', 'web-ui', false],
     ['mockups', 'mockups', false],
     ['research', 'research', false],
@@ -158,16 +235,22 @@ test('legacy sessions without labels fall back to group, repo scope, extension n
     ['homelab', 'homelab', false],
     ['untagged', 'Other', false],
   ]);
-  expect(tree.scopes.find((s) => s.id === 'alice.quack')?.subLayers[0]?.segment).toBe('reviews');
-  expect(tree.scopes.find((s) => s.id === 'bob.quack')?.subLayers[0]?.segment).toBe('issues');
-  expect(tree.scopes.find((s) => s.id === 'unique')?.pinnedRoutines.map((r) => r.key)).toEqual(['test-audit:alice/unique']);
+  const gh = tree.scopes.find((s) => s.id === 'github')!;
+  expect(gh.children.map((c) => [c.id, c.name, c.isRepo])).toEqual([
+    ['github/alice.quack', 'alice.quack', true],
+    ['github/bob.quack', 'bob.quack', true],
+    ['github/unique', 'unique', true],
+  ]);
+  expect(gh.children[0]?.children[0]?.segment).toBe('reviews');
+  expect(gh.children[1]?.children[0]?.segment).toBe('issues');
+  expect(gh.children[2]?.pinnedRoutines.map((r) => r.key)).toEqual(['test-audit:alice/unique']);
   expect(tree.scopes.find((s) => s.id === 'news')?.pinnedRoutines.map((r) => r.key)).toEqual(['news:curator']);
   expect(tree.scopes.find((s) => s.id === 'homelab')?.pinnedRoutines.map((r) => r.key)).toEqual(['homelab:updates']);
   expect(tree.scopes.find((s) => s.id === 'mockups')?.directRows.map((r) => r.key)).toEqual(['mockups:composer-redesign']);
   expect(tree.scopes.find((s) => s.id === 'research')?.directRows.map((r) => r.key)).toEqual(['research:inbox-label-ux']);
   expect(tree.scopes.find((s) => s.id === 'untagged')?.directRows.map((r) => r.key)).toEqual(['ui:explicit-empty', 'ui:plain']);
-  expect(effectiveLabelsOf(row('github:fagerbergj/quack#9'))).toEqual(['quack/reviews']);
-  expect(effectiveLabelsOf(row('mockups:acme/quack:inbox'))).toEqual(['quack/mockups']);
+  expect(effectiveLabelsOf(row('github:fagerbergj/quack#9'))).toEqual(['github/quack/reviews']);
+  expect(effectiveLabelsOf(row('mockups:acme/quack:inbox'))).toEqual(['mockups/quack']);
   expect(repoScopeOf('dependabot-alert:org/repo#9')).toBe('org/repo');
   expect(repoScopeOf('maint:fagerbergj/lintdec')).toBe('fagerbergj/lintdec');
   expect(repoScopeOf('ui:plain')).toBeUndefined();
@@ -210,6 +293,18 @@ test('deliverableProgress, deliverableLine, formatDeliverableRef, and rowCueOf s
   expect(rowCueOf(multiPr, '1 of 2 PRs merged')).toBe('+1');
   expect(rowCueOf(multiPr, '1 of 2 PRs merged', 'quack')).toBe('+ home-server');
   expect(formatDeliverableRef(multiPr.expectedDeliverables![0]!)).toBe('PR #2880');
+
+  const multiGithubPr = row('ui:gh-cross', {
+    labels: [{ path: 'github/quack/prs', source: 'rule' }, { path: 'github/home-server/prs', source: 'rule' }],
+  });
+  expect(rowCueOf(multiGithubPr, 'Running')).toBe('+1');
+  expect(rowCueOf(multiGithubPr, 'Running', 'github/quack')).toBe('+ home-server');
+  expect(rowCueOf(multiGithubPr, 'Running', 'github/quack/prs')).toBe('+ home-server');
+  expect(rowCueOf(multiGithubPr, 'Running', 'github/home-server/prs')).toBe('+ quack');
+  expect(rowCueOf(row('ui:gh-single', { labels: [{ path: 'github/quack/prs', source: 'rule' }] }), 'Running')).toBe('quack');
+  expect(rowCueOf(row('ui:gh-same-repo', {
+    labels: [{ path: 'github/quack/prs', source: 'rule' }, { path: 'github/quack/issues', source: 'rule' }],
+  }), 'Running', 'github/quack/prs')).toBeUndefined();
 
   const done = row('ui:done', {
     expectedDeliverables: [{ kind: 'github.pr', deliveredAt: ago(1) }],

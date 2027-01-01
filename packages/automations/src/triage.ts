@@ -16,6 +16,8 @@ const REPO_ROUTINE_RE = /^(?:test-audit|doc-audit|code-hygiene|maint):([^/\s:]+)
 const MOCKUP_REPO_RE = /^mockups:([^/\s:]+)\/([^/\s:]+)/;
 const ROUTINE_PREFIX_RE = /^(briefing|inbox|news|watch):/;
 const LEGACY_ROUTINE_RE = /^(briefing|inbox|news|watch)\/routines$/;
+const GITHUB_REPO_LABEL_RE = /^github\/([^/]+)\/(prs|issues|reviews|routines)$/;
+const MOCKUP_REPO_LABEL_RE = /^mockups\/([^/]+)$/;
 export const EXTENSION_NAMESPACES = new Set([
   'automations', 'briefing', 'browser', 'contracts', 'doctor', 'eval',
   'google', 'homelab', 'inbox', 'memory', 'mockups', 'news',
@@ -50,27 +52,27 @@ function deriveFromKey(sessionKey: string, labels: TriageLabel[], deliverables: 
   const addLabel = (raw: string, rule: string) => { const l = ruleLabel(raw, rule); if (l) labels.push(l); };
   const gh = GITHUB_KEY_RE.exec(sessionKey);
   if (gh) {
-    addLabel(`${gh[2]}/reviews`, 'session key (github PR review)');
+    addLabel(`github/${gh[2]}/reviews`, 'session key (github PR review)');
     deliverables.push({ kind: 'github.pr', ref: `${gh[1]}/${gh[2]}#${gh[3]}`, url: `https://github.com/${gh[1]}/${gh[2]}/pull/${gh[3]}`, status: 'open' });
     return;
   }
   const impl = IMPL_KEY_RE.exec(sessionKey);
   if (impl) {
-    addLabel(`${impl[2]}/issues`, 'session key (issue implementation)');
+    addLabel(`github/${impl[2]}/issues`, 'session key (issue implementation)');
     deliverables.push({ kind: 'github.issue', ref: `${impl[1]}/${impl[2]}#${impl[3]}`, url: `https://github.com/${impl[1]}/${impl[2]}/issues/${impl[3]}`, status: 'open' });
     return;
   }
   const alert = ALERT_KEY_RE.exec(sessionKey);
   if (alert) {
-    addLabel(`${alert[2]}/issues`, 'session key (dependabot alert)');
+    addLabel(`github/${alert[2]}/issues`, 'session key (dependabot alert)');
     deliverables.push({ kind: 'dependabot.alert', ref: `${alert[1]}/${alert[2]}#${alert[3]}`, url: `https://github.com/${alert[1]}/${alert[2]}/security/dependabot/${alert[3]}`, status: 'open' });
     return;
   }
   const repoRoutine = REPO_ROUTINE_RE.exec(sessionKey);
-  if (repoRoutine) return addLabel(`${repoRoutine[2]}/routines`, 'session key (repo routine)');
+  if (repoRoutine) return addLabel(`github/${repoRoutine[2]}/routines`, 'session key (repo routine)');
   if (sessionKey.startsWith('mockups:')) {
     const m = MOCKUP_REPO_RE.exec(sessionKey);
-    return addLabel(m ? `${m[2]}/mockups` : 'mockups', 'session key (mockups)');
+    return addLabel(m ? `mockups/${m[2]}` : 'mockups', 'session key (mockups)');
   }
   if (sessionKey === 'homelab:updates' || sessionKey.startsWith('homelab:updates:')) {
     return addLabel('homelab/routines', 'session key (routine)');
@@ -90,7 +92,7 @@ function deriveFromArtifactEvent(data: Record<string, unknown>, labels: TriageLa
   if (kind === 'github.pr' || kind === 'github.pr_body') {
     const m = PR_URL_RE.exec(link);
     if (!m) return;
-    const lbl = ruleLabel(`${m[2]}/prs`, 'artifact delivered (github PR)');
+    const lbl = ruleLabel(`github/${m[2]}/prs`, 'artifact delivered (github PR)');
     if (lbl) labels.push(lbl);
     deliverables.push({ kind: 'github.pr', ref: `${m[1]}/${m[2]}#${m[3]}`, url: link, status: 'open' });
     return;
@@ -118,7 +120,7 @@ function deriveFromEvent(ev: { type: string; data?: unknown }, labels: TriageLab
   const spec = EVENT_SPECS[ev.type] ?? (ev.type.startsWith('github.dependabot_alert.') || ev.type === 'dependabot-alert' ? ALERT_SPEC : undefined);
   const info = spec ? repoFromData(ev.data) : undefined;
   if (!spec || !info || info.num === undefined) return;
-  const lbl = ruleLabel(`${info.repo}/${spec.suffix}`, spec.rule);
+  const lbl = ruleLabel(`github/${info.repo}/${spec.suffix}`, spec.rule);
   if (lbl) labels.push(lbl);
   deliverables.push({ kind: spec.kind, ref: `${info.fullRepo}#${info.num}`, url: info.url ?? `https://github.com/${info.fullRepo}/${spec.urlPart}/${info.num}`, status: 'open' });
 }
@@ -134,15 +136,25 @@ export function deriveDeterministicTriage(input: TriageInput): DerivedTriage {
   return { labels, deliverables };
 }
 
+function supersededPathFor(path: string): string | undefined {
+  const routine = LEGACY_ROUTINE_RE.exec(path);
+  if (routine) return `routines/${routine[1]}`;
+  if (path === 'homelab/routines') return 'homelab';
+  const gh = GITHUB_REPO_LABEL_RE.exec(path);
+  if (gh) return `${gh[1]}/${gh[2]}`;
+  const mockup = MOCKUP_REPO_LABEL_RE.exec(path);
+  if (mockup) return `${mockup[1]}/mockups`;
+  return undefined;
+}
+
 function supersededRulePaths(derived: readonly TriageLabel[], dismissed: ReadonlySet<string>): Set<string> {
   const out = new Set<string>();
   for (const d of derived) {
     if (d.source !== 'rule') continue;
     const path = normalizeLabelPath(d.path);
     if (!path || dismissed.has(path)) continue;
-    const m = LEGACY_ROUTINE_RE.exec(path);
-    if (m) out.add(`routines/${m[1]}`);
-    else if (path === 'homelab/routines') out.add('homelab');
+    const legacy = supersededPathFor(path);
+    if (legacy) out.add(legacy);
   }
   return out;
 }

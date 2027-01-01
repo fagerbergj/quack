@@ -199,6 +199,85 @@ test('Tree mode collapses scopes by default, persists expansion, duplicates mult
   expect(within(screen.getByRole('region', { name: 'quack' })).getByRole('button', { name: /^quack\b/ })).toHaveAttribute('aria-expanded', 'false');
 });
 
+test('recursive github/<repo>/* folders auto-expand solo chains, expand/collapse all depths, and show sibling repo cues', async () => {
+  routes['GET /sessions'] = {
+    sessions: [
+      sess('ui:solo-gh', {
+        title: 'Solo GitHub PR',
+        labels: [{ path: 'github/quack/prs', source: 'rule' }],
+        lastActivity: '2026-12-31T19:00:00.000Z',
+      }),
+    ],
+  };
+  stubViewport(false);
+  location.hash = '#/sessions';
+  const soloView = render(<App />);
+
+  // Solo chain depth 0 -> depth 1 -> depth 2 auto-expands all three levels.
+  const ghSolo = await screen.findByRole('region', { name: 'github' });
+  expect(within(ghSolo).getByRole('button', { name: /^github\b/ })).toHaveAttribute('aria-expanded', 'true');
+  const quackSolo = within(ghSolo).getByRole('region', { name: 'quack in github' });
+  expect(within(quackSolo).getByRole('button', { name: /^quack\b/ })).toHaveAttribute('aria-expanded', 'true');
+  const prsSolo = within(quackSolo).getByRole('region', { name: 'Pull requests in quack' });
+  expect(within(prsSolo).getByRole('button', { name: /^Pull requests\b/ })).toHaveAttribute('aria-expanded', 'true');
+  expect(within(prsSolo).getByRole('link', { name: /Solo GitHub PR/ })).toBeInTheDocument();
+
+  // Collapse all scopes collapses every depth.
+  await userEvent.click(screen.getByRole('button', { name: 'Sort: Activity' }));
+  await userEvent.click(screen.getByRole('menuitem', { name: 'Collapse all scopes' }));
+  expect(within(ghSolo).getByRole('button', { name: /^github\b/ })).toHaveAttribute('aria-expanded', 'false');
+  await userEvent.click(within(ghSolo).getByRole('button', { name: /^github\b/ }));
+  expect(within(ghSolo).getByRole('button', { name: /^quack\b/ })).toHaveAttribute('aria-expanded', 'false');
+  soloView.unmount();
+
+  // Multi-repo github namespace with pinned routine, sibling cue, and Expand all scopes across all 3 depths.
+  localStorage.clear();
+  routes['GET /sessions'] = {
+    sessions: [
+      sess('ui:cross', {
+        title: 'Cross-repo rollout',
+        state: 'running',
+        labels: [
+          { path: 'github/quack/prs', source: 'rule' },
+          { path: 'github/home-server/prs', source: 'rule' },
+        ],
+        lastActivity: '2026-12-31T19:45:00.000Z',
+      }),
+      sess('test-audit:fagerbergj/quack', {
+        title: 'Weekly test suite audit',
+        labels: [{ path: 'github/quack/routines', source: 'rule' }],
+        lastActivity: '2026-12-31T19:30:00.000Z',
+      }),
+      sess('github:fagerbergj/lintdec#5', {
+        title: 'Review lintdec PR',
+        pendingAsks: 1,
+        labels: [{ path: 'github/lintdec/reviews', source: 'rule' }],
+        lastActivity: '2026-12-31T19:20:00.000Z',
+      }),
+      sess('news:daily', {
+        title: 'Morning news digest',
+        labels: [{ path: 'news/routines', source: 'rule' }],
+        lastActivity: '2026-12-31T19:10:00.000Z',
+      }),
+    ],
+  };
+  render(<App />);
+  const gh = await screen.findByRole('region', { name: 'github' });
+  expect(within(gh).getByRole('button', { name: /^github\b/ })).toHaveAttribute('aria-expanded', 'false');
+  expect(within(gh).getByLabelText('Contains a session that needs you')).toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole('button', { name: 'Sort: Activity' }));
+  await userEvent.click(screen.getByRole('menuitem', { name: 'Expand all scopes' }));
+
+  const quack = within(gh).getByRole('region', { name: 'quack in github' });
+  expect(within(quack).getByRole('link', { name: /Weekly test suite audit/ })).toBeInTheDocument();
+  const quackPrs = within(quack).getByRole('region', { name: 'Pull requests in quack' });
+  expect(within(quackPrs).getByRole('link', { name: /Cross-repo rollout/ })).toBeInTheDocument();
+  expect(within(quackPrs).getByText('+ home-server')).toBeInTheDocument();
+  const lintdec = within(gh).getByRole('region', { name: 'lintdec in github' });
+  expect(within(lintdec).getByRole('link', { name: /Review lintdec PR/ })).toBeInTheDocument();
+});
+
 test('selecting a duplicated multi-label session highlights all visible instances with aria-current="true"', async () => {
   routes['GET /sessions'] = {
     sessions: [
