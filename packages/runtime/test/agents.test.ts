@@ -52,7 +52,7 @@ test('the single shipped quack bundle runs in public trust environment with zero
   ]) {
     assert.ok(pubNames.includes(name), `${name} in ${pubNames.join(', ')}`);
   }
-  for (const forbidden of ['gmail_search', 'homelab_deploy_stack', 'sentry_list_issues', 'sentry_update_issue', 'start', 'read_session', 'automations_list', 'sessions_list', 'sessions_organize', 'remarkable_list']) assert.ok(!pubNames.includes(forbidden));
+  for (const forbidden of ['gmail_search', 'homelab_deploy_stack', 'sentry_list_issues', 'sentry_update_issue', 'computer_open', 'computer_action', 'start', 'read_session', 'automations_list', 'sessions_list', 'sessions_organize', 'remarkable_list']) assert.ok(!pubNames.includes(forbidden));
 
   const session = await openSession({ dir: dirs.make('quack-public-env-open-'), models: buildModels(deployment), agent: pub });
   await session.close();
@@ -115,7 +115,7 @@ test('the shipped quack definition loads with the home tools, offering every ext
     'artifact_schema', 'ask_design_question', 'ask_question', 'automations_delete', 'automations_list', 'automations_run_now', 'automations_set_paused', 'automations_upsert', 'bash',
     'browser_fetch', 'browser_interact', 'browser_screenshot',
     'calendar_create_event', 'calendar_delete_event', 'calendar_events', 'calendar_freebusy', 'calendar_list', 'calendar_respond_event', 'calendar_update_event',
-    'checkout_pr', 'checkout_repo', 'checkout_task', 'codemode', 'deliver', 'deliver_artifact', 'dependabot_alerts', 'discard_draft', 'dismiss_dependabot_alert', 'doctor_dismiss_signal', 'doctor_record_diagnosis', 'doctor_run_checks', 'doctor_signals', 'doctor_status', 'edit', 'extract_contract', 'find_sessions', 'gmail_create_draft', 'gmail_create_filter', 'gmail_create_label', 'gmail_delete_filter', 'gmail_list_filters', 'gmail_list_labels', 'gmail_modify_labels', 'gmail_read', 'gmail_search', 'gmail_trash', 'gmail_unsubscribe',
+    'checkout_pr', 'checkout_repo', 'checkout_task', 'codemode', 'computer_action', 'computer_close', 'computer_dom_hint', 'computer_list', 'computer_logs', 'computer_open', 'computer_screenshot', 'deliver', 'deliver_artifact', 'dependabot_alerts', 'discard_draft', 'dismiss_dependabot_alert', 'doctor_dismiss_signal', 'doctor_record_diagnosis', 'doctor_run_checks', 'doctor_signals', 'doctor_status', 'edit', 'extract_contract', 'find_sessions', 'gmail_create_draft', 'gmail_create_filter', 'gmail_create_label', 'gmail_delete_filter', 'gmail_list_filters', 'gmail_list_labels', 'gmail_modify_labels', 'gmail_read', 'gmail_search', 'gmail_trash', 'gmail_unsubscribe',
     'google_accounts', 'homelab_apply_safe_update', 'homelab_check_updates', 'homelab_container_action', 'homelab_container_logs', 'homelab_containers', 'homelab_deploy_stack', 'homelab_get_stack', 'homelab_get_update', 'homelab_overview', 'homelab_pull_stack', 'homelab_restart_stack', 'homelab_update_stack_config', 'homelab_updates', 'list_repos', 'list_sessions', 'load_skill', 'news_add_source', 'news_latest_report', 'news_list_sources', 'news_poll_candidates', 'news_publish_report', 'news_run', 'news_update_interests', 'propose_contract',
     'read', 'read_archive', 'read_guide', 'read_session', 'read_source', 'remarkable_ingest', 'remarkable_list', 'render_ui', 'reply_comment', 'run_again',
     'search_artifacts', 'search_sessions', 'search_tool_results', 'send_message', 'sentry_get_issue', 'sentry_list_issues', 'sentry_list_projects', 'sentry_update_issue', 'sessions_list', 'sessions_organize',
@@ -128,7 +128,7 @@ test('the shipped quack definition loads with the home tools, offering every ext
     'checkout_pr', 'checkout_repo', 'checkout_task', 'deliver', 'dependabot_alerts', 'dismiss_dependabot_alert', 'doctor_status', 'doctor_run_checks', 'doctor_signals', 'doctor_dismiss_signal', 'doctor_record_diagnosis', 'list_repos', 'submit_review', 'submit_plan',
     'gmail_search', 'gmail_list_filters', 'gmail_create_label', 'gmail_create_filter', 'gmail_delete_filter', 'gmail_trash', 'gmail_unsubscribe', 'homelab_overview', 'homelab_deploy_stack', 'sentry_list_projects', 'sentry_list_issues', 'sentry_get_issue', 'sentry_update_issue', 'list_sessions', 'search_sessions', 'search_tool_results', 'automations_list', 'automations_upsert', 'sessions_list', 'sessions_organize',
     'sleeper_info', 'sleeper_run_job', 'remarkable_list', 'remarkable_ingest', 'news_list_sources', 'news_add_source', 'news_run', 'news_latest_report', 'news_update_interests', 'news_poll_candidates', 'news_publish_report',
-    'web_search', 'ask_design_question', 'ask_question', 'browser_fetch', 'browser_interact', 'browser_screenshot', 'read_guide', 'extract_contract', 'submit_report', 'submit_mockup', 'submit_contract',
+    'web_search', 'ask_design_question', 'ask_question', 'browser_fetch', 'browser_interact', 'browser_screenshot', 'computer_open', 'computer_action', 'computer_screenshot', 'computer_dom_hint', 'computer_logs', 'computer_list', 'computer_close', 'read_guide', 'extract_contract', 'submit_report', 'submit_mockup', 'submit_contract',
   ]) {
     assert.equal(tools.find((t) => t.name === name)?.deferred, true, `expected ${name} to be deferred on quack`);
   }

@@ -33,8 +33,8 @@ export type SessionTree = {
 const REPO_ROUTINE_PREFIXES = ['test-audit:', 'doc-audit:', 'code-hygiene:', 'maint:'] as const;
 const ROUTINE_EXTENSION_PREFIXES = new Set(['briefing', 'inbox', 'news', 'watch']);
 const EXTENSION_NAMESPACES = new Set([
-  'automations', 'briefing', 'browser', 'contracts', 'doctor', 'eval',
-  'google', 'homelab', 'inbox', 'memory', 'mockups', 'news',
+  'automations', 'briefing', 'browser', 'computer-use', 'contracts', 'doctor', 'eval',
+  'google', 'homelab', 'inbox', 'memory', 'mockups', 'news', 'playtest',
   'remarkable', 'research', 'sentry', 'sleeper', 'watch',
 ]);
 const STANDING_PREFIXES = ['home:', 'briefing:', 'inbox:', 'news:', 'watch:', 'homelab:updates', ...REPO_ROUTINE_PREFIXES] as const;

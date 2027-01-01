@@ -1,0 +1,80 @@
+export { MAX_ACTIONS_PER_CALL, parseComputerAction, parseComputerActions } from './actions.ts';
+export { createComputerUseApp, type ComputerUseAppDeps } from './app.ts';
+export {
+  createPlaywrightDriver,
+  resolveComputerDriver,
+  type ComputerDriver,
+  type PlaywrightDriverOptions,
+} from './driver.ts';
+export { manifest } from './manifest.ts';
+export {
+  assertAllowedTargetUrl,
+  computerUseSettingsProblems,
+  DEFAULT_ALLOWED_HOSTS,
+  parseAllowedHosts,
+} from './policy.ts';
+export {
+  parsePlaytestReport,
+  PLAYTEST_REPORT_KIND,
+  PLAYTEST_REPORT_PATH,
+  playtestReportKind,
+} from './report.ts';
+export {
+  buildPlaytestPrompt,
+  createComputerUseService,
+  inferGameLabel,
+  playtestSessionKey,
+  UNCONFIGURED_MESSAGE,
+  type ComputerUseService,
+  type ComputerUseServiceDeps,
+} from './service.ts';
+export {
+  computerActionTool,
+  computerCloseTool,
+  computerDomHintTool,
+  computerListTool,
+  computerLogsTool,
+  computerOpenTool,
+  computerScreenshotTool,
+  computerUseSessionExtensions,
+  type ComputerUseToolOptions,
+} from './tools.ts';
+export type {
+  ComputerAction,
+  ComputerActionInput,
+  ComputerActionLogEntry,
+  ComputerActionResult,
+  ComputerBinaryScreenshot,
+  ComputerCloseResult,
+  ComputerColorScheme,
+  ComputerConsoleEntry,
+  ComputerDomHintsResponse,
+  ComputerDriverKind,
+  ComputerHealth,
+  ComputerImageFormat,
+  ComputerLogs,
+  ComputerMouseButton,
+  ComputerNetworkError,
+  ComputerOpenInput,
+  ComputerOpenResult,
+  ComputerOverview,
+  ComputerPageError,
+  ComputerRecentErrors,
+  ComputerScreenshot,
+  ComputerScreenshotOptions,
+  ComputerScreenshotResponse,
+  ComputerSessionErrorCounts,
+  ComputerSessionsResponse,
+  ComputerSessionSummary,
+  ComputerUseSettings,
+  ComputerViewportPreset,
+  DomHintElement,
+  PlaytestBug,
+  PlaytestBugSeverity,
+  PlaytestCheck,
+  PlaytestDefectCategory,
+  PlaytestReport,
+  PlaytestStartInput,
+  PlaytestStartResult,
+  PlaytestVerdict,
+} from './types.ts';

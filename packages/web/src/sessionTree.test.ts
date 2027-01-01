@@ -253,6 +253,8 @@ test('legacy sessions without labels fall back to group, github/<repo>/*, extens
   expect(effectiveLabelsOf(row('mockups:acme/quack:inbox'))).toEqual(['mockups/quack']);
   expect(effectiveLabelsOf(row('sentry:quack-backend#42'))).toEqual(['sentry/quack-backend']);
   expect(effectiveLabelsOf(row('sentry:triage'))).toEqual(['sentry']);
+  expect(effectiveLabelsOf(row('playtest:quackstorm'))).toEqual(['playtest']);
+  expect(effectiveLabelsOf(row('computer-use:demo'))).toEqual(['computer-use']);
   expect(repoScopeOf('dependabot-alert:org/repo#9')).toBe('org/repo');
   expect(repoScopeOf('maint:fagerbergj/lintdec')).toBe('fagerbergj/lintdec');
   expect(repoScopeOf('ui:plain')).toBeUndefined();

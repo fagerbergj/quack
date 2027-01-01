@@ -22,7 +22,7 @@ const OLD_ENV: Record<string, string[] | ((config: unknown) => string[])> = {
 const agentsDir = new URL('../../../agents/', import.meta.url);
 
 test('the manifest-built catalog has the old entry names and deployment env', () => {
-  assert.deepEqual(Object.keys(catalog).sort(), ['automations', 'browser', 'codemode', 'coding', 'contracts', 'delivery', 'doctor', 'github', 'google', 'home', 'homelab', 'judge', 'memory', 'mockups', 'news', 'remarkable', 'research', 'sentry', 'skills', 'sleeper', 'subagent', 'tool-search', 'workflows']);
+  assert.deepEqual(Object.keys(catalog).sort(), ['automations', 'browser', 'codemode', 'coding', 'computer-use', 'contracts', 'delivery', 'doctor', 'github', 'google', 'home', 'homelab', 'judge', 'memory', 'mockups', 'news', 'remarkable', 'research', 'sentry', 'skills', 'sleeper', 'subagent', 'tool-search', 'workflows']);
   assert.equal(catalog.judge.configSource, 'current');
   assert.equal(catalog.workflows.configSource, 'current');
   assert.equal(catalog.coding.configSource, undefined);
@@ -94,7 +94,7 @@ test('an agent declares the apps it selects by name or by workflow, every sessio
   const publicDef = { ...quackDef, extensions: Object.fromEntries(Object.entries(quackDef.extensions as Record<string, unknown>).filter(([k]) => pubNames.has(k))) };
   const apps = declaredApps(publicDef, manifests);
   assert.equal(crossSession(publicDef, manifests), false, 'public-environment quack must never be crossSession');
-  for (const personal of ['automations', 'doctor', 'google', 'home', 'homelab', 'memory', 'news', 'sentry', 'sleeper', 'remarkable']) {
+  for (const personal of ['automations', 'computer-use', 'doctor', 'google', 'home', 'homelab', 'memory', 'news', 'sentry', 'sleeper', 'remarkable']) {
     assert.equal(apps.has(personal), false, `public-environment quack must not have grant for ${personal}`);
   }
   // Public planning sessions co-produce contract.spec and mockup.html, so both stay granted; their apps scope session calls to the caller.

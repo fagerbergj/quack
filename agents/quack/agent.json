@@ -1,6 +1,6 @@
 {
   "name": "quack",
-  "version": 37,
+  "version": 38,
   "status": "promoted",
   "aliases": [
     "contracts",
@@ -26,6 +26,9 @@
     },
     "codemode": {},
     "coding": {},
+    "computer-use": {
+      "deferred": true
+    },
     "contracts": {
       "deferred": true
     },
