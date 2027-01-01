@@ -77,7 +77,7 @@ function Ask({ failed, hasHome }: { failed: boolean; hasHome: boolean }) {
             onPaste={(e) => { paste.handlePaste(e, input, setInput); }}
             onKeyDown={(e) => { if (!paste.handleKeyDown(e)) composerKeyDown(e, setInput); }}
             rows={1}
-            placeholder="Ask about anything running, or start something new"
+            placeholder="Ask anything…"
             className={COMPOSER_TEXTAREA}
           />
           <ComposerActions empty={empty} voice={voice} />

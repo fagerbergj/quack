@@ -1,11 +1,11 @@
 import type { ReactNode } from 'react';
 import { VoiceButton, type VoiceInput } from './VoiceInput.tsx';
 
-/** Resting ~48px desktop / ~52px mobile composer pill shared by SessionComposer and Home. */
-export const COMPOSER_PILL = 'focus-ring flex items-end gap-1 rounded-[24px] bg-surface p-1.5 shadow-float ring-1 ring-line-strong transition';
+/** Resting 48px desktop / 52px mobile composer pill shared by SessionComposer and Home. */
+export const COMPOSER_PILL = 'focus-ring flex items-end gap-0.5 rounded-[26px] bg-surface p-1.5 shadow-float ring-1 ring-line-strong transition';
 
 /** Auto-growing composer input sized to vertically center a single line beside the action buttons. */
-export const COMPOSER_TEXTAREA = 'field-grow max-h-[200px] min-h-[40px] min-w-0 flex-1 resize-none bg-transparent px-1.5 py-2 text-[15px] leading-normal outline-none placeholder:text-muted lg:min-h-[36px] lg:py-[6.5px]';
+export const COMPOSER_TEXTAREA = 'composer-grow max-h-[200px] min-h-[40px] min-w-0 flex-1 resize-none border-0 bg-transparent px-1 py-[9px] text-[15px] leading-[22px] outline-none placeholder:text-muted lg:min-h-[36px] lg:py-[7px]';
 
 const PRIMARY_BTN = 'focus-ring grid h-10 w-10 flex-none cursor-pointer place-items-center rounded-full border-0 bg-ink text-on-ink transition hover:bg-ink-2 disabled:cursor-not-allowed disabled:opacity-45 lg:h-9 lg:w-9';
 
