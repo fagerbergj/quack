@@ -3,6 +3,7 @@ import { isPlainObject, sendProblem, serviceHttp, tooLarge, type App, type AppCo
 import { alertRoute } from './alerts.ts';
 import { GithubError, listOpenPulls, NoInstallation, RateLimited, type GithubApp } from './app.ts';
 import { mergePullRequest } from './automerge.ts';
+import { checkPrConflicts } from './conflicts.ts';
 import { fanoutRepos } from './fanout.ts';
 import { allCheckRuns, allReviews, reviewFeedback, type GithubReview } from './feedback.ts';
 import { pullEventStream } from './events.ts';
@@ -15,7 +16,7 @@ import { minimizeNodes, postIssueComment, resolvePendingPlanFromWebhook } from '
 export type ServiceConfig = {
   webhookSecret: string; distributorUrl: string; fetch?: typeof fetch; issueBase?: Record<string, string>;
   statesFile?: string; emit?: AppContext['emit']; publicBaseUrl?: string; autoMerge?: AutoMergeSettings;
-  now?: () => number;
+  now?: () => number; sleep?: (ms: number) => Promise<void>;
 };
 
 const BACKOFF_CAP_MS = 30_000;
@@ -353,8 +354,9 @@ export function createGithubService(app: GithubApp, config: ServiceConfig): Omit
   return {
     stop: () => { events.stop(); },
     invokeAction: async (name, params, ctx) => {
-      if (name === 'merge_pull_request') return mergePullRequest(app, config.autoMerge, params);
+      if (name === 'merge_pull_request') return mergePullRequest(app, config.autoMerge, params, config.emit);
       if (name === 'fanout_repos') return fanoutRepos(app, { distributorUrl: config.distributorUrl, fetch: config.fetch, now: config.now }, params, ctx?.trust);
+      if (name === 'check_pr_conflicts') return checkPrConflicts(app, { emit: config.emit, sleep: config.sleep }, params);
       return { ok: false, status: 404, detail: `unknown github trigger action: ${name}` };
     },
     handle: async (req, res) => {

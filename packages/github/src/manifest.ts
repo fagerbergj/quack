@@ -96,6 +96,7 @@ export const manifest: ExtensionManifest = {
   triggerActions: [
     { name: 'merge_pull_request', description: 'Squash/merge an eligible PR after verifying autoMerge policy, exact head SHA, CI checks, and app approval', params: ['owner', 'repo', 'number', 'headSha', 'method'] },
     { name: 'fanout_repos', description: 'Fan out one scheduled session per active installed repository, skipping excluded, stale, or already-open PR repos', params: ['skill', 'sessionPrefix', 'branchPrefix', 'titlePrefix', 'prompt', 'repo', 'excludeRepos', 'maxActiveDays', 'agent', 'dryRun'] },
+    { name: 'check_pr_conflicts', description: 'Check open pull requests targeting a base branch for merge conflicts and emit github.pr.conflicting events', params: ['owner', 'repo', 'baseRef', 'baseSha', 'author', 'includeDrafts', 'maxPrs'] },
   ],
   session: (config) => {
     const { url, token } = appEndpoint('github');

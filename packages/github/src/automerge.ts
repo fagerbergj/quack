@@ -1,20 +1,19 @@
-import type { TriggerActionResult } from '@quack/sdk';
-import { GithubError, NoInstallation, RateLimited, type GithubApp } from './app.ts';
+import type { AppContext, TriggerActionResult } from '@quack/sdk';
+import { GithubError, type GithubApp } from './app.ts';
+import { githubActionError, isPrConflicting, prConflictingEvent, type ConflictPrPayload } from './conflicts.ts';
 import { allCheckRuns, allReviews } from './feedback.ts';
 import type { AutoMergeSettings, MergeMethod } from './settings.ts';
 
 const SHA_RE = /^[0-9a-f]{40}$/;
 const NAME_RE = /^[\w.-]+$/;
+const CONFLICT_MSG_RE = /not mergeable|merge conflict|conflict/i;
 const PASSING_CONCLUSIONS = new Set(['success', 'neutral', 'skipped']);
 const METHODS = new Set<string>(['squash', 'merge', 'rebase']);
 
 type ParsedMerge = { owner: string; repo: string; number: number; headSha: string; method: MergeMethod };
-type LivePr = {
-  state?: string;
-  draft?: boolean;
-  user?: { login?: string };
+type LivePr = ConflictPrPayload & {
   head?: { sha?: string; ref?: string; repo?: { full_name?: string } };
-  base?: { repo?: { full_name?: string } };
+  base?: { sha?: string; ref?: string; repo?: { full_name?: string; private?: boolean } };
 };
 type RawReview = { user?: { login?: string }; state?: string; commit_id?: string };
 
@@ -84,9 +83,7 @@ function checkPrEligibility(pr: LivePr | undefined, parsed: ParsedMerge, policy:
   return undefined;
 }
 
-async function verifyMergeGuards(app: GithubApp, pr: LivePr | undefined, parsed: ParsedMerge, policy: AutoMergeSettings): Promise<TriggerActionResult | undefined> {
-  const prErr = checkPrEligibility(pr, parsed, policy);
-  if (prErr) return prErr;
+async function verifyReviewAndCi(app: GithubApp, parsed: ParsedMerge, policy: AutoMergeSettings): Promise<TriggerActionResult | undefined> {
   if (policy.requireAppApproval !== false) {
     const revErr = await checkReviews(app, parsed.owner, parsed.repo, parsed.number, parsed.headSha);
     if (revErr) return revErr;
@@ -102,29 +99,48 @@ async function cleanupHeadBranch(app: GithubApp, pr: LivePr | undefined, parsed:
   await app.asInstallation(parsed.owner, parsed.repo, 'DELETE', `/repos/${parsed.owner}/${parsed.repo}/git/refs/heads/${encodeURIComponent(headRef)}`).catch(() => {});
 }
 
-function errorResult(err: unknown): TriggerActionResult {
-  if (err instanceof NoInstallation) return fail(404, err.message);
-  if (err instanceof RateLimited) return fail(503, err.message);
-  if (err instanceof GithubError) return fail(err.status >= 500 || err.status === 401 ? 502 : err.status, err.message);
-  return fail(500, err instanceof Error ? err.message : String(err));
+function emitConflict(emit: AppContext['emit'] | undefined, parsed: ParsedMerge, pr: LivePr | undefined) {
+  if (!emit || !pr) return;
+  const ev = prConflictingEvent(parsed.owner, parsed.repo, { ...pr, number: pr.number ?? parsed.number });
+  if (ev) emit(ev);
 }
 
+const isConflictFailure = (status: number, message: string) =>
+  (status === 405 || status === 409) && CONFLICT_MSG_RE.test(message);
+
 /** Deterministically merges an eligible PR only after verifying live author allowlist, exact head SHA, CI checks, and app approval. */
-export async function mergePullRequest(app: GithubApp, policy: AutoMergeSettings | undefined, params: Record<string, unknown>): Promise<TriggerActionResult> {
+export async function mergePullRequest(
+  app: GithubApp,
+  policy: AutoMergeSettings | undefined,
+  params: Record<string, unknown>,
+  emit?: AppContext['emit'],
+): Promise<TriggerActionResult> {
   if (!policy?.authors?.length) return fail(403, 'autoMerge is not enabled in github settings');
   const parsed = parseMergeParams(params, policy);
   if ('ok' in parsed) return parsed;
   const fullRepo = `${parsed.owner}/${parsed.repo}`.toLowerCase();
   if (policy.repos?.length && !policy.repos.some((r) => r.toLowerCase() === fullRepo)) return fail(403, `repository "${parsed.owner}/${parsed.repo}" is not in autoMerge.repos`);
+  let pr: LivePr | undefined;
   try {
-    const pr = (await app.asInstallation(parsed.owner, parsed.repo, 'GET', `/repos/${parsed.owner}/${parsed.repo}/pulls/${parsed.number}`)).json as LivePr | undefined;
-    const guardErr = await verifyMergeGuards(app, pr, parsed, policy);
+    pr = (await app.asInstallation(parsed.owner, parsed.repo, 'GET', `/repos/${parsed.owner}/${parsed.repo}/pulls/${parsed.number}`)).json as LivePr | undefined;
+    const prErr = checkPrEligibility(pr, parsed, policy);
+    if (prErr) return prErr;
+    if (isPrConflicting(pr)) {
+      emitConflict(emit, parsed, pr);
+      return fail(409, 'pull request is not mergeable due to merge conflicts');
+    }
+    const guardErr = await verifyReviewAndCi(app, parsed, policy);
     if (guardErr) return guardErr;
     const merged = await app.asInstallation(parsed.owner, parsed.repo, 'PUT', `/repos/${parsed.owner}/${parsed.repo}/pulls/${parsed.number}/merge`, { sha: parsed.headSha, merge_method: parsed.method });
-    if (merged.status < 200 || merged.status >= 300) return fail(merged.status, `GitHub refused merge (${merged.status})`);
+    if (merged.status < 200 || merged.status >= 300) {
+      const msg = typeof (merged.json as { message?: unknown } | undefined)?.message === 'string' ? (merged.json as { message: string }).message : '';
+      if (isConflictFailure(merged.status, msg)) emitConflict(emit, parsed, pr);
+      return fail(merged.status, `GitHub refused merge (${merged.status})`);
+    }
     await cleanupHeadBranch(app, pr, parsed, policy);
     return { ok: true, status: 200, data: { merged: true, sha: parsed.headSha, method: parsed.method } };
   } catch (err) {
-    return errorResult(err);
+    if (err instanceof GithubError && isConflictFailure(err.status, err.message)) emitConflict(emit, parsed, pr);
+    return githubActionError(err);
   }
 }

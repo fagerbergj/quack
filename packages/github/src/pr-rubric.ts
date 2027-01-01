@@ -17,6 +17,8 @@ export const MOCKUP_SPEC_KIND = 'mockup.html';
 export const MOCKUP_APPROVED_KIND = 'mockup.approved';
 
 const CONVENTIONAL_RE = /^[a-z]+(\([^)]+\))?!?: \S/;
+const GIT_MERGE_RE = /^Merge (?:branch|remote-tracking branch) /;
+const isValidCommitSubject = (s: string) => CONVENTIONAL_RE.test(s) || GIT_MERGE_RE.test(s);
 const GENERIC_TITLE_RE = /^(?:fix(?:ed)?(?:\s+(?:bug|build|issue|typo|test))?|update[ds]?|changes?|wip|draft|misc|cleanup|phase\s+\d+|part\s+\d+)$/i;
 const TEST_FILE_RE = /\.(?:test|spec)\.[a-z0-9]+$|_test\.go$|(?:^|\/)(?:tests?|androidTest|__tests__|fixtures)\//i;
 // Case-sensitive: `Test`/`Tests` must be a capital-T suffix, not the lowercase tail of Contest/Latest.
@@ -159,11 +161,21 @@ async function contradictedClaims(r: RepoCtx, from: string, text: string): Promi
   return diffClaims(text, { changed, paths }, grep.code === 0 || grep.code === 1 ? new Set(grep.output.split('\n').filter(Boolean)) : undefined);
 }
 
+/** Returns `merge-base(origin/<baseRef>, HEAD)` when HEAD merged newer base commits past `t.from`; otherwise `t.from`. */
+export async function resolveDiffBase(r: RepoCtx, t: Pick<PrDeliveryTarget, 'from' | 'baseRef'>): Promise<string> {
+  const mb = await gitExit(r.api, ['-C', r.dir, 'merge-base', `refs/remotes/origin/${t.baseRef}`, 'HEAD'], r.config, r.remote, r.ctx);
+  if (mb.code !== 0) return t.from;
+  const sha = mb.output.trim();
+  if (!sha || sha === t.from) return t.from;
+  const isOld = await gitExit(r.api, ['-C', r.dir, 'merge-base', '--is-ancestor', sha, t.from], r.config, r.remote, r.ctx);
+  return isOld.code === 0 ? t.from : sha;
+}
+
 /** Collects deterministic git, description, claim, and CI-gaming facts for the current delivery target. */
 export async function collectPrFacts(api: ToolExecutionApi, config: SessionConfig, dir: string, t: PrDeliveryTarget, ctx: Context): Promise<{ facts: PrFacts; text?: string; diff: string; runs: Array<{ command: string; failed: boolean }> }> {
   const r: RepoCtx = { api, config, remote: remoteFor(config, t.owner, t.repo), dir, ctx };
-  const subjects = (await gitOut(r, 'log', '--format=%s', `${t.from}..HEAD`)).split('\n').filter(Boolean);
-  const commitProblems = subjects.filter((s) => !CONVENTIONAL_RE.test(s)).map((s) => `commit subject is not Conventional Commits "type(scope): subject": ${s}`);
+  const subjects = (await gitOut(r, 'log', '--first-parent', '--format=%s', `${t.from}..HEAD`)).split('\n').filter(Boolean);
+  const commitProblems = subjects.filter((s) => !isValidCommitSubject(s)).map((s) => `commit subject is not Conventional Commits "type(scope): subject": ${s}`);
   if (!subjects.length) commitProblems.push('there is no new commit since checkout');
   const dirtyTree = Boolean(await gitOut(r, 'status', '--porcelain'));
   const branch = await gitOut(r, 'branch', '--show-current');
@@ -172,11 +184,12 @@ export async function collectPrFacts(api: ToolExecutionApi, config: SessionConfi
   const text = read.ok ? read.value : undefined;
   const descriptionProblems = prDescriptionProblems(text);
   const runs = await sessionRuns(api, ctx);
-  const commits = (await gitOut(r, 'log', '--format=%H', `${t.from}..HEAD`)).split('\n').filter(Boolean);
-  const claimProblems = text !== undefined ? [...unbackedClaims(text, runs, commits), ...(await contradictedClaims(r, t.from, text))] : [];
-  const diff = await gitOut(r, 'diff', `${t.from}..HEAD`);
+  const commits = (await gitOut(r, 'log', '--first-parent', '--format=%H', `${t.from}..HEAD`)).split('\n').filter(Boolean);
+  const diffBase = await resolveDiffBase(r, t);
+  const claimProblems = text !== undefined ? [...unbackedClaims(text, runs, commits), ...(await contradictedClaims(r, diffBase, text))] : [];
+  const diff = await gitOut(r, 'diff', `${diffBase}..HEAD`);
   const ciGamingProblems = detectCiGaming(diff);
-  const leakedArtifacts = await findLeakedArtifacts(r, t.from);
+  const leakedArtifacts = await findLeakedArtifacts(r, diffBase);
   const basePass = !commitProblems.length && !dirtyTree && !branchProblem && !descriptionProblems.length && !claimProblems.length && !ciGamingProblems.length && !leakedArtifacts.length;
   const remoteBranchProblem = basePass && t.work ? await branchTaken(api, config, dir, t.work, await gitOut(r, 'rev-parse', 'HEAD'), ctx) : undefined;
   return { facts: { commitProblems, dirtyTree, branchProblem, remoteBranchProblem, descriptionProblems, claimProblems, ciGamingProblems, leakedArtifacts }, text, diff, runs };

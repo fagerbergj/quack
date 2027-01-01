@@ -9,10 +9,10 @@ import { APPROVED_KIND, CONTRACT_KIND } from '@quack/contracts';
 import type { Verdict } from '@quack/judge';
 import { MOCKUP_APPROVED_KIND as PACKAGE_MOCKUP_APPROVED_KIND, MOCKUP_KIND } from '@quack/mockups';
 import { Artifacts, latestSealed, pendingApprovals, type ArtifactsView, type SealedArtifact } from '@quack/sdk';
-import { detectCiGaming, detectLeakedArtifacts, PLAN_KIND, PR_KIND, prCodeVerdict, prDescriptionProblems } from '../src/index.ts';
+import { detectCiGaming, detectLeakedArtifacts, parsePrArtifact, PLAN_KIND, PR_KIND, prCodeVerdict, prDescriptionProblems } from '../src/index.ts';
 import type { IssueWork } from '../src/issue.ts';
 import { CONTRACT_APPROVED_KIND, CONTRACT_SPEC_KIND, isTestFile, MOCKUP_APPROVED_KIND, MOCKUP_SPEC_KIND, type PrDeliveryTarget, prDeclaration, taskContextOf } from '../src/pr-rubric.ts';
-import { answerApproval, call, cleanup, fakeClef, fauxJudge, openGithubSession, sh } from './fixtures.ts';
+import { answerApproval, call, cleanup, fakeClef, fauxJudge, openGithubSession, sh, tmp } from './fixtures.ts';
 
 after(cleanup);
 
@@ -270,6 +270,147 @@ test('detectLeakedArtifacts and deliver refuse commits that add Quack session ar
     assert.equal(clefCallsAfterBlock, 0);
     assert.match(seen[0]!, /artifacts\/pr\.md/);
     assert.match(seen[1]!, /opened https:\/\/github\.com\/acme\/widgets\/pull\/13/);
+  } finally {
+    await session.close();
+  }
+});
+
+async function pushMainCommit(bare: string, files: Record<string, string>, message: string): Promise<string> {
+  const work = await tmp();
+  sh(work, 'clone', '-q', bare, '.');
+  sh(work, 'checkout', '-q', 'main');
+  for (const [rel, content] of Object.entries(files)) {
+    const abs = join(work, rel);
+    await mkdir(join(abs, '..'), { recursive: true });
+    await writeFile(abs, content);
+  }
+  sh(work, 'add', '.');
+  sh(work, 'commit', '-qm', message);
+  sh(work, 'push', '-q', 'origin', 'main');
+  return sh(work, 'rev-parse', 'HEAD');
+}
+
+test('deliver and prRubric pass cleanly after merging origin/main with non-conventional commits, unrelated main changes, and resolved conflicts', async () => {
+  const seenHunks: string[] = [];
+  const clefUrl = await fakeClef((q, item) => {
+    const file = (item?.hunk as { file?: string } | undefined)?.file;
+    if (file) seenHunks.push(file);
+    return DEFECT_RE.test(q) ? 0.04 : 0.96;
+  });
+
+  const { session, bare, seen } = await openGithubSession({
+    clefUrl,
+    prDelivery: { pushMode: 'on_rubric_pass' },
+    responses: ({ repo, workspace, seen }) => [
+      call('checkout_task', { repository: 'acme/widgets', number: 7 }),
+      async () => {
+        // Advance origin/main with non-conventional commit, a skipped test, an artifacts file, and a conflicting edit in app.ts.
+        await pushMainCommit(
+          bare,
+          {
+            'app.ts': 'export const a = 1;\nexport const fromMain = true;\n',
+            'unrelated.test.ts': 'test.skip("upstream skip", () => {});\n',
+            'artifacts/upstream-note.md': 'main note\n',
+          },
+          'Merge pull request #99 from acme/hotfix-nonconventional',
+        );
+        sh(repo(), 'fetch', 'origin', 'main');
+        try {
+          sh(repo(), 'merge', 'origin/main', '--no-edit');
+        } catch {
+          // Conflict in app.ts: preserve both PR's a = 2 and main's fromMain = true.
+          await writeFile(join(repo(), 'app.ts'), 'export const a = 2;\nexport const fromMain = true;\n');
+          sh(repo(), 'add', 'app.ts');
+          sh(repo(), 'commit', '-qm', "Merge remote-tracking branch 'origin/main' into bump");
+        }
+        await mkdir(join(workspace(), 'artifacts'), { recursive: true });
+        await writeFile(
+          join(workspace(), 'artifacts', 'pr.md'),
+          '# fix(app): bump a to 2\n\nUpdates `a` in `app.ts` to 2 and merges `main` resolving the conflict while preserving `fromMain`.\n',
+        );
+        return call('deliver');
+      },
+      (c) => (seen.push(JSON.stringify(c.messages.at(-1))), fauxAssistantMessage('Delivered after merge.')),
+    ],
+  });
+
+  try {
+    assert.equal((await session.submit('Resolve conflicts on acme/widgets#7', 'pr-merge-1', true)).status, 'done');
+    assert.match(seen[0]!, /Pushed [0-9a-f]{40} to bump: https:\/\/github\.com\/acme\/widgets\/pull\/7/);
+    // Diff hunks evaluated by Clef must ONLY include the PR's delta (app.ts), never main's unrelated files.
+    assert.ok(seenHunks.includes('app.ts'));
+    assert.equal(seenHunks.includes('unrelated.test.ts'), false);
+    assert.equal(seenHunks.includes('artifacts/upstream-note.md'), false);
+
+    const pr = latestSealed(await session.harness.snapshot(Artifacts, session.root.id, ctx), PR_KIND)!;
+    const payload = parsePrArtifact(pr.content)!;
+    assert.equal(payload.commits.length, 1);
+    assert.match(payload.commits[0]!, /Merge remote-tracking branch 'origin\/main' into bump/);
+    assert.doesNotMatch(payload.diffStat, /unrelated\.test\.ts|upstream-note\.md/);
+    assert.match(payload.diffStat, /app\.ts/);
+  } finally {
+    await session.close();
+  }
+});
+
+test('deliver still rejects non-conventional first-parent commits after merging origin/main', async () => {
+  const clefUrl = await fakeClef((q) => (DEFECT_RE.test(q) ? 0.04 : 0.96));
+  const { session, bare, seen } = await openGithubSession({
+    clefUrl,
+    prDelivery: { pushMode: 'on_rubric_pass' },
+    responses: ({ repo, workspace, seen }) => [
+      call('checkout_task', { repository: 'acme/widgets', number: 7 }),
+      async () => {
+        await pushMainCommit(bare, { 'other.ts': 'export const other = 1;\n' }, 'upstream nonconventional commit');
+        sh(repo(), 'fetch', 'origin', 'main');
+        sh(repo(), 'merge', 'origin/main', '--no-edit');
+        await writeFile(join(repo(), 'app.ts'), 'export const a = 3;\n');
+        sh(repo(), 'commit', '-qam', 'bad follow up commit');
+        await mkdir(join(workspace(), 'artifacts'), { recursive: true });
+        await writeFile(join(workspace(), 'artifacts', 'pr.md'), '# fix(app): bump a to 3\n\nBumps `a` to 3 after merging main.\n');
+        return call('deliver');
+      },
+      (c) => (seen.push(JSON.stringify(c.messages.at(-1))), fauxAssistantMessage('Blocked as expected.')),
+    ],
+  });
+
+  try {
+    assert.equal((await session.submit('Update acme/widgets#7', 'pr-merge-bad-1', true)).status, 'done');
+    assert.match(seen[0]!, /bad follow up commit/);
+    assert.doesNotMatch(seen[0]!, /upstream nonconventional commit/);
+  } finally {
+    await session.close();
+  }
+});
+
+test('fetching newer origin/main without merging keeps diffBase at t.from, and conventional merge commits pass', async () => {
+  const clefUrl = await fakeClef((q) => (DEFECT_RE.test(q) ? 0.04 : 0.96));
+  const { session, bare, head, seen } = await openGithubSession({
+    clefUrl,
+    prDelivery: { pushMode: 'on_rubric_pass' },
+    responses: ({ repo, workspace, seen }) => [
+      call('checkout_task', { repository: 'acme/widgets', number: 7 }),
+      async () => {
+        await pushMainCommit(bare, { 'other.ts': 'export const other = 1;\n' }, 'upstream commit not merged');
+        sh(repo(), 'fetch', 'origin', 'main');
+        // Commit on PR branch WITHOUT merging origin/main: diffBase must stay at t.from (head).
+        await writeFile(join(repo(), 'app.ts'), 'export const a = 5;\n');
+        sh(repo(), 'commit', '-qam', 'fix(app): bump a to 5');
+        await mkdir(join(workspace(), 'artifacts'), { recursive: true });
+        await writeFile(join(workspace(), 'artifacts', 'pr.md'), '# fix(app): bump a to 5\n\nUpdates `a` in `app.ts` to 5.\n');
+        return call('deliver');
+      },
+      (c) => (seen.push(JSON.stringify(c.messages.at(-1))), fauxAssistantMessage('Delivered without merge.')),
+    ],
+  });
+
+  try {
+    assert.equal((await session.submit('Update acme/widgets#7', 'pr-fetch-only-1', true)).status, 'done');
+    assert.match(seen[0]!, /Pushed [0-9a-f]{40} to bump/);
+    const pr = latestSealed(await session.harness.snapshot(Artifacts, session.root.id, ctx), PR_KIND)!;
+    const payload = parsePrArtifact(pr.content)!;
+    assert.equal(payload.baseSha, head);
+    assert.doesNotMatch(payload.diffStat, /other\.ts/);
   } finally {
     await session.close();
   }

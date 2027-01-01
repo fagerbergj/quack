@@ -9,7 +9,7 @@ import { branchTaken, checkoutBranch, checkoutIssue, editPull, fetchIssue, Issue
 import { renderFeedback } from './feedback.ts';
 import { PLAN_KIND } from './plan.ts';
 import { PR_KIND, prKind, type PrArtifactPayload } from './pr-artifact.ts';
-import { collectPrFacts, PR_BODY_PATH, prCodeVerdict, prTargetOf, type PrDeliveryTarget } from './pr-rubric.ts';
+import { collectPrFacts, PR_BODY_PATH, prCodeVerdict, prTargetOf, resolveDiffBase, type PrDeliveryTarget } from './pr-rubric.ts';
 
 const titleOf = (text: string) => text.trim().split('\n')[0]!.replace(/^#+\s*/, '');
 const bodyLinesOf = (text: string) => text.trim().split('\n').slice(1).join('\n').trim();
@@ -146,14 +146,15 @@ function pushTool(config: SessionConfig, dir: string): ToolRegistration {
 }
 
 async function buildCandidate(r: Repo, t: PrDeliveryTarget, text: string | undefined, draft: boolean): Promise<{ payload: PrArtifactPayload; commits: string; diffStat: string }> {
-  const commits = await out(r, 'log', '--format=%h %s', `${t.from}..HEAD`);
-  const diffStat = await out(r, 'diff', '--stat', `${t.from}..HEAD`);
+  const diffBase = await resolveDiffBase(r, t);
+  const commits = await out(r, 'log', '--first-parent', '--format=%h %s', `${t.from}..HEAD`);
+  const diffStat = await out(r, 'diff', '--stat', `${diffBase}..HEAD`);
   const headSha = await out(r, 'rev-parse', 'HEAD');
   const title = text?.trim() ? titleOf(text) : '';
   const body = text?.trim() ? (bodyLinesOf(text) || title) : '';
   const planVersion = latestSealed(await r.api.snapshot(Artifacts, r.api.conversationId, r.ctx), PLAN_KIND)?.version;
   const payload: PrArtifactPayload = {
-    title, body, repository: `${t.owner}/${t.repo}`, baseRef: t.baseRef, headRef: t.branch, baseSha: t.from, headSha,
+    title, body, repository: `${t.owner}/${t.repo}`, baseRef: t.baseRef, headRef: t.branch, baseSha: diffBase, headSha,
     commits: commits.split('\n').filter(Boolean), diffStat,
     state: t.pr ? 'updated' : draft ? 'draft' : 'open',
     ...(t.work && (!t.work.kind || t.work.kind === 'issue') && { issueNumber: t.work.issue.number }),
