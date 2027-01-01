@@ -13,6 +13,7 @@ import { PasteTray } from './PasteTray.tsx';
 import { PermissionsPicker } from './PermissionsPicker.tsx';
 import { Pond } from './Pond.tsx';
 import { age, group, pendingInput, type Row } from './sessions.ts';
+import { sortRunningRows } from './sessionTree.ts';
 import { IconTile } from './ui/index.ts';
 import { appendTranscript, useVoiceInput, VoiceNotice } from './VoiceInput.tsx';
 
@@ -130,7 +131,7 @@ export function Home({ rows, error, now, reload }: { rows: Row[] | undefined; er
             </h2>
             <a href="#/sessions" className="grid min-h-11 place-items-center text-[13.5px] text-link no-underline">All sessions</a>
           </div>
-          {g.running.map((r) => {
+          {sortRunningRows(g.running).map((r) => {
             const l = look(r);
             return (
               <SessionCardLink

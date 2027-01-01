@@ -18,6 +18,7 @@ import {
   buildSessionTree,
   customGroupsOf,
   sortRows,
+  sortRunningRows,
   staleOrganizableRows,
   storedLabelsOf,
   untaggedRowsOf,
@@ -123,7 +124,7 @@ function FlatSections({ shown, archivedView, sortMode, ctx }: {
       <PriorityBands
         pinned={pinned}
         needs={sortRows(g.needs, sortMode, titleOf, () => false)}
-        running={sortRows(g.running, sortMode, titleOf, () => false)}
+        running={sortRunningRows(g.running, sortMode, titleOf)}
         ctx={ctx}
       />
       <BandSection name="Recent" rows={sortRows(g.recent, sortMode, titleOf, () => false)} kind="recent" ctx={ctx} />
