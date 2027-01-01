@@ -525,6 +525,16 @@ test('GitHub issue sessions render a linkable GitHub issue pill matching PR badg
         state: 'stopped',
         expectedDeliverables: [{ kind: 'github.issue', ref: 'fagerbergj/games#60', url: 'https://github.com/fagerbergj/games/issues/60', status: 'closed' }],
       }),
+      sess('ui:ticket-only', {
+        title: 'Ticket-only issue',
+        state: 'stopped',
+        ticket: { ref: 'github.issue:fagerbergj/quack#2900' },
+      }),
+      sess('ui:non-issue-url', {
+        title: 'Mismatched URL issue',
+        state: 'stopped',
+        ticket: { ref: 'fagerbergj/quack#2901', url: 'https://github.com/fagerbergj/quack/pull/2901' },
+      }),
     ],
   };
   stubViewport(false);
@@ -536,7 +546,16 @@ test('GitHub issue sessions render a linkable GitHub issue pill matching PR badg
   expect(openBadge).toHaveTextContent(/^#62$/);
   expect(within(running).queryByText('Issue #62')).toBeNull();
 
+  await userEvent.click(screen.getByRole('button', { name: 'Sort: Activity' }));
+  await userEvent.click(screen.getByRole('menuitem', { name: 'Expand all scopes' }));
+
   const closedBadge = screen.getByRole('link', { name: 'Issue #60, closed, on GitHub' });
   expect(closedBadge).toHaveAttribute('href', 'https://github.com/fagerbergj/games/issues/60');
   expect(closedBadge).toHaveTextContent(/^#60$/);
+
+  const canonicalTicket = screen.getByRole('link', { name: 'Issue #2900 on GitHub' });
+  expect(canonicalTicket).toHaveAttribute('href', 'https://github.com/fagerbergj/quack/issues/2900');
+
+  const safeFallback = screen.getByRole('link', { name: 'Issue #2901 on GitHub' });
+  expect(safeFallback).toHaveAttribute('href', 'https://github.com/fagerbergj/quack/issues/2901');
 });

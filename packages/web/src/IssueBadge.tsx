@@ -9,7 +9,7 @@ export type IssueLink = {
   repo?: string;
 };
 
-const REPO_ISSUE_RE = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)$/;
+const REPO_ISSUE_RE = /^(?:github\.issue:)?([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)$/;
 const KEY_ISSUE_RE = /^(?:impl|plan|issue):([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)$/;
 const GH_ISSUE_URL_RE = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/issues\/(\d+)(?:[/?#]|$)/;
 
@@ -21,7 +21,7 @@ function fromRef(ref?: string, rawUrl?: string, closed = false): IssueLink | und
   }
   const refMatch = ref ? REPO_ISSUE_RE.exec(ref.trim()) : null;
   if (refMatch) {
-    return { repo: refMatch[1], number: refMatch[2]!, url: safe ?? `https://github.com/${refMatch[1]}/issues/${refMatch[2]}`, closed };
+    return { repo: refMatch[1], number: refMatch[2]!, url: `https://github.com/${refMatch[1]}/issues/${refMatch[2]}`, closed };
   }
   return undefined;
 }
