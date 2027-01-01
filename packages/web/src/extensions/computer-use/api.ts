@@ -11,6 +11,8 @@ export type ComputerDriverKind = 'browser' | 'android';
 export type ComputerSessionSummary = {
   id: string;
   driver?: ComputerDriverKind;
+  device?: string;
+  apiLevel?: number;
   url: string;
   title?: string;
   width: number;

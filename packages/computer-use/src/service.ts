@@ -96,10 +96,10 @@ export function buildPlaytestPrompt(input: { url: string; game: string; notes?: 
     return [
       `Playtest the Android app **${input.game}** at \`${input.url}\` using the Android Computer Use driver.`,
       '',
-      `- Target: ${input.url} (pass \`driver: "android"\` to \`computer_open\`)`,
+      `- Target: ${input.url} (pass \`driver: "android"\` to \`computer_open\`, testing both \`device: "target"\` and \`device: "min"\` when available)`,
       ...(input.notes?.trim() ? [`- Focus notes: ${input.notes.trim()}`] : []),
       '',
-      'Exercise the primary user flows on Android (taps, swipes, text inputs, `Back`/`Home` navigation, light and dark themes), inspect `computer_dom_hint` for UIAutomator bounds and `computer_logs` for `logcat` errors/crashes, close sessions via `computer_close({ all: true })` when done, and seal a `playtest.report` artifact via `deliver_artifact`.',
+      'Exercise the primary user flows on Android across both targetSdk and minSdk emulators (taps, swipes, text inputs, `Back`/`Home` navigation, light and dark themes), inspect `computer_dom_hint` for UIAutomator bounds and `computer_logs` for `logcat` errors/crashes, close sessions via `computer_close({ all: true })` when done, and seal a `playtest.report` artifact via `deliver_artifact`.',
     ].join('\n');
   }
   const lines = [

@@ -579,6 +579,7 @@ test('Android driver target validation, side-by-side multi-driver routing, APK p
     {
       id: 'nightsout-1',
       driver: 'android',
+      device: 'min',
       package: 'com.wit.jasonfagerberg.nightsout',
       apkUrl: 'https://github.com/fagerbergj/NightsOut/releases/download/v1/app.apk',
       clearData: true,
@@ -589,6 +590,7 @@ test('Android driver target validation, side-by-side multi-driver routing, APK p
   assert.equal(openRes.isError, undefined);
   assert.equal(androidOpened.length, 1);
   assert.equal((androidOpened[0] as { url: string }).url, 'android://com.wit.jasonfagerberg.nightsout');
+  assert.equal((androidOpened[0] as { device?: string }).device, 'min');
   assert.equal((androidOpened[0] as { clearData?: boolean }).clearData, true);
 
   // Disallowed apkUrl host is blocked by SSRF policy.

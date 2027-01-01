@@ -31,6 +31,8 @@ export type ComputerSessionErrorCounts = {
 export type ComputerSessionSummary = {
   id: string;
   driver?: ComputerDriverKind;
+  device?: string;
+  apiLevel?: number;
   url: string;
   title?: string;
   width: number;
@@ -112,11 +114,24 @@ export type ComputerRecentErrors = {
   networkErrors: ComputerNetworkError[];
 };
 
+export type ComputerDeviceStatus = {
+  name: string;
+  target?: string;
+  connected: boolean;
+  booted: boolean;
+  apiLevel?: number;
+  width?: number;
+  height?: number;
+  model?: string;
+  error?: string;
+};
+
 export type ComputerHealth = {
   ok: boolean;
   driver: string;
   activeSessions: number;
   maxSessions: number;
+  devices?: ComputerDeviceStatus[];
 };
 
 export type ComputerSessionsResponse = {
@@ -127,6 +142,7 @@ export type ComputerSessionsResponse = {
 export type ComputerOpenInput = {
   id?: string;
   driver?: ComputerDriverKind;
+  device?: string;
   url: string;
   package?: string;
   activity?: string;

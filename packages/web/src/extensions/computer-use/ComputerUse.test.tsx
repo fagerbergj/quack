@@ -209,10 +209,12 @@ describe('ComputerUsePage', () => {
         {
           id: 'nightsout-1',
           driver: 'android',
+          device: 'target',
+          apiLevel: 36,
           url: 'android://com.wit.jasonfagerberg.nightsout',
           title: 'NightsOut',
           width: 1080,
-          height: 2280,
+          height: 2400,
           preset: 'mobile',
           hasTouch: true,
         },
@@ -222,7 +224,7 @@ describe('ComputerUsePage', () => {
     expect(await screen.findByText('Playwright Browser')).toBeInTheDocument();
     expect(screen.getByText('Android (ADB)')).toBeInTheDocument();
     expect(screen.getByText('nightsout-1')).toBeInTheDocument();
-    expect(screen.getAllByText('Android').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('Android API 36').length).toBeGreaterThanOrEqual(1);
 
     fireEvent.click(screen.getByRole('button', { name: 'Start Playtest' }));
     expect(screen.getByRole('button', { name: 'NightsOut (Android)' })).toBeInTheDocument();

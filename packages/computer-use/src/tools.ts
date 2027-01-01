@@ -52,6 +52,7 @@ const actionItemSchema = obj({
 const openParams = obj({
   id: opt(str({ minLength: 1, description: 'Optional named session ID (e.g. "player-1", "nightsout-1"); reopens if reused' })),
   driver: opt(oneOf(['browser', 'android'] as const, { description: 'Target driver ("browser" for Playwright web or "android" for Android ADB emulator; auto-detected for android:// or package)' })),
+  device: opt(str({ minLength: 1, description: 'Optional Android device profile name (e.g. "target" for targetSdk API 36 or "min" for minSdk API 24; defaults to "target")' })),
   url: opt(str({ minLength: 1, description: 'Allowed http(s) URL for browser, or android://<package>[/<activity>] for Android (optional when package is set)' })),
   package: opt(str({ minLength: 1, description: 'Android application package name (e.g. "com.wit.jasonfagerberg.nightsout")' })),
   activity: opt(str({ minLength: 1, description: 'Optional Android activity to launch (e.g. ".main.MainActivity")' })),
@@ -156,7 +157,10 @@ async function callAppJson<T>(
 }
 
 function formatSessionLine(s: ComputerSessionSummary): string {
-  const parts = [`Session "${s.id}"${s.driver ? ` [${s.driver}]` : ''}`, `${s.width}x${s.height}`, s.url];
+  const driverTag = s.driver
+    ? ` [${s.driver}${s.device ? `:${s.device}` : ''}${s.apiLevel ? ` API ${s.apiLevel}` : ''}]`
+    : '';
+  const parts = [`Session "${s.id}"${driverTag}`, `${s.width}x${s.height}`, s.url];
   if (s.title) parts.push(`"${s.title}"`);
   return parts.join(' | ');
 }

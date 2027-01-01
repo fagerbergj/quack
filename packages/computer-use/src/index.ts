@@ -58,6 +58,7 @@ export type {
   ComputerCloseResult,
   ComputerColorScheme,
   ComputerConsoleEntry,
+  ComputerDeviceStatus,
   ComputerDomHintsResponse,
   ComputerDriverKind,
   ComputerDriverStatus,

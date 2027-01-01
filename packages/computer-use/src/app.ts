@@ -78,8 +78,9 @@ function optEnum<T extends string>(raw: unknown, allowed: ReadonlySet<T>, field:
   return raw as T;
 }
 
-function parseAndroidOpenFields(body: Record<string, unknown>): Pick<ComputerOpenInput, 'driver' | 'package' | 'activity' | 'apkUrl' | 'apkPath' | 'clearData'> {
+function parseAndroidOpenFields(body: Record<string, unknown>): Pick<ComputerOpenInput, 'driver' | 'device' | 'package' | 'activity' | 'apkUrl' | 'apkPath' | 'clearData'> {
   const driver = optEnum(body.driver, VALID_DRIVERS, 'driver');
+  const device = optString(body.device);
   const pkg = optString(body.package);
   const activity = optString(body.activity);
   const apkUrl = optString(body.apkUrl);
@@ -87,6 +88,7 @@ function parseAndroidOpenFields(body: Record<string, unknown>): Pick<ComputerOpe
   const clearData = optBool(body.clearData, 'clearData');
   return {
     ...(driver && { driver }),
+    ...(device && { device }),
     ...(pkg && { package: pkg }),
     ...(activity && { activity }),
     ...(apkUrl && { apkUrl }),
