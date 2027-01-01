@@ -91,7 +91,7 @@ test('header pin toggle, group badge, ticket link, and metadata dialogs patch se
   });
   const { bar, line2 } = await header('ui:org', [row]);
   expect(within(line2).getByText('Web UI')).toBeInTheDocument();
-  expect(within(line2).getByRole('link', { name: 'quack#2841' })).toHaveAttribute('href', 'https://github.com/fagerbergj/quack/issues/2841');
+  expect(within(line2).getByRole('link', { name: 'Issue #2841 on GitHub' })).toHaveAttribute('href', 'https://github.com/fagerbergj/quack/issues/2841');
   expect(line2.textContent).not.toContain('·');
 
   const unpinBtn = within(bar).getByRole('button', { name: 'Unpin' });
