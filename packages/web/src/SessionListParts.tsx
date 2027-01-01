@@ -12,7 +12,7 @@ import { SessionChips } from './slots.tsx';
 import { SpendChip } from './SpendChip.tsx';
 import { ActionMenu, MenuDivider, MenuItem } from './ui/index.ts';
 import { useMenu } from './useMenu.ts';
-import { Waiting } from './Waiting.tsx';
+import { Waiting, waitReason } from './Waiting.tsx';
 
 const TONE: Record<Tone, string> = { muted: 'text-muted', warn: 'text-warning', bad: 'text-danger' };
 export type RowKind = 'pinned' | 'needs' | 'running' | 'recent' | 'failed';
@@ -160,7 +160,8 @@ export function rowKindFor(r: Row, section: RowKind): RowKind {
   return section;
 }
 
-function Tile({ l, kind, queued }: { l: Look; kind: RowKind; queued: boolean }) {
+function Tile({ l, kind, wait }: { l: Look; kind: RowKind; wait?: Row['waiting'] }) {
+  const queued = Boolean(wait);
   const tint = kind === 'failed'
     ? 'bg-danger-bg text-danger'
     : kind === 'needs'
@@ -168,24 +169,29 @@ function Tile({ l, kind, queued }: { l: Look; kind: RowKind; queued: boolean }) 
       : kind === 'running' || kind === 'pinned'
         ? 'bg-accent-soft text-accent-ink'
         : 'bg-soft text-muted';
+  const reason = wait ? waitReason(wait) : undefined;
   return (
-    <span aria-hidden="true" className={`relative grid h-7 w-7 flex-none place-items-center rounded-[9px] ${tint}`}>
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d={l.icon} /></svg>
-      {kind === 'running' && queued && (
-        <span className="absolute -top-0.5 -right-0.5 grid size-2.5 place-items-center rounded-full border-2 border-canvas bg-soft text-muted box-content">
-          <svg width="7" height="7" viewBox="7 5 10 14" fill="none" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round"><path d="M9 6v12M15 6v12" /></svg>
+    <span className={`relative grid h-7 w-7 flex-none place-items-center rounded-[9px] ${tint}`}>
+      <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d={l.icon} /></svg>
+      {kind === 'running' && queued && reason && (
+        <span title={reason} className="absolute -top-0.5 -right-0.5 grid size-2.5 place-items-center rounded-full border-2 border-canvas bg-soft text-muted box-content">
+          <svg aria-hidden="true" width="7" height="7" viewBox="7 5 10 14" fill="none" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round"><path d="M9 6v12M15 6v12" /></svg>
+          <span className="sr-only">{reason}</span>
         </span>
       )}
-      {kind === 'running' && !queued && <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full border-2 border-canvas bg-info" />}
+      {kind === 'running' && !queued && <span aria-hidden="true" className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full border-2 border-canvas bg-info" />}
     </span>
   );
 }
 
 function RowSubtitle({ l }: { l: Look }) {
+  // Capacity-queue "Waiting…" is already shown on the Tile pause badge; "Chat" under Home and empty fallback lines add no information.
+  if (l.wait && !l.wait.error) return null;
+  if (!l.line || (l.tone === 'muted' && l.line === 'Chat')) return null;
   return (
     <span className={`flex min-w-0 items-center gap-1 truncate text-[12px] leading-[1.35] ${TONE[l.tone]}`}>
       <span className="min-w-0 truncate">
-        {l.wait ? <Waiting w={l.wait} /> : l.why ? <span title={l.why}><span aria-hidden="true">{l.line}</span><span className="sr-only">{l.why}</span></span> : l.line}
+        {l.wait?.error ? <Waiting w={l.wait} /> : l.why ? <span title={l.why}><span aria-hidden="true">{l.line}</span><span className="sr-only">{l.why}</span></span> : l.line}
       </span>
     </span>
   );
@@ -225,7 +231,7 @@ function RowLink({ r, kind, current, now, actions, folderPinned = false, scopeId
         aria-description={`${l.full} (${r.key})`}
         className="col-span-3 col-start-1 row-span-2 row-start-1 grid grid-cols-subgrid grid-rows-subgrid items-center text-ink no-underline before:absolute before:inset-0"
       >
-        <span className="row-span-2 self-center"><Tile l={l} kind={folderPinned ? 'pinned' : kind} queued={Boolean(r.waiting)} /></span>
+        <span className="row-span-2 self-center"><Tile l={l} kind={folderPinned ? 'pinned' : kind} wait={r.waiting} /></span>
         <span className="col-span-2 flex items-center gap-1.5">
           <span className={`min-w-0 flex-1 truncate text-[13.5px] leading-[1.3] ${kind === 'recent' && !folderPinned ? 'font-medium' : 'font-semibold'}`}>
             {l.repo && <><span className="text-[11px] font-normal text-muted">{l.repo}</span>{' '}</>}

@@ -5,7 +5,7 @@ import { FakeSocket, routes, sess, snapshot, stubViewport, useHarness } from './
 
 useHarness(() => ({ 'GET /sessions': { sessions: [] }, 'GET /agents': { agents: [] }, 'GET /artifacts': { artifacts: [] } }));
 
-test('a running session queued for a model slot reads "Waiting…" in the list, naming the provider and how many are ahead for assistive tech; one that is generating does not', async () => {
+test('a running session queued for a model slot keeps the provider and queue depth on its badge without noisy "Waiting…" subtext', async () => {
   routes['GET /sessions'] = { sessions: [
     sess('gh:queued', { title: 'Queued', state: 'running', waiting: { since: 1, ahead: 2, provider: 'local' } }),
     sess('gh:going', { title: 'Going', state: 'running' }),
@@ -15,7 +15,7 @@ test('a running session queued for a model slot reads "Waiting…" in the list, 
   render(<App />);
   const running = await screen.findByRole('region', { name: 'Running' });
   const queued = within(running).getByRole('link', { name: /Queued/ });
-  expect(queued).toHaveTextContent('Waiting…');
+  expect(queued).not.toHaveTextContent('Waiting…');
   expect(queued).toHaveTextContent('Waiting for local capacity (2 ahead)');
   expect(queued).not.toHaveTextContent(/\d+ s\b/);
   expect(within(queued).getByTitle('Waiting for local capacity (2 ahead)')).toBeInTheDocument();

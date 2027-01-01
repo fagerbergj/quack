@@ -54,7 +54,7 @@ function shown(r: Row, w: Words | undefined): Pick<Look, 'line' | 'tone' | 'wait
     const progress = deliverableLine(r);
     if (progress) return { line: progress, tone: 'muted' };
   }
-  return w ? state(r, w) : { line: r.agent, tone: 'muted' };
+  return w ? state(r, w) : { line: r.agent === 'quack' ? '' : r.agent, tone: 'muted' };
 }
 
 // `scope` is where the session lives (a review's repo) whether or not the list prefixes it as `repo`.
