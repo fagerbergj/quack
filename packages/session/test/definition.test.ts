@@ -170,12 +170,15 @@ test('collects the problems each selected extension reports for its own config',
 
 async function sentBody(images: boolean): Promise<string> {
   const srv = await captureChatServer('data: [DONE]\n\n');
+  const prev = process.env.QUACK_VISION_TEST_KEY;
   try {
     process.env.QUACK_VISION_TEST_KEY = 'k';
     const models = buildModels(parseDeployment({ defaultModel: 'local/omni', providers: { local: { baseUrl: srv.baseUrl, apiKeyEnv: 'QUACK_VISION_TEST_KEY', models: { omni: { contextWindow: 8192, maxTokens: 512, images } } } } }));
     const content = [{ type: 'text' as const, text: 'Page 1.' }, { type: 'image' as const, data: 'AAAA', mimeType: 'image/jpeg' }];
     await models.completeSimple(models.getModel('local', 'omni')!, { messages: [{ role: 'user', content, timestamp: 0 }] });
   } finally {
+    if (prev === undefined) delete process.env.QUACK_VISION_TEST_KEY;
+    else process.env.QUACK_VISION_TEST_KEY = prev;
     await srv.close();
   }
   return srv.rawBodies.join('');
@@ -192,12 +195,15 @@ test('an images: true model sends the image block; a text-only model sends a pla
 test('a provider built from the deployment reports a full K/V pool as retryable', async () => {
   const message = 'prompt read (BGEN slot 1): the K/V pool is full (153729 positions on this lane, 801 more pages wanted, 761 free)';
   const srv = await captureChatServer(`data: ${JSON.stringify({ error: { type: 'server_error', message } })}\n\ndata: [DONE]\n\n`);
+  const prev = process.env.QUACK_WIRING_TEST_KEY;
   try {
     process.env.QUACK_WIRING_TEST_KEY = 'k';
     const models = buildModels(parseDeployment({ defaultModel: 'local/m', providers: { local: { baseUrl: srv.baseUrl, apiKeyEnv: 'QUACK_WIRING_TEST_KEY', models: { m: { contextWindow: 8192, maxTokens: 512 } } } } }));
     const reply = await models.completeSimple(models.getModel('local', 'm')!, { messages: [{ role: 'user', content: 'go', timestamp: 0 }] });
     assert.ok(isRetryableAssistantError(reply as never), 'buildModels must wrap the provider');
   } finally {
+    if (prev === undefined) delete process.env.QUACK_WIRING_TEST_KEY;
+    else process.env.QUACK_WIRING_TEST_KEY = prev;
     await srv.close();
   }
 });
@@ -235,6 +241,7 @@ test('thinkingBudget validates as a positive integer and forwards thinking_token
     assert.throws(() => parseDeployment({ defaultModel: 'local/m', providers: { local: { baseUrl: 'http://127.0.0.1:1/v1', models: { m: { contextWindow: 8192, maxTokens: 4096, thinkingBudget: bad as never } } } } }), /thinkingBudget must be a positive integer/);
   }
   const srv = await captureChatServer();
+  const prev = process.env.QUACK_BUDGET_TEST_KEY;
   try {
     process.env.QUACK_BUDGET_TEST_KEY = 'k';
     const models = buildModels(parseDeployment({
@@ -254,6 +261,8 @@ test('thinkingBudget validates as a positive integer and forwards thinking_token
     assert.equal(srv.bodies[0]?.thinking_token_budget, 8192);
     assert.equal(srv.bodies[1]?.thinking_token_budget, undefined);
   } finally {
+    if (prev === undefined) delete process.env.QUACK_BUDGET_TEST_KEY;
+    else process.env.QUACK_BUDGET_TEST_KEY = prev;
     await srv.close();
   }
 });
@@ -268,6 +277,7 @@ test('reasoningEffort validates on models and agents, resolves agent over model,
 
   const srv = await captureChatServer();
   const dir = dirs.make('quack-effort-');
+  const prev = process.env.QUACK_EFFORT_TEST_KEY;
   try {
     process.env.QUACK_EFFORT_TEST_KEY = 'k';
     const dep = parseDeployment({
@@ -312,6 +322,8 @@ test('reasoningEffort validates on models and agents, resolves agent over model,
     assert.equal((await s3.root.agent(BACKGROUND_CONTEXT)).thinkingLevel, 'off');
     await s3.close();
   } finally {
+    if (prev === undefined) delete process.env.QUACK_EFFORT_TEST_KEY;
+    else process.env.QUACK_EFFORT_TEST_KEY = prev;
     await srv.close();
   }
 });
@@ -411,6 +423,7 @@ test('a listed peer form of a hand-written model is that model, and hidden, non-
 
 test('a session runs a model its provider lists but the deployment never wrote, under the id the provider listed', async () => {
   const srv = await captureChatServer('data: [DONE]\n\n', () => ({ data: [{ id: 'qwen' }, { id: 'peer/deepseek', meta: { llamaswap: { peerID: 'peer', type: 'peer' } } }] }));
+  const prev = process.env.QUACK_DISCOVERED_TEST_KEY;
   try {
     process.env.QUACK_DISCOVERED_TEST_KEY = 'k';
     const resolved = await resolveDeployment(parseDeployment({ providers: { local: { baseUrl: srv.baseUrl, apiKeyEnv: 'QUACK_DISCOVERED_TEST_KEY', models: { qwen: { contextWindow: 4096 } } } } }));
@@ -422,6 +435,8 @@ test('a session runs a model its provider lists but the deployment never wrote, 
     assert.equal(srv.bodies[0]?.model, 'peer/deepseek');
     assert.equal(srv.bodies[0]?.max_completion_tokens ?? srv.bodies[0]?.max_tokens, 8_192, 'a quarter of the guessed window, not all of it');
   } finally {
+    if (prev === undefined) delete process.env.QUACK_DISCOVERED_TEST_KEY;
+    else process.env.QUACK_DISCOVERED_TEST_KEY = prev;
     await srv.close();
   }
 });
@@ -621,6 +636,7 @@ test('buildModels resolves provider API keys from an explicit env map without re
 test('openai-completions chat models enable promptCacheKeyMode and session affinity headers consistently across session turns', async () => {
   const srv = await captureChatServer();
   const dir = dirs.make('quack-affinity-');
+  const prev = process.env.QUACK_AFFINITY_TEST_KEY;
   try {
     process.env.QUACK_AFFINITY_TEST_KEY = 'k';
     const dep = parseDeployment({
@@ -651,6 +667,8 @@ test('openai-completions chat models enable promptCacheKeyMode and session affin
     assert.equal(srv.headers[0]?.session_id, key1);
     assert.equal(srv.headers[0]?.['x-client-request-id'], key1);
   } finally {
+    if (prev === undefined) delete process.env.QUACK_AFFINITY_TEST_KEY;
+    else process.env.QUACK_AFFINITY_TEST_KEY = prev;
     await srv.close();
   }
 });

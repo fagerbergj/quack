@@ -50,7 +50,11 @@ export async function recordFetchedSource(
     chars: totalChars,
   };
   // Kept for read_source; a failed write is ignored so it loses only that text, not the fetch.
-  await api.env?.writeFile(sourcePath(hash), storedText, ctx);
+  try {
+    await api.env?.writeFile(sourcePath(hash), storedText, ctx);
+  } catch {
+    // Non-fatal: the fetched snippet is still recorded in SourcesDoc below.
+  }
   const id = await api.commit(async (tx) => {
     const doc = await tx.doc(SourcesDoc, ROOT_CONVERSATION_ID);
     const next = `s${doc.sources.length + 1}`;

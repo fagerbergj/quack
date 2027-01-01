@@ -71,3 +71,17 @@ test('recordFetchedSource assigns sequential ids, persists text to sources/<hash
   assert.equal(files.get(sourcePath(third.record.hash))?.length, MAX_STORED_SOURCE_CHARS);
   assert.match(third.formatted, new RegExp(`only the first ${MAX_STORED_SOURCE_CHARS} are kept`));
 });
+
+test('recordFetchedSource ignores writeFile failures and still records the source', async () => {
+  const { api, doc } = makeFakeApi();
+  api.env!.writeFile = async () => {
+    throw new Error('disk full');
+  };
+  const res = await recordFetchedSource(api, ctx, {
+    url: 'https://example.com/resilient',
+    text: 'Keep going',
+  });
+  assert.equal(res.id, 's1');
+  assert.equal(res.formatted, '[s1] https://example.com/resilient\n\nKeep going');
+  assert.equal(doc.sources.length, 1);
+});

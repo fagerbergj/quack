@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { availableParallelism, tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { promisify } from 'node:util';
+import { parseArgs as parseNodeArgs, promisify } from 'node:util';
 import { WARN_PREFIX, extractTestLocations, resolveTestLocation, type FileCoverage } from './test-coverage-map.ts';
 
 const execFileAsync = promisify(execFile);
@@ -41,18 +41,20 @@ interface RawHookTest {
 
 /** Parse CLI flags (--out, --diff) and positional test file paths. */
 export function parseArgs(argv: readonly string[]): CliArgs {
-  const files: string[] = [];
-  let out: string | undefined;
-  let diff: string | undefined;
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i]!;
-    if (arg === '--out' && argv[i + 1]) out = argv[++i];
-    else if (arg.startsWith('--out=')) out = arg.slice(6);
-    else if (arg === '--diff' && argv[i + 1]) diff = argv[++i];
-    else if (arg.startsWith('--diff=')) diff = arg.slice(7);
-    else if (!arg.startsWith('-')) files.push(arg);
-  }
-  return { out, diff, files };
+  const { values, positionals } = parseNodeArgs({
+    args: [...argv],
+    options: {
+      out: { type: 'string' },
+      diff: { type: 'string' },
+    },
+    allowPositionals: true,
+    strict: false,
+  });
+  return {
+    out: typeof values.out === 'string' ? values.out : undefined,
+    diff: typeof values.diff === 'string' ? values.diff : undefined,
+    files: positionals,
+  };
 }
 
 // Keep only node:test files under packages/*/test/*.test.ts or tools/*.test.ts.
