@@ -180,6 +180,33 @@ test('artifactTitle extracts titles from HTML, JSON, Markdown H1, and research.r
     'Short explicit summary',
   );
 
+  const nestedFenceMd = [
+    '````markdown',
+    '```',
+    '# Ignored inside outer fence',
+    '```',
+    '````',
+    '# Real Title',
+  ].join('\n');
+  assert.equal(
+    artifactTitle({ kinds: { 'implementation.plan': { versions: [sealed('implementation.plan', nestedFenceMd)] } } })?.title,
+    'Real Title',
+  );
+
+  const nestedFenceSummary = [
+    '## Summary',
+    '````markdown',
+    '```',
+    'Ignored inside outer fence.',
+    '```',
+    '````',
+    'Real summary sentence.',
+  ].join('\n');
+  assert.equal(
+    artifactTitle({ kinds: { 'research.report': { versions: [sealed('research.report', nestedFenceSummary)] } } })?.title,
+    'Real summary sentence.',
+  );
+
   assert.equal(
     artifactTitle({
       kinds: {
@@ -246,6 +273,11 @@ test('titleEvents precedence: set.title > recordedTitle > artifactTitle > cleane
   );
 
   assert.deepEqual(
+    titleEventsOf({ ...baseFacts, title: 'Caller Provided Title' }, { artifacts: art }),
+    [['title', new Date(baseFacts.createdAt).toISOString(), 'Caller Provided Title']],
+  );
+
+  assert.deepEqual(
     titleEventsOf({ ...baseFacts, title: 'Investigate local LLMs', titleSource: 'input' }, { artifacts: art }),
     [['title:artifact:research.report:2', new Date(500).toISOString(), 'Local LLM Benchmarks']],
   );
@@ -260,19 +292,33 @@ test('titleEvents precedence: set.title > recordedTitle > artifactTitle > cleane
     [],
   );
 
-  const first = currentEvents('r', { ...baseFacts, title: 'Investigate local LLMs', titleSource: 'input' }, {
-    runs: [],
-    spend: emptySpend,
-    spentMicros: 0n,
-    artifacts: { kinds: art },
-  });
+  // Input -> artifact title -> untitled artifact revision emits a fresh fallback event id so catalog reverts, and replays dedupe.
+  const inputFacts: SessionFacts = { ...baseFacts, title: 'Investigate local LLMs', titleSource: 'input' };
   const stream = { events: [] as ReturnType<typeof revisions>, signatures: {} as Record<string, string>, acked: 0, runs: [] };
-  const appended = revisions(stream, first);
-  for (const e of appended) {
-    stream.events.push(e);
-    stream.signatures[e.id] = JSON.stringify([e.type, e.at, e.data]);
-  }
-  assert.deepEqual(revisions(stream, first), [], 'replaying the same artifact derives no duplicate title.set');
+  const apply = (artifacts?: Record<string, { versions: SealedArtifact[] }>) => {
+    const events = currentEvents('r', inputFacts, {
+      runs: [],
+      spend: emptySpend,
+      spentMicros: 0n,
+      ...(artifacts && { artifacts: { kinds: artifacts } }),
+    });
+    const fresh = revisions(stream, events);
+    for (const e of fresh) {
+      stream.events.push(e);
+      stream.signatures[e.id] = JSON.stringify([e.type, e.at, e.data]);
+    }
+    return fresh.filter((e) => e.type === 'title.set').map((e) => [e.id, e.at, e.data.title]);
+  };
+  assert.deepEqual(apply(), [['title', new Date(baseFacts.createdAt).toISOString(), 'Investigate local LLMs']]);
+  const v1 = sealed('implementation.plan', '# Local LLM Plan', { version: 1, sealedAt: 500 });
+  assert.deepEqual(apply({ 'implementation.plan': { versions: [v1] } }), [
+    ['title:artifact:implementation.plan:1', new Date(500).toISOString(), 'Local LLM Plan'],
+  ]);
+  const v2 = sealed('implementation.plan', '## Goal\nNo H1 heading in revision.', { version: 2, sealedAt: 600 });
+  assert.deepEqual(apply({ 'implementation.plan': { versions: [v1, v2] } }), [
+    ['title:fallback:implementation.plan:2:600', new Date(600).toISOString(), 'Investigate local LLMs'],
+  ]);
+  assert.deepEqual(apply({ 'implementation.plan': { versions: [v1, v2] } }), [], 'replaying the untitled revision dedupes');
 });
 
 test('sealing a research.report replaces a boilerplate first-message title, preserves manual renames, and replays cleanly', async () => {

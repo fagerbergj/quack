@@ -33,7 +33,7 @@ export type SessionFacts = {
   version: number | null;
   createdAt: number;
   title?: string;
-  /** Where `title` came from: an explicit caller/automation title beats artifact titles, while first-message fallback yields to them. */
+  /** Where `title` came from: `'input'` yields to sealed artifact titles, while `'recorded'` (or omitted) beats them. */
   titleSource?: 'recorded' | 'input';
   /** A home: standing session, which no title names. */
   standing?: boolean;
@@ -105,7 +105,8 @@ const HTML_ENTITIES: Record<string, string> = {
 };
 const GENERIC_HTML_TITLES = new Set(['document', 'mockup', 'ui mockup', 'untitled', 'page', 'index']);
 const GENERIC_HEADINGS = new Set(['summary', 'report', 'assumptions', 'findings', 'overview', 'takeaway', 'verdict', 'research report']);
-const FENCE_RE = /^\s*(`{3,}|~{3,})/;
+const OPEN_FENCE_RE = /^\s*(`{3,}|~{3,})/;
+const CLOSE_FENCE_RE = /^\s*(`{3,}|~{3,})\s*$/;
 const ABBREV_RE = /(?:\b(?:[A-Za-z]\.){2,}|\b[A-Z]\.|\b(?:etc|vs|cf|approx|e\.g|i\.e|Dr|Mr|Mrs|Ms|Jr|Sr|Inc|Ltd|St|Fig|No)\.)$/i;
 
 const cleanTitle = (raw: string, max = ARTIFACT_TITLE_MAX): string | undefined => {
@@ -143,12 +144,24 @@ function jsonTitle(content: string): string | undefined {
   return typeof rec.game === 'string' && rec.game.trim() ? cleanTitle(`Playtest: ${rec.game.trim()}`) : undefined;
 }
 
-function markdownH1(content: string): string | undefined {
+function unfencedLines(content: string): string[] {
+  const out: string[] = [];
   let fence = '';
   for (const line of content.replace(/\r\n/g, '\n').split('\n')) {
-    const mark = FENCE_RE.exec(line)?.[1]?.[0];
-    if (mark && (!fence || mark === fence)) { fence = fence ? '' : mark; continue; }
-    if (fence) continue;
+    if (fence) {
+      const close = CLOSE_FENCE_RE.exec(line)?.[1];
+      if (close && close[0] === fence[0] && close.length >= fence.length) fence = '';
+      continue;
+    }
+    const open = OPEN_FENCE_RE.exec(line)?.[1];
+    if (open) { fence = open; continue; }
+    out.push(line);
+  }
+  return out;
+}
+
+function markdownH1(content: string): string | undefined {
+  for (const line of unfencedLines(content)) {
     const match = /^#\s+(.+)$/.exec(line);
     if (!match) continue;
     const heading = cleanTitle(stripMd(match[1]!));
@@ -158,12 +171,8 @@ function markdownH1(content: string): string | undefined {
 }
 
 function summarySectionLine(content: string): string | undefined {
-  let fence = '';
   let inSummary = false;
-  for (const line of content.replace(/\r\n/g, '\n').split('\n')) {
-    const mark = FENCE_RE.exec(line)?.[1]?.[0];
-    if (mark && (!fence || mark === fence)) { fence = fence ? '' : mark; continue; }
-    if (fence) continue;
+  for (const line of unfencedLines(content)) {
     if (/^##\s+summary\s*$/i.test(line)) { inSummary = true; continue; }
     if (inSummary && /^#{1,6}\s+/.test(line)) break;
     if (!inSummary) continue;
@@ -201,16 +210,19 @@ function titleFromArtifact(kind: string, v: SealedArtifact): string | undefined 
     ?? (kind === 'research.report' ? researchSummaryTitle(v) : undefined);
 }
 
-/** Derives a deterministic default session title from the most recently sealed artifact that yields one. */
-export function artifactTitle(
-  artifacts: Readonly<{ kinds: Record<string, { versions: SealedArtifact[] }> }> | null | undefined,
-): DerivedArtifactTitle | undefined {
-  const latest = Object.entries(artifacts?.kinds ?? {})
+type ArtifactsLike = Readonly<{ kinds: Record<string, { versions: SealedArtifact[] }> }> | null | undefined;
+type LatestArtifact = { kind: string; v: SealedArtifact };
+
+function latestArtifacts(artifacts: ArtifactsLike): LatestArtifact[] {
+  return Object.entries(artifacts?.kinds ?? {})
     .flatMap(([kind, { versions }]) => {
       const v = versions.at(-1);
       return v ? [{ kind, v }] : [];
     })
     .sort((a, b) => (b.v.sealedAt - a.v.sealedAt) || a.kind.localeCompare(b.kind));
+}
+
+function derivedFromLatest(latest: LatestArtifact[]): DerivedArtifactTitle | undefined {
   for (const { kind, v } of latest) {
     const title = titleFromArtifact(kind, v);
     if (title) return { kind, version: v.version, sealedAt: v.sealedAt, title };
@@ -218,18 +230,25 @@ export function artifactTitle(
   return undefined;
 }
 
+/** Derives a deterministic default session title from the most recently sealed artifact that yields one. */
+export function artifactTitle(artifacts: ArtifactsLike): DerivedArtifactTitle | undefined {
+  return derivedFromLatest(latestArtifacts(artifacts));
+}
+
 // Precedence: extension setDefaultSessionTitle > recorded caller title > sealed artifact title > cleaned first input.
-function titleEvents(
-  facts: SessionFacts,
-  set: Readonly<SetTitle> | null | undefined,
-  artifacts: Readonly<{ kinds: Record<string, { versions: SealedArtifact[] }> }> | null | undefined,
-): Logical[] {
+function titleEvents(facts: SessionFacts, set: Readonly<SetTitle> | null | undefined, artifacts: ArtifactsLike): Logical[] {
   if (facts.standing) return [];
   if (set?.title) return [ev(`title:${set.changes}`, 'title.set', set.at, { title: set.title })];
-  if (facts.title && facts.titleSource === 'recorded') return [ev('title', 'title.set', facts.createdAt, { title: facts.title.slice(0, ARTIFACT_TITLE_MAX) })];
-  const derived = artifactTitle(artifacts);
+  if (facts.title && facts.titleSource !== 'input') {
+    return [ev('title', 'title.set', facts.createdAt, { title: facts.title.slice(0, ARTIFACT_TITLE_MAX) })];
+  }
+  const latest = latestArtifacts(artifacts);
+  const derived = derivedFromLatest(latest);
   if (derived) return [ev(`title:artifact:${derived.kind}:${derived.version}`, 'title.set', derived.sealedAt, { title: derived.title })];
-  return facts.title ? [ev('title', 'title.set', facts.createdAt, { title: facts.title.slice(0, ARTIFACT_TITLE_MAX) })] : [];
+  if (!facts.title) return [];
+  const newest = latest[0];
+  const id = newest ? `title:fallback:${newest.kind}:${newest.v.version}:${newest.v.sealedAt}` : 'title';
+  return [ev(id, 'title.set', newest?.v.sealedAt ?? facts.createdAt, { title: facts.title.slice(0, ARTIFACT_TITLE_MAX) })];
 }
 
 // shortcut: a link stands in for a delivery, dated at the seal, until the SDK's deliver records where and when.
