@@ -559,3 +559,29 @@ test('GitHub issue sessions render a linkable GitHub issue pill matching PR badg
   const safeFallback = screen.getByRole('link', { name: 'Issue #2901 on GitHub' });
   expect(safeFallback).toHaveAttribute('href', 'https://github.com/fagerbergj/quack/issues/2901');
 });
+
+test('Sessions rows drop the tile pause SVG and omit spend and deliverable-count clutter from the bottom-right corner', async () => {
+  routes['GET /sessions'] = {
+    sessions: [
+      sess('impl:fagerbergj/games#72', {
+        title: 'Kings Corner polish',
+        state: 'running',
+        waiting: { since: 1, ahead: 1, provider: 'local' },
+        cost: { currencyCode: 'USD', amountMicros: '30000' },
+        expectedDeliverables: [
+          { kind: 'github.issue', ref: 'fagerbergj/games#72', status: 'open' },
+          { kind: 'github.pr', status: 'open' },
+        ],
+      }),
+    ],
+  };
+  stubViewport(false);
+  location.hash = '#/sessions';
+  render(<App />);
+  const running = await screen.findByRole('region', { name: 'Running' });
+  const waitBadge = within(running).getByTitle('Waiting for local capacity (1 ahead)');
+  expect(waitBadge.querySelector('svg')).toBeNull();
+  expect(within(running).getByRole('link', { name: 'Issue #72 on GitHub' })).toBeInTheDocument();
+  expect(within(running).queryByText('$0.03')).toBeNull();
+  expect(within(running).queryByText('0/2 delivered')).toBeNull();
+});
