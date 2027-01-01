@@ -35,6 +35,10 @@ export function isDeliverableResolved(d: TriageDeliverable): boolean {
   return typeof d.deliveredAt === 'string' && !Number.isNaN(Date.parse(d.deliveredAt));
 }
 
+function slugifySegment(raw: string): string {
+  return raw.trim().toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
+}
+
 function ruleLabel(rawPath: string, rule: string): TriageLabel | undefined {
   const path = normalizeLabelPath(rawPath);
   return path ? { path, source: 'rule', rule } : undefined;
@@ -77,7 +81,8 @@ function deriveFromKey(sessionKey: string, labels: TriageLabel[], deliverables: 
   }
   if (sessionKey.startsWith('sentry:')) {
     const s = SENTRY_PROJECT_RE.exec(sessionKey);
-    return addLabel(s ? `sentry/${s[1]}` : 'sentry', 'session key (sentry)');
+    const project = s?.[1] ? slugifySegment(s[1]) : '';
+    return addLabel(project ? `sentry/${project}` : 'sentry', 'session key (sentry)');
   }
   if (sessionKey === 'homelab:updates' || sessionKey.startsWith('homelab:updates:')) {
     return addLabel('homelab/routines', 'session key (routine)');

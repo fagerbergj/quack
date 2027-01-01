@@ -48,7 +48,7 @@ export type SentryOverview =
       org: string;
       publicUrl: string;
       projects: SentryProject[];
-      counts: Record<'unresolved' | 'projects', number>;
+      counts: { unresolved: number; unresolvedHasMore?: boolean; projects: number };
       projectRepos: Record<string, string>;
       issues: SentryIssue[];
     };

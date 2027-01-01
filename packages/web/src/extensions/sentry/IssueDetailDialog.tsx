@@ -249,7 +249,13 @@ export function IssueDetailDialog({ issue, onClose, onUpdated }: {
 
       {!detail && (
         <div className="flex flex-1 flex-col gap-3 px-5 py-5">
-          {error ? <Alert tone="danger">{error}</Alert> : <p className="m-0 text-sm text-muted">Loading issue details…</p>}
+          {error
+            ? (
+              <Alert tone="danger" action={<Button size="sm" variant="secondary" onClick={reload}>Retry</Button>}>
+                {error}
+              </Alert>
+            )
+            : <p className="m-0 text-sm text-muted">Loading issue details…</p>}
         </div>
       )}
       {detail && (

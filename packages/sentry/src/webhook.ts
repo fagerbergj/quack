@@ -13,6 +13,7 @@ export type SentryWebhookDeps = {
   emit?: (event: DomainEvent) => void;
   now?: () => number;
   cooldownMs?: number;
+  maxSeen?: number;
 };
 
 type ParsedWebhookAlert = {
@@ -33,9 +34,9 @@ type ParsedWebhookAlert = {
 };
 
 const DEFAULT_COOLDOWN_MS = 10 * 60_000;
-const DEDUPE_PRUNE_THRESHOLD = 500;
+const DEFAULT_MAX_SEEN = 1000;
 const ISSUE_ID_FROM_URL_RE = /\/issues\/(\d+)(?:[/?#]|$)/;
-const IGNORED_SENTRY_ACTIONS = new Set(['resolved', 'ignored', 'deleted']);
+const IGNORED_SENTRY_ACTIONS = new Set(['resolved', 'ignored', 'archived', 'deleted']);
 const http = serviceHttp();
 
 function str(raw: unknown): string {
@@ -292,18 +293,27 @@ export function createSentryWebhook(deps: SentryWebhookDeps) {
   const secret = deps.secret?.trim() || undefined;
   const now = deps.now ?? Date.now;
   const cooldownMs = Math.max(0, deps.cooldownMs ?? DEFAULT_COOLDOWN_MS);
+  const maxSeen = Math.max(1, Math.trunc(deps.maxSeen ?? DEFAULT_MAX_SEEN));
   const projectRepos = deps.projectRepos ?? {};
   const seenAt = new Map<string, number>();
 
+  function pruneAndCap(ts: number): void {
+    for (const [k, at] of seenAt) {
+      if (ts - at >= cooldownMs) seenAt.delete(k);
+    }
+    while (seenAt.size >= maxSeen) {
+      const oldest = seenAt.keys().next().value;
+      if (oldest === undefined) break;
+      seenAt.delete(oldest);
+    }
+  }
+
   function isDuplicate(key: string, ts: number): boolean {
     if (cooldownMs === 0) return false;
-    if (seenAt.size >= DEDUPE_PRUNE_THRESHOLD) {
-      for (const [k, at] of seenAt) {
-        if (ts - at >= cooldownMs) seenAt.delete(k);
-      }
-    }
     const prev = seenAt.get(key);
     if (prev !== undefined && ts - prev < cooldownMs) return true;
+    if (prev !== undefined) seenAt.delete(key);
+    if (seenAt.size >= maxSeen) pruneAndCap(ts);
     seenAt.set(key, ts);
     return false;
   }

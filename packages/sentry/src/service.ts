@@ -12,6 +12,8 @@ import type {
 } from './types.ts';
 
 export const UNCONFIGURED_MESSAGE = 'Set SENTRY_URL, SENTRY_ORG, and SENTRY_API_TOKEN (or configure Sentry in Settings -> Extensions -> Sentry) to connect GlitchTip or Sentry.';
+const OVERVIEW_COUNT_LIMIT = 100;
+const OVERVIEW_ISSUES_LIMIT = 50;
 
 export type SentryService = {
   readonly configured: boolean;
@@ -162,17 +164,18 @@ export function createSentryService(deps: SentryServiceDeps): SentryService {
     }
     const [rawProjects, rawIssues] = await Promise.all([
       deps.client.listProjects(org),
-      deps.client.listIssues(org, { status: 'unresolved', limit: 25 }),
+      deps.client.listIssues(org, { status: 'unresolved', limit: OVERVIEW_COUNT_LIMIT }),
     ]);
     const projects = rawProjects.map(attachProjectRepo);
-    const issues = rawIssues.map(attachIssueRepo);
+    const issues = rawIssues.slice(0, OVERVIEW_ISSUES_LIMIT).map(attachIssueRepo);
     return {
       configured: true,
       org,
       publicUrl: deps.client.publicUrl,
       projects,
       counts: {
-        unresolved: issues.length,
+        unresolved: rawIssues.length,
+        unresolvedHasMore: rawIssues.length >= OVERVIEW_COUNT_LIMIT,
         projects: projects.length,
       },
       projectRepos: { ...projectRepos },

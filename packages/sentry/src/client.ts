@@ -417,7 +417,7 @@ export function createSentryClient(opts: SentryClientOptions): SentryClient {
     const query = buildIssuesQuery(listOpts);
     const limit = Math.min(MAX_LIMIT, Math.max(1, Math.trunc(listOpts.limit ?? DEFAULT_LIMIT)));
     const params = new URLSearchParams({ limit: String(limit) });
-    if (query) params.set('query', query);
+    params.set('query', query);
     const path = project
       ? `/api/0/projects/${encodeURIComponent(org)}/${encodeURIComponent(project)}/issues/?${params}`
       : `/api/0/organizations/${encodeURIComponent(org)}/issues/?${params}`;

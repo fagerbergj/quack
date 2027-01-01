@@ -10,7 +10,8 @@ function useSentryStatus() {
   const { data } = useLoad(getSentryOverview, [], undefined);
   if (!data || !data.configured) return undefined;
   if (data.counts.unresolved > 0) {
-    return { text: `${data.counts.unresolved} unresolved`, warn: true };
+    const suffix = data.counts.unresolvedHasMore ? '+' : '';
+    return { text: `${data.counts.unresolved}${suffix} unresolved`, warn: true };
   }
   return undefined;
 }

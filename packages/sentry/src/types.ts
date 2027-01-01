@@ -85,6 +85,7 @@ export type SentryEventDetail = {
 
 export type SentryOverviewCounts = {
   unresolved: number;
+  unresolvedHasMore: boolean;
   projects: number;
 };
 

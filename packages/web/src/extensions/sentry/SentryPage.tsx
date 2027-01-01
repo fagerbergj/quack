@@ -37,6 +37,17 @@ function parseStatus(raw: string | undefined): SentryIssueStatusFilter {
   return raw && VALID_STATUSES.has(raw) ? (raw as SentryIssueStatusFilter) : 'unresolved';
 }
 
+function SentryLead({ data }: { data: ConfiguredOverview }) {
+  const countLabel = `${data.counts.unresolved}${data.counts.unresolvedHasMore ? '+' : ''} unresolved`;
+  return (
+    <span className="inline-flex items-center gap-2 tabular-nums text-ink-2">
+      <span>{data.org}</span>
+      <Badge tone={data.counts.unresolved > 0 ? 'danger' : 'success'}>{countLabel}</Badge>
+      <span className="text-muted">{plural(data.counts.projects, 'project')}</span>
+    </span>
+  );
+}
+
 function IssueRow({ issue, now, busyKey, onInspect, onTriage, onStatus }: {
   issue: SentryIssue;
   now: number;
@@ -165,15 +176,7 @@ function SentryBody({ data, loadError, onRefreshOverview }: {
       <PageHeader
         title="Sentry"
         desktopOnlyTitle
-        lead={(
-          <span className="inline-flex items-center gap-2 tabular-nums text-ink-2">
-            <span>{data.org}</span>
-            <Badge tone={data.counts.unresolved > 0 ? 'danger' : 'success'}>
-              {`${data.counts.unresolved} unresolved`}
-            </Badge>
-            <span className="text-muted">{plural(data.counts.projects, 'project')}</span>
-          </span>
-        )}
+        lead={<SentryLead data={data} />}
         actions={(
           <>
             {externalHome && (

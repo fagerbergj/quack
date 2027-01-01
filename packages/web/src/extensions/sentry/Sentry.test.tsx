@@ -195,4 +195,36 @@ describe('SentryPage', () => {
     await waitFor(() => expect(location.hash).toBe('#/s/sentry%3Aquack-backend%2342'));
     expect(spy.mock.calls.some(([u, i]) => urlOf(u).endsWith('apps/sentry/issues/42/triage') && i?.method === 'POST')).toBe(true);
   });
+
+  it('shows 100+ unresolved badge when unresolvedHasMore is true and retries failed issue detail loads', async () => {
+    let detailAttempts = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(urlOf(input), 'http://localhost');
+      const method = init?.method ?? 'GET';
+      if (url.pathname.endsWith('/apps/sentry/overview') && method === 'GET') {
+        return jsonRes({
+          ...SAMPLE_OVERVIEW,
+          counts: { unresolved: 100, unresolvedHasMore: true, projects: 2 },
+        });
+      }
+      if (url.pathname.endsWith('/apps/sentry/issues/42') && method === 'GET') {
+        detailAttempts += 1;
+        if (detailAttempts === 1) return jsonRes({ detail: 'GlitchTip temporarily unavailable' }, 502);
+        return jsonRes(SAMPLE_DETAIL);
+      }
+      return jsonRes({ detail: `Unhandled ${method} ${url.pathname}` }, 404);
+    });
+
+    render(<SentryPage />);
+    expect(await screen.findByText('100+ unresolved')).toBeInTheDocument();
+
+    const list = screen.getByRole('list', { name: 'Sentry issues' });
+    fireEvent.click(within(within(list).getAllByRole('listitem')[0]!).getAllByRole('button')[0]!);
+
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(within(dialog).getByRole('alert')).toHaveTextContent('GlitchTip temporarily unavailable'));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(within(dialog).getByText('appsGateway')).toBeInTheDocument());
+    expect(detailAttempts).toBe(2);
+  });
 });

@@ -228,7 +228,7 @@ describe('@quack/sentry client', () => {
 
     await client.listIssues('jason', { project: 'quack-backend', status: 'all' });
     assert.equal(calls[2]?.path, '/api/0/projects/jason/quack-backend/issues/');
-    assert.equal(calls[2]?.search, '?limit=25');
+    assert.equal(calls[2]?.search, '?limit=25&query=');
 
     const latest = await client.getLatestEvent('42');
     assert.equal(latest?.eventId, 'evt-9001');
@@ -300,11 +300,11 @@ describe('@quack/sentry app routes, triage, webhooks, and MCP tools', () => {
     );
     const api = appClient(app);
 
-    const ov = await api.get<{ configured: true; org: string; counts: { unresolved: number; projects: number }; projects: Array<{ slug: string; repo?: string }>; issues: Array<{ id: string; repo?: string }> }>('/overview');
+    const ov = await api.get<{ configured: true; org: string; counts: { unresolved: number; unresolvedHasMore: boolean; projects: number }; projects: Array<{ slug: string; repo?: string }>; issues: Array<{ id: string; repo?: string }> }>('/overview');
     assert.equal(ov.status, 200);
     assert.equal(ov.json.configured, true);
     assert.equal(ov.json.org, 'jason');
-    assert.deepEqual(ov.json.counts, { unresolved: 1, projects: 2 });
+    assert.deepEqual(ov.json.counts, { unresolved: 1, unresolvedHasMore: false, projects: 2 });
     assert.equal(ov.json.projects.find((p) => p.slug === 'quack-backend')?.repo, 'fagerbergj/quack');
     assert.equal(ov.json.issues[0]?.repo, 'fagerbergj/quack');
 
@@ -456,15 +456,17 @@ describe('@quack/sentry app routes, triage, webhooks, and MCP tools', () => {
     assert.equal(emitted[2]?.data.issueId, '99');
     assert.equal(emitted[2]?.data.repo, 'fagerbergj/quack');
 
-    // Resolved Sentry action is ignored cleanly.
-    const resolvedBody = JSON.stringify({ action: 'resolved', data: { issue: { id: '99', title: 'Fixed' } } });
-    const resolvedHmac = createHmac('sha256', DEFAULT_ENV.SENTRY_WEBHOOK_SECRET).update(resolvedBody).digest('hex');
-    const resolvedRes = await dispatch('http://sentry/webhook', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'sentry-hook-signature': resolvedHmac },
-      body: resolvedBody,
-    });
-    assert.deepEqual(await resolvedRes.json(), { ok: true, action: 'ignored' });
+    // Resolved and archived Sentry actions are ignored cleanly.
+    for (const action of ['resolved', 'archived']) {
+      const ignoredBody = JSON.stringify({ action, data: { issue: { id: '99', title: 'Closed' } } });
+      const ignoredHmac = createHmac('sha256', DEFAULT_ENV.SENTRY_WEBHOOK_SECRET).update(ignoredBody).digest('hex');
+      const ignoredRes = await dispatch('http://sentry/webhook', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'sentry-hook-signature': ignoredHmac },
+        body: ignoredBody,
+      });
+      assert.deepEqual(await ignoredRes.json(), { ok: true, action: 'ignored' }, action);
+    }
     assert.equal(emitted.length, 3);
 
     // Legacy Sentry alert webhook format.
@@ -493,6 +495,45 @@ describe('@quack/sentry app routes, triage, webhooks, and MCP tools', () => {
     assert.equal(emitted[3]?.data.release, '1.5.0');
 
     await app.stop?.();
+  });
+
+  it('reports unresolvedHasMore and caps overview issues at 50 when 100 unresolved issues exist, and bounds webhook seenAt map', async () => {
+    const hundredIssues = Array.from({ length: 100 }, (_, i) => ({
+      ...SAMPLE_ISSUE,
+      id: String(1000 + i),
+      shortId: `QUACK-${1000 + i}`,
+    }));
+    const { doFetch, calls } = createMockSentryFetch({
+      'GET /api/0/organizations/jason/issues/': () => jsonRes(hundredIssues),
+    });
+    const emitted: DomainEvent[] = [];
+    let nowMs = 1_700_000_000_000;
+    const app = createSentryApp(
+      makeAppContext({ env: DEFAULT_ENV, emit: (ev) => emitted.push(ev) }),
+      { fetch: doFetch, now: () => nowMs, webhookCooldownMs: 600_000, webhookMaxSeen: 2 },
+    );
+    const api = appClient(app);
+
+    const ov = await api.get<{ configured: true; counts: { unresolved: number; unresolvedHasMore: boolean; projects: number }; issues: unknown[] }>('/overview');
+    assert.equal(ov.status, 200);
+    assert.deepEqual(ov.json.counts, { unresolved: 100, unresolvedHasMore: true, projects: 2 });
+    assert.equal(ov.json.issues.length, 50);
+    assert.match(calls.find((c) => c.path === '/api/0/organizations/jason/issues/')!.search, /limit=100/);
+
+    // Bounded seenAt cache (maxSeen: 2): emitting 201, 202, 203 evicts oldest (201) while keeping 202 & 203.
+    const postAlert = (id: string) => api.post(
+      `/webhook?token=${DEFAULT_ENV.SENTRY_WEBHOOK_SECRET}`,
+      { id, project: 'quack-backend', message: `Error ${id}` },
+    );
+    assert.equal((await postAlert('201')).json.action, 'emitted');
+    nowMs += 1000;
+    assert.equal((await postAlert('202')).json.action, 'emitted');
+    nowMs += 1000;
+    assert.equal((await postAlert('203')).json.action, 'emitted');
+    nowMs += 1000;
+    assert.equal((await postAlert('203')).json.action, 'deduplicated');
+    assert.equal((await postAlert('201')).json.action, 'emitted', 'oldest entry evicted when seenAt hit maxSeen cap');
+    assert.equal(emitted.length, 4);
   });
 
   it('exposes deferred MCP tools and executes all four Sentry tools cleanly', async () => {

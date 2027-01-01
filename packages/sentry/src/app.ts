@@ -23,6 +23,7 @@ export type SentryAppDeps = {
   client?: SentryClient;
   now?: () => number;
   webhookCooldownMs?: number;
+  webhookMaxSeen?: number;
 };
 
 const http = serviceHttp();
@@ -128,6 +129,7 @@ export function createSentryApp(
     emit: ctx.emit,
     now: deps.now,
     cooldownMs: deps.webhookCooldownMs,
+    maxSeen: deps.webhookMaxSeen,
   });
   const mcp = createMcpHandler({
     name: 'quack-sentry',
