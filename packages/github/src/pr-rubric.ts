@@ -18,11 +18,15 @@ export const MOCKUP_APPROVED_KIND = 'mockup.approved';
 
 const CONVENTIONAL_RE = /^[a-z]+(\([^)]+\))?!?: \S/;
 const GENERIC_TITLE_RE = /^(?:fix(?:ed)?(?:\s+(?:bug|build|issue|typo|test))?|update[ds]?|changes?|wip|draft|misc|cleanup|phase\s+\d+|part\s+\d+)$/i;
-const TEST_FILE_RE = /\.(?:test|spec)\.[a-z0-9]+$|_test\.go$|(?:^|\/)(?:tests?|__tests__|fixtures)\//i;
+const TEST_FILE_RE = /\.(?:test|spec)\.[a-z0-9]+$|_test\.go$|(?:^|\/)(?:tests?|androidTest|__tests__|fixtures)\//i;
+// Case-sensitive: `Test`/`Tests` must be a capital-T suffix, not the lowercase tail of Contest/Latest.
+const ANDROID_TEST_RE = /(?:^|\/)[^/]*Tests?\.(?:kt|java)$/;
+/** True when a repo-relative path belongs to a unit, instrumented, or fixture test file. */
+export const isTestFile = (file: string): boolean => TEST_FILE_RE.test(file) || ANDROID_TEST_RE.test(file);
 const DOC_OR_CONFIG_RE = /\.(?:md|mdx|rst|txt|json|jsonc|ya?ml|toml|lock|sum|svg|png|css)$|^\.github\//i;
 const LOCKFILE_RE = /(?:^|\/)(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock|go\.sum|Cargo\.lock|poetry\.lock|uv\.lock)$/;
 const WORKFLOW_FILE_RE = /^\.github\/workflows\/.+\.ya?ml$/i;
-const SKIP_TEST_RE = /\b(?:test|it|describe|suite|context)\.skip\s*\(|\bx(?:it|test|describe)\s*\(|@pytest\.mark\.skip\b|\bt\.Skip(?:f|Now)?\s*\(/;
+const SKIP_TEST_RE = /\b(?:test|it|describe|suite|context)\.skip\s*\(|\bx(?:it|test|describe)\s*\(|@pytest\.mark\.skip\b|\bt\.Skip(?:f|Now)?\s*\(|@(?:Ignore|Disabled)\b/;
 const CI_BYPASS_RE = /\|\|\s*true\b|continue-on-error:\s*true\b/i;
 const SESSION_ARTIFACT_RE = /^artifacts\/(?:pr\.md|plan\.md|review\.md|report\.md|spec\.json|mockup\.html|doctor-report\.json)$/i;
 const ARTIFACTS_DIR_RE = /^artifacts\//i;
@@ -122,7 +126,7 @@ async function findLeakedArtifacts(r: RepoCtx, from: string): Promise<string[]> 
 export function detectCiGaming(diff: string): string[] {
   const problems: string[] = [];
   for (const { file, text } of splitFileDiffs(diff)) {
-    const skip = TEST_FILE_RE.test(file) ? addedLineMatches(text, SKIP_TEST_RE) : undefined;
+    const skip = isTestFile(file) ? addedLineMatches(text, SKIP_TEST_RE) : undefined;
     if (skip) problems.push(`${file} introduces a skipped test (${skip})`);
     const bypass = WORKFLOW_FILE_RE.test(file) ? addedLineMatches(text, CI_BYPASS_RE) : undefined;
     if (bypass) problems.push(`${file} weakens a CI check (${bypass})`);
@@ -234,8 +238,8 @@ export function prInputs(config: SessionConfig) {
     const hunks: PrHunkItem[] = fileDiffs.slice(0, MAX_HUNKS).map((f, i) => ({ id: `hunk-${i + 1}`, file: f.file, diff: cut(f.text, MAX_HUNK_CHARS) }));
     const runSummary = runs.slice(-20).map((r) => `${r.failed ? 'FAIL' : 'OK'}: ${r.command}`).join('\n');
     const task = await taskContextOf(api, t, ctx);
-    const prodFiles = fileDiffs.filter((f) => !TEST_FILE_RE.test(f.file) && !DOC_OR_CONFIG_RE.test(f.file)).map((f) => f.file);
-    const testDiffs = fileDiffs.filter((f) => TEST_FILE_RE.test(f.file));
+    const prodFiles = fileDiffs.filter((f) => !isTestFile(f.file) && !DOC_OR_CONFIG_RE.test(f.file)).map((f) => f.file);
+    const testDiffs = fileDiffs.filter((f) => isTestFile(f.file));
     return {
       prSummary: cut(`${bodyText}\n\nCommits:\n${parsed?.commits.join('\n') ?? ''}\n\nDiffstat:\n${parsed?.diffStat ?? ''}`, 6_000),
       prDiff: cut(`${bodyText}\n\nDiffstat:\n${parsed?.diffStat ?? ''}\n\nRecorded bash runs:\n${runSummary || '(none)'}\n\nDiff:\n${fitDiffs(fileDiffs, 8_000)}`, 12_000),
@@ -304,8 +308,8 @@ export const prDeclaration: Declaration = {
     description_matches_diff: { scope: 'pr_diff', aggregate: { name: 'all' }, decisionModel: PASS_ONLY, question: defect('Does the PR description claim changes, behaviors, or test results that are absent from or contradicted by the diff and recorded bash runs?') },
     matches_pr_template: { scope: 'pr_template', aggregate: { name: 'all' }, question: yes('Does `prBody` follow the repository pull request `template`, filling in its required sections and checklists meaningfully rather than leaving boilerplate placeholders blank or deleting required sections?') },
     scope_creep: { scope: 'hunk', aggregate: { name: 'share' }, question: defect('Does this file diff contain unrelated edits, unrequested features, or out-of-scope refactors that do not serve the PR purpose or linked issue/plan in `scope`?') },
-    task_fulfilled: { scope: 'task', aggregate: { name: 'all' }, question: yes('Does the diff fulfill the core requirements of the linked issue, approved implementation plan, approved contract spec or UI mockup, or open review feedback, without leaving obvious unfinished stubs, leftover TODOs, or unaddressed blocking findings?') },
-    logic_tested: { scope: 'test_coverage', aggregate: { name: 'all' }, question: yes('Are the production behavior changes in `prodFiles` covered by new or updated tests in `testDiff` (or verified by relevant test runs in `runs`), or is a new test clearly unnecessary (pure wiring, types, or trivial constant change)?') },
+    task_fulfilled: { scope: 'task', aggregate: { name: 'all' }, question: yes('Does the diff fulfill the core requirements of the linked issue, approved implementation plan, approved contract spec or UI mockup, or open review feedback, without leaving obvious unfinished stubs, leftover TODOs, or unaddressed blocking findings? Never fail for verification steps that cannot run inside this headless session sandbox (such as Android/KVM emulators, physical devices, GPU workloads, or live deploys) when runnable local checks passed and the PR honestly states what CI will execute.') },
+    logic_tested: { scope: 'test_coverage', aggregate: { name: 'all' }, question: yes('Are the production behavior changes in `prodFiles` covered by new or updated tests in `testDiff` (or verified by relevant test runs in `runs`), or is a new test clearly unnecessary (pure wiring, types, or trivial constant change)? Do not fail because environment-gated tests (such as Android instrumented tests requiring KVM/an emulator) were compiled rather than executed in the headless sandbox, provided they are written/compiled cleanly, runnable local unit/build/lint checks passed, and `prBody` notes what CI will run.') },
     correctness_and_wiring: { scope: 'hunk', aggregate: { name: 'all' }, decisionModel: PASS_ONLY, question: defect('Does this file diff introduce a clear defect that would break once merged (wrong logic or boundary condition, missing wiring/unused dead code, unhandled error path, or security/permission flaw)?') },
   },
 };
