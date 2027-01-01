@@ -407,12 +407,16 @@ function SessionsHeader({ activeCount, standalone, aiTriage, sort, onSort, onExp
   );
 }
 
+function collectScopeIds(folders: readonly ScopeFolder[], out: string[]) {
+  for (const f of folders) {
+    out.push(f.id);
+    if (f.children.length > 0) collectScopeIds(f.children, out);
+  }
+}
+
 function allScopeIdsOf(tree: SessionTree): string[] {
   const ids: string[] = [];
-  for (const s of tree.scopes) {
-    ids.push(s.id);
-    for (const sub of s.subLayers) ids.push(sub.id);
-  }
+  collectScopeIds(tree.scopes, ids);
   return ids;
 }
 

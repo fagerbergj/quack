@@ -144,7 +144,7 @@ test('review rows carry one PR badge each from the mirror, neutral when the serv
   routes['GET /apps/github/repos/a/one/pulls/2'] = pr(2, { state: 'closed', merged: true, merged_at: '2026-11-02T00:00:00Z', closed_at: '2026-11-02T00:00:00Z' });
   routes['GET /apps/github/repos/a/one/pulls/4'] = pr(4, { state: 'closed', closed_at: '2026-11-01T00:00:00Z' });
   const v = render(<App />);
-  await screen.findByRole('region', { name: 'one' });
+  await screen.findByRole('region', { name: 'github' });
   await expandAll();
   expect(await screen.findByRole('link', { name: 'Pull request #1 on GitHub' })).toHaveAttribute('href', 'https://github.com/a/one/pull/1');
   await waitFor(() => expect(streamsOf(PULLS)).toHaveLength(1));
@@ -166,13 +166,13 @@ test('review rows carry one PR badge each from the mirror, neutral when the serv
 test('review rows show their repo only when the list holds reviews from two repos', async () => {
   routes['GET /sessions'] = { sessions: [sess('github:a/one#1', { title: 'fix: first' }), sess('github:a/one#2', { title: 'fix: second' })] };
   const v = render(<App />);
-  await screen.findByRole('region', { name: 'one' });
+  await screen.findByRole('region', { name: 'github' });
   await expandAll();
   expect(await screen.findByRole('link', { name: /#1 First/ })).not.toHaveTextContent('a/one');
   v.unmount();
   routes['GET /sessions'] = { sessions: [sess('github:a/one#1', { title: 'fix: first' }), sess('github:b/two#2', { title: 'fix: second' })] };
   render(<App />);
-  await screen.findByRole('region', { name: 'two' });
+  await screen.findByRole('region', { name: 'github' });
   await expandAll();
   expect(await screen.findByRole('link', { name: /two #2 Second/ })).toBeInTheDocument();
 });
@@ -189,7 +189,7 @@ test('each kind of session shows its own title and how its last run ended', asyn
     sess('github:o/r#10', { state: 'idle', title: 'Review pull request o/r#10 (label quack:review). Title: feat(v1): Sleeper waivers job', ...ran() }),
   ] };
   mountAt('#/sessions', false);
-  await screen.findByRole('region', { name: 'r' });
+  await screen.findByRole('region', { name: 'github' });
   await expandAll();
   const row = async (name: RegExp) => within((await screen.findAllByRole('link', { name }))[0]!);
   expect((await row(/#7 Fix the cache/)).getByText('Reviewing')).toBeInTheDocument();
@@ -203,7 +203,7 @@ test('each kind of session shows its own title and how its last run ended', asyn
   expect((await row(/Campaign Notes/)).getByText('Stopped')).toBeInTheDocument();
   const idle = await row(/#10 Sleeper waivers job/);
   expect(idle.getByText('Reviewed')).toBeInTheDocument();
-  expect(within(screen.getByRole('region', { name: 'r' })).getByRole('link', { name: /#10 Sleeper/ })).toBeInTheDocument();
+  expect(within(screen.getByRole('region', { name: 'r in github' })).getByRole('link', { name: /#10 Sleeper/ })).toBeInTheDocument();
   expect((await row(/ui:x/)).getByText('coder')).toBeInTheDocument();
 });
 

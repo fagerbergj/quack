@@ -7,7 +7,6 @@ import {
   rowCueOf,
   type ScopeFolder,
   type SortMode,
-  type SubLayer,
 } from './sessionTree.ts';
 import { SessionChips } from './slots.tsx';
 import { SpendChip } from './SpendChip.tsx';
@@ -40,13 +39,13 @@ function Chevron({ open, size = 13 }: { open: boolean; size?: number }) {
 }
 
 const NAMESPACE_ICON_PATHS: Record<string, string> = {
+  github: 'M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4M9 18c-4.51 2-5-2-7-2',
   briefing: 'M12 3v2M5.6 5.6l1.4 1.4M18.4 5.6l-1.4 1.4M3 16h18M7 16a5 5 0 0 1 10 0M5 20h14',
   inbox: 'M4 6h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1ZM3.5 7.5 12 13l8.5-5.5',
   watch: 'M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12ZM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z',
 };
 
 function extensionIconPath(id: string): string | undefined {
-  if (id === 'github') return undefined;
   const probe = { key: `${id}:probe`, agent: 'quack', title: '' };
   for (const ext of EXTENSIONS) {
     if (ext.nav?.route === id) return ext.nav.icon;
@@ -55,50 +54,28 @@ function extensionIconPath(id: string): string | undefined {
   return NAMESPACE_ICON_PATHS[id];
 }
 
-function ScopeIcon({ scope }: { scope: Pick<ScopeFolder, 'id' | 'isUntagged' | 'isRepo'> }) {
-  const cls = 'flex-none text-muted';
-  if (scope.isUntagged) {
-    return (
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
-        <path d="M22 12h-6l-2 3h-4l-2-3H2M5 5h14l3 7v7H2v-7l3-7Z" />
-      </svg>
-    );
-  }
-  if (scope.id === 'home-server') {
-    return (
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
-        <rect x="3" y="4" width="18" height="7" rx="2" />
-        <rect x="3" y="13" width="18" height="7" rx="2" />
-        <path d="M7 7.5h.01M7 16.5h.01" />
-      </svg>
-    );
-  }
-  const extPath = extensionIconPath(scope.id);
-  if (extPath) {
-    return (
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
-        <path d={extPath} />
-      </svg>
-    );
-  }
-  if (scope.isRepo) {
-    return (
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
-        <circle cx="6" cy="6" r="2.4" />
-        <circle cx="6" cy="18" r="2.4" />
-        <circle cx="18" cy="8" r="2.4" />
-        <path d="M6 8.4v7.2M18 10.4c0 4-5 3-8.4 4.2" />
-      </svg>
-    );
-  }
+function ServerRackIcon({ size }: { size: number }) {
   return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
-      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z" />
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="flex-none text-muted">
+      <rect x="3" y="4" width="18" height="7" rx="2" />
+      <rect x="3" y="13" width="18" height="7" rx="2" />
+      <path d="M7 7.5h.01M7 16.5h.01" />
     </svg>
   );
 }
 
-function SubLayerIcon({ segment }: { segment: string }) {
+function RepoBranchIcon({ size }: { size: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="flex-none text-muted">
+      <circle cx="6" cy="6" r="2.4" />
+      <circle cx="6" cy="18" r="2.4" />
+      <circle cx="18" cy="8" r="2.4" />
+      <path d="M6 8.4v7.2M18 10.4c0 4-5 3-8.4 4.2" />
+    </svg>
+  );
+}
+
+function workstreamIcon(segment: string) {
   const cls = 'flex-none text-muted';
   if (segment === 'prs') {
     return (
@@ -132,18 +109,46 @@ function SubLayerIcon({ segment }: { segment: string }) {
       </svg>
     );
   }
-  if (segment === 'ops') {
+  if (segment === 'ops') return <ServerRackIcon size={13} />;
+  if (segment === 'chats') {
     return (
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true" className={cls}>
-        <rect x="3" y="4" width="18" height="7" rx="2" />
-        <rect x="3" y="13" width="18" height="7" rx="2" />
-        <path d="M7 7.5h.01M7 16.5h.01" />
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+        <path d="M21 12a8 8 0 0 1-8 8H4l2.2-3.1A8 8 0 1 1 21 12Z" />
       </svg>
     );
   }
+  return null;
+}
+
+function ScopeIcon({ scope }: { scope: Pick<ScopeFolder, 'id' | 'segment' | 'depth' | 'isUntagged' | 'isRepo'> }) {
+  const size = scope.depth === 0 ? 14 : 13;
+  const cls = 'flex-none text-muted';
+  if (scope.isUntagged) {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+        <path d="M22 12h-6l-2 3h-4l-2-3H2M5 5h14l3 7v7H2v-7l3-7Z" />
+      </svg>
+    );
+  }
+  if (scope.segment === 'home-server') return <ServerRackIcon size={size} />;
+  if (scope.depth === 0) {
+    const extPath = extensionIconPath(scope.id);
+    if (extPath) {
+      return (
+        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+          <path d={extPath} />
+        </svg>
+      );
+    }
+  }
+  if (scope.isRepo) return <RepoBranchIcon size={size} />;
+  if (scope.depth >= 1) {
+    const ws = workstreamIcon(scope.segment);
+    if (ws) return ws;
+  }
   return (
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
-      <path d="M21 12a8 8 0 0 1-8 8H4l2.2-3.1A8 8 0 1 1 21 12Z" />
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z" />
     </svg>
   );
 }
@@ -306,40 +311,71 @@ export function BandSection({ name, rows, kind, ctx }: {
   );
 }
 
-function SubLayerSection({ sub, scopeId, open, onToggle, ctx }: {
-  sub: SubLayer;
-  scopeId: string;
+function TopScopeHeader({ scope, open, onToggle, onArchiveScope }: {
+  scope: ScopeFolder;
   open: boolean;
   onToggle: (id: string, currentlyOpen: boolean) => void;
-  ctx: RowListContext;
+  onArchiveScope: (scope: ScopeFolder, targets: Row[]) => void;
 }) {
+  const archivable = archivableInBranch(scope.allRows);
   return (
-    <section aria-label={`${sub.name} in ${scopeId}`} className="mt-0.5">
+    <div className="mx-2 flex items-center gap-0.5 rounded-lg pr-1 hover:bg-soft/70 has-[[aria-expanded='true']]:relative has-[[aria-expanded='true']]:z-30">
       <button
         type="button"
         aria-expanded={open}
-        onClick={() => onToggle(sub.id, open)}
-        className="focus-ring mx-2 flex min-h-8 w-[calc(100%-1rem)] cursor-pointer items-center gap-1.5 rounded-lg border-0 bg-transparent py-1 pr-2 pl-5 text-left text-[12.5px] font-medium text-ink-2 transition hover:bg-soft/70 hover:text-ink"
+        onClick={() => onToggle(scope.id, open)}
+        className="focus-ring flex min-h-9 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg border-0 bg-transparent px-2 py-1.5 text-left text-[13.5px] font-semibold text-ink"
       >
-        <Chevron open={open} size={12} />
-        <SubLayerIcon segment={sub.segment} />
-        <span className="min-w-0 truncate">{sub.name}</span>{' '}
-        <span className="font-mono text-[11px] font-normal tabular-nums text-muted">{sub.rows.length}</span>
-        {!open && sub.hasNeeds && (
+        <Chevron open={open} />
+        <ScopeIcon scope={scope} />
+        <span className="min-w-0 truncate">{scope.name}</span>{' '}
+        <span className="font-mono text-[11.5px] font-normal tabular-nums text-muted">{scope.distinctCount}</span>
+        {!open && scope.hasNeeds && (
           <span aria-label="Contains a session that needs you" className="h-2 w-2 flex-none rounded-full bg-mark" />
         )}
       </button>
-      {open && (
-        <div className="mt-0.5 pl-2">
-          <CappedRows rows={sub.rows} kind="recent" ctx={ctx} scopeId={scopeId} />
-        </div>
+      {archivable.length > 0 && (
+        <ActionMenu
+          label={`Group actions for ${scope.name}`}
+          buttonSize="xs"
+          buttonClassName="h-8 w-8 lg:h-7 lg:w-7 opacity-100 lg:opacity-0 lg:group-hover/scope:opacity-100 lg:group-focus-within/scope:opacity-100"
+        >
+          <MenuItem onSelect={() => onArchiveScope(scope, archivable)}>
+            {`Archive finished (${archivable.length})`}
+          </MenuItem>
+        </ActionMenu>
       )}
-    </section>
+    </div>
   );
 }
 
-export function ScopeSection({ scope, autoExpand = false, isOpen, onToggle, ctx, onArchiveScope }: {
+function NestedScopeHeader({ scope, open, onToggle }: {
   scope: ScopeFolder;
+  open: boolean;
+  onToggle: (id: string, currentlyOpen: boolean) => void;
+}) {
+  const indent = scope.depth === 1 ? 'pl-5' : 'pl-8';
+  return (
+    <button
+      type="button"
+      aria-expanded={open}
+      onClick={() => onToggle(scope.id, open)}
+      className={`focus-ring mx-2 flex min-h-8 w-[calc(100%-1rem)] cursor-pointer items-center gap-1.5 rounded-lg border-0 bg-transparent py-1 pr-2 ${indent} text-left text-[12.5px] font-medium text-ink-2 transition hover:bg-soft/70 hover:text-ink`}
+    >
+      <Chevron open={open} size={12} />
+      <ScopeIcon scope={scope} />
+      <span className="min-w-0 truncate">{scope.name}</span>{' '}
+      <span className="font-mono text-[11px] font-normal tabular-nums text-muted">{scope.distinctCount}</span>
+      {!open && scope.hasNeeds && (
+        <span aria-label="Contains a session that needs you" className="h-2 w-2 flex-none rounded-full bg-mark" />
+      )}
+    </button>
+  );
+}
+
+export function ScopeSection({ scope, parentName, autoExpand = false, isOpen, onToggle, ctx, onArchiveScope }: {
+  scope: ScopeFolder;
+  parentName?: string;
   autoExpand?: boolean;
   isOpen: (id: string, defaultOpen?: boolean) => boolean;
   onToggle: (id: string, currentlyOpen: boolean) => void;
@@ -347,53 +383,36 @@ export function ScopeSection({ scope, autoExpand = false, isOpen, onToggle, ctx,
   onArchiveScope: (scope: ScopeFolder, targets: Row[]) => void;
 }) {
   const open = isOpen(scope.id, autoExpand);
-  const soloSub = scope.subLayers.length === 1 && scope.pinnedRoutines.length === 0 && scope.directRows.length === 0;
-  const archivable = archivableInBranch(scope.allRows);
+  const soloChild = scope.children.length === 1 && scope.pinnedRoutines.length === 0 && scope.directRows.length === 0;
+  const rowIndent = scope.depth === 0 ? '' : scope.depth === 1 ? 'pl-2' : 'pl-4';
+  const regionLabel = scope.depth > 0 && parentName ? `${scope.name} in ${parentName}` : scope.name;
   return (
-    <section aria-label={scope.name} className="group/scope mt-0.5">
-      <div className="mx-2 flex items-center gap-0.5 rounded-lg pr-1 hover:bg-soft/70 has-[[aria-expanded='true']]:relative has-[[aria-expanded='true']]:z-30">
-        <button
-          type="button"
-          aria-expanded={open}
-          onClick={() => onToggle(scope.id, open)}
-          className="focus-ring flex min-h-9 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg border-0 bg-transparent px-2 py-1.5 text-left text-[13.5px] font-semibold text-ink"
-        >
-          <Chevron open={open} />
-          <ScopeIcon scope={scope} />
-          <span className="min-w-0 truncate">{scope.name}</span>{' '}
-          <span className="font-mono text-[11.5px] font-normal tabular-nums text-muted">{scope.distinctCount}</span>
-          {!open && scope.hasNeeds && (
-            <span aria-label="Contains a session that needs you" className="h-2 w-2 flex-none rounded-full bg-mark" />
-          )}
-        </button>
-        {archivable.length > 0 && (
-          <ActionMenu
-            label={`Group actions for ${scope.name}`}
-            buttonSize="xs"
-            buttonClassName="h-8 w-8 lg:h-7 lg:w-7 opacity-100 lg:opacity-0 lg:group-hover/scope:opacity-100 lg:group-focus-within/scope:opacity-100"
-          >
-            <MenuItem onSelect={() => onArchiveScope(scope, archivable)}>
-              {`Archive finished (${archivable.length})`}
-            </MenuItem>
-          </ActionMenu>
-        )}
-      </div>
+    <section aria-label={regionLabel} className={scope.depth === 0 ? 'group/scope mt-0.5' : 'mt-0.5'}>
+      {scope.depth === 0
+        ? <TopScopeHeader scope={scope} open={open} onToggle={onToggle} onArchiveScope={onArchiveScope} />
+        : <NestedScopeHeader scope={scope} open={open} onToggle={onToggle} />}
       {open && (
         <div className="mt-0.5 flex flex-col gap-0.5">
           {scope.pinnedRoutines.length > 0 && (
-            <CappedRows rows={scope.pinnedRoutines} kind="pinned" ctx={{ ...ctx, cap: undefined }} folderPinned scopeId={scope.id} />
+            <div className={rowIndent}>
+              <CappedRows rows={scope.pinnedRoutines} kind="pinned" ctx={{ ...ctx, cap: undefined }} folderPinned scopeId={scope.id} />
+            </div>
           )}
           {scope.directRows.length > 0 && (
-            <CappedRows rows={scope.directRows} kind="recent" ctx={ctx} scopeId={scope.id} />
+            <div className={rowIndent}>
+              <CappedRows rows={scope.directRows} kind="recent" ctx={ctx} scopeId={scope.id} />
+            </div>
           )}
-          {scope.subLayers.map((sub) => (
-            <SubLayerSection
-              key={sub.id}
-              sub={sub}
-              scopeId={scope.id}
-              open={isOpen(sub.id, soloSub)}
+          {scope.children.map((child) => (
+            <ScopeSection
+              key={child.id}
+              scope={child}
+              parentName={scope.name}
+              autoExpand={soloChild}
+              isOpen={isOpen}
               onToggle={onToggle}
               ctx={ctx}
+              onArchiveScope={onArchiveScope}
             />
           ))}
         </div>

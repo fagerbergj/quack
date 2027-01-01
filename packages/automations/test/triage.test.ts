@@ -15,24 +15,24 @@ afterEach(() => h.cleanup());
 
 test('deriveDeterministicTriage derives labels and deliverables from session keys and events', () => {
   assert.deepEqual(deriveDeterministicTriage({ sessionKey: 'github:acme/Quack#42' }), {
-    labels: [{ path: 'quack/reviews', source: 'rule', rule: 'session key (github PR review)' }],
+    labels: [{ path: 'github/quack/reviews', source: 'rule', rule: 'session key (github PR review)' }],
     deliverables: [{ kind: 'github.pr', ref: 'acme/Quack#42', url: 'https://github.com/acme/Quack/pull/42', status: 'open' }],
   });
 
   assert.deepEqual(deriveDeterministicTriage({ sessionKey: 'impl:acme/lintdec#7' }), {
-    labels: [{ path: 'lintdec/issues', source: 'rule', rule: 'session key (issue implementation)' }],
+    labels: [{ path: 'github/lintdec/issues', source: 'rule', rule: 'session key (issue implementation)' }],
     deliverables: [{ kind: 'github.issue', ref: 'acme/lintdec#7', url: 'https://github.com/acme/lintdec/issues/7', status: 'open' }],
   });
 
   for (const prefix of ['test-audit', 'doc-audit', 'code-hygiene', 'maint']) {
     assert.deepEqual(deriveDeterministicTriage({ sessionKey: `${prefix}:acme/quack` }), {
-      labels: [{ path: 'quack/routines', source: 'rule', rule: 'session key (repo routine)' }],
+      labels: [{ path: 'github/quack/routines', source: 'rule', rule: 'session key (repo routine)' }],
       deliverables: [],
     }, prefix);
   }
 
   assert.deepEqual(deriveDeterministicTriage({ sessionKey: 'mockups:landing' }).labels.map((l) => l.path), ['mockups']);
-  assert.deepEqual(deriveDeterministicTriage({ sessionKey: 'mockups:acme/quack:inbox' }).labels.map((l) => l.path), ['quack/mockups']);
+  assert.deepEqual(deriveDeterministicTriage({ sessionKey: 'mockups:acme/quack:inbox' }).labels.map((l) => l.path), ['mockups/quack']);
   assert.deepEqual(deriveDeterministicTriage({ sessionKey: 'homelab:alerts:disk' }).labels.map((l) => l.path), ['homelab']);
   assert.deepEqual(deriveDeterministicTriage({ sessionKey: 'homelab:updates' }).labels.map((l) => l.path), ['homelab/routines']);
   for (const prefix of ['briefing', 'inbox', 'news', 'watch']) {
@@ -47,7 +47,7 @@ test('deriveDeterministicTriage derives labels and deliverables from session key
     event: { type: 'github.pr.opened', data: { fullRepo: 'acme/quack', number: 99, url: 'https://github.com/acme/quack/pull/99' } },
   });
   assert.deepEqual(prEv, {
-    labels: [{ path: 'quack/prs', source: 'rule', rule: 'event (github PR)' }],
+    labels: [{ path: 'github/quack/prs', source: 'rule', rule: 'event (github PR)' }],
     deliverables: [{ kind: 'github.pr', ref: 'acme/quack#99', url: 'https://github.com/acme/quack/pull/99', status: 'open' }],
   });
 
@@ -55,7 +55,7 @@ test('deriveDeterministicTriage derives labels and deliverables from session key
     sessionKey: 'dependabot-alert:acme/quack#5',
     event: { type: 'github.dependabot_alert.created', data: { fullRepo: 'acme/quack', number: 5, url: 'https://github.com/acme/quack/security/dependabot/5' } },
   });
-  assert.deepEqual(alertEv.labels.map((l) => l.path), ['quack/issues']);
+  assert.deepEqual(alertEv.labels.map((l) => l.path), ['github/quack/issues']);
   assert.deepEqual(alertEv.deliverables, [{ kind: 'dependabot.alert', ref: 'acme/quack#5', url: 'https://github.com/acme/quack/security/dependabot/5', status: 'open' }]);
 });
 
@@ -103,6 +103,49 @@ test('mergeLabels preserves user/locked labels and never re-adds dismissed label
     deriveDeterministicTriage({ sessionKey: 'briefing:daily' }).labels,
   );
   assert.deepEqual(userKept.labels.map((l) => l.path), ['routines/briefing', 'briefing/routines']);
+
+  // Supersedes legacy rule-added <repo>/{prs,issues,reviews,routines} and <repo>/mockups when migrating to github/<repo>/* and mockups/<repo>.
+  for (const [legacyPath, sessionKey, expectedPath] of [
+    ['quack/reviews', 'github:acme/quack#1', 'github/quack/reviews'],
+    ['quack/issues', 'impl:acme/quack#2', 'github/quack/issues'],
+    ['quack/routines', 'test-audit:acme/quack', 'github/quack/routines'],
+    ['quack/mockups', 'mockups:acme/quack:inbox', 'mockups/quack'],
+  ] as const) {
+    const migrated = mergeLabels(
+      [{ path: legacyPath, source: 'rule', rule: 'legacy' }],
+      deriveDeterministicTriage({ sessionKey }).labels,
+    );
+    assert.equal(migrated.changed, true, legacyPath);
+    assert.deepEqual(migrated.labels.map((l) => l.path), [expectedPath], legacyPath);
+  }
+
+  const migratedPr = mergeLabels(
+    [{ path: 'quack/prs', source: 'rule', rule: 'legacy' }],
+    [{ path: 'github/quack/prs', source: 'rule', rule: 'event (github PR)' }],
+  );
+  assert.equal(migratedPr.changed, true);
+  assert.deepEqual(migratedPr.labels.map((l) => l.path), ['github/quack/prs']);
+
+  // User-owned or locked legacy labels are preserved during github/* migration; dismissed new labels do not drop legacy labels.
+  const userLegacy = mergeLabels(
+    [
+      { path: 'quack/reviews', source: 'user', locked: true },
+      { path: 'quack/issues', source: 'rule', locked: true },
+    ],
+    [
+      { path: 'github/quack/reviews', source: 'rule', rule: 'key' },
+      { path: 'github/quack/issues', source: 'rule', rule: 'key' },
+    ],
+  );
+  assert.deepEqual(userLegacy.labels.map((l) => l.path), ['quack/reviews', 'quack/issues', 'github/quack/reviews', 'github/quack/issues']);
+
+  const dismissedNew = mergeLabels(
+    [{ path: 'quack/reviews', source: 'rule', rule: 'legacy' }],
+    [{ path: 'github/quack/reviews', source: 'rule', rule: 'key' }],
+    ['github/quack/reviews'],
+  );
+  assert.equal(dismissedNew.changed, false);
+  assert.deepEqual(dismissedNew.labels.map((l) => l.path), ['quack/reviews']);
 });
 
 test('EXTENSION_NAMESPACES stays in parity with web sessionTree fallback', () => {
@@ -142,10 +185,10 @@ test('mergeDeliverables deduplicates by kind+ref without downgrading resolved st
 });
 
 test('isRoutineLabelPath matches any path containing a routines segment', () => {
-  for (const p of ['routines', 'routines/briefing', 'quack/routines', 'quack/routines/daily', 'a/routines/b/c']) {
+  for (const p of ['routines', 'routines/briefing', 'quack/routines', 'github/quack/routines', 'quack/routines/daily', 'a/routines/b/c']) {
     assert.equal(isRoutineLabelPath(p), true, p);
   }
-  for (const p of ['quack/prs', 'my-routines', 'routines2/daily', 'quack/routine']) {
+  for (const p of ['quack/prs', 'github/quack/prs', 'my-routines', 'routines2/daily', 'quack/routine']) {
     assert.equal(isRoutineLabelPath(p), false, p);
   }
 });
@@ -153,13 +196,13 @@ test('isRoutineLabelPath matches any path containing a routines segment', () => 
 test('session.created and artifact.delivered trigger deterministic auto-triage while respecting user/dismissed labels', async () => {
   const mock = makeMockDistributor([
     { key: 'github:acme/quack#12', state: 'idle', pinned: false, pendingAsks: 0, lastActivity: '2026-12-10T00:00:00Z' },
-    { key: 'impl:acme/quack#9', state: 'idle', pinned: false, pendingAsks: 0, lastActivity: '2026-12-10T00:00:00Z', dismissedLabels: ['quack/issues'] },
+    { key: 'impl:acme/quack#9', state: 'idle', pinned: false, pendingAsks: 0, lastActivity: '2026-12-10T00:00:00Z', dismissedLabels: ['github/quack/issues'] },
     { key: 'work:pr', state: 'idle', pinned: false, pendingAsks: 0, lastActivity: '2026-12-10T00:00:00Z' },
   ]);
   const { svc, api } = h.start({ fetch: mock.doFetch });
 
   await svc.dispatchEvent('github:acme/quack#12', ev('session.created', { agent: 'quack', createdAt: 1000 }, { id: 'c1' }));
-  assert.deepEqual(mock.map.get('github:acme/quack#12')?.labels, [{ path: 'quack/reviews', source: 'rule', rule: 'session key (github PR review)' }]);
+  assert.deepEqual(mock.map.get('github:acme/quack#12')?.labels, [{ path: 'github/quack/reviews', source: 'rule', rule: 'session key (github PR review)' }]);
   assert.deepEqual(mock.map.get('github:acme/quack#12')?.expectedDeliverables, [
     { kind: 'github.pr', ref: 'acme/quack#12', url: 'https://github.com/acme/quack/pull/12', status: 'open' },
   ]);
@@ -169,7 +212,7 @@ test('session.created and artifact.delivered trigger deterministic auto-triage w
   assert.equal(mock.map.get('impl:acme/quack#9')?.expectedDeliverables?.[0]?.ref, 'acme/quack#9');
 
   await svc.dispatchEvent('work:pr', ev('artifact.delivered', { kind: 'github.pr', version: 1, where: 'github', link: 'https://github.com/acme/quack/pull/55', at: 2000 }, { id: 'd1' }));
-  assert.deepEqual(mock.map.get('work:pr')?.labels, [{ path: 'quack/prs', source: 'rule', rule: 'artifact delivered (github PR)' }]);
+  assert.deepEqual(mock.map.get('work:pr')?.labels, [{ path: 'github/quack/prs', source: 'rule', rule: 'artifact delivered (github PR)' }]);
   assert.deepEqual(mock.map.get('work:pr')?.expectedDeliverables, [
     { kind: 'github.pr', ref: 'acme/quack#55', url: 'https://github.com/acme/quack/pull/55', status: 'open' },
   ]);
@@ -181,9 +224,9 @@ test('session.created and artifact.delivered trigger deterministic auto-triage w
   await svc.dispatchEvent('', ev('github.pr.synchronize', { fullRepo: 'acme/quack', number: 55, url: 'https://github.com/acme/quack/pull/55' }, { id: 'sync-55' }));
   await svc.dispatchEvent('', ev('github.issue.opened', { fullRepo: 'acme/quack', number: 9, url: 'https://github.com/acme/quack/issues/9' }, { id: 'open-9' }));
   await svc.dispatchEvent('', ev('github.dependabot_alert.created', { fullRepo: 'acme/quack', number: 7, linkKey: 'alert:acme/quack#7', url: 'https://github.com/acme/quack/security/dependabot/7' }, { id: 'alert-7' }));
-  assert.deepEqual(mock.map.get('dependabot-alert:acme/quack#7')?.labels, [{ path: 'quack/issues', source: 'rule', rule: 'session key (dependabot alert)' }]);
+  assert.deepEqual(mock.map.get('dependabot-alert:acme/quack#7')?.labels, [{ path: 'github/quack/issues', source: 'rule', rule: 'session key (dependabot alert)' }]);
   assert.equal(mock.map.get('dependabot-alert:acme/quack#7')?.expectedDeliverables?.[0]?.ref, 'acme/quack#7');
-  assert.deepEqual(mock.map.get('sec:linked-7')?.labels, [{ path: 'quack/issues', source: 'rule', rule: 'event (dependabot alert)' }]);
+  assert.deepEqual(mock.map.get('sec:linked-7')?.labels, [{ path: 'github/quack/issues', source: 'rule', rule: 'event (dependabot alert)' }]);
   assert.equal(mock.map.get('sec:linked-7')?.expectedDeliverables?.[0]?.ref, 'acme/quack#7');
 });
 
