@@ -1,10 +1,9 @@
-import { lazy } from 'react';
-import { BLUE, plain, type Extension } from '../../extension.ts';
+import { BLUE, lazyPick, plain, type Extension } from '../../extension.ts';
 import { documentTree, stateCounts } from './api.ts';
 import { transcriptCard } from './TranscriptCard.tsx';
 import { useLoad } from '../../useLoad.ts';
 
-const Remarkable = lazy(() => import('./Remarkable.tsx').then((m) => ({ default: m.Remarkable })));
+const Remarkable = lazyPick(() => import('./Remarkable.tsx'), 'Remarkable');
 
 // No line while loading, or when the service is not registered; the tile still opens the page, which says why.
 function useStatus() {

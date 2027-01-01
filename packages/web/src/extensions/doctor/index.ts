@@ -1,9 +1,9 @@
-import { createElement, lazy, Suspense } from 'react';
+import { createElement, Suspense } from 'react';
 import { lazyPick, plain, type Extension } from '../../extension.ts';
 import { useLoad } from '../../useLoad.ts';
 import { getDoctorStatus, parseDoctorReport } from './api.ts';
 
-const DoctorPage = lazy(() => import('./DoctorPage.tsx').then((m) => ({ default: m.DoctorPage })));
+const DoctorPage = lazyPick(() => import('./DoctorPage.tsx'), 'DoctorPage');
 const DoctorCard = lazyPick(() => import('./DoctorCard.tsx'), 'DoctorCard');
 
 const ICON = 'M4.5 12h3l2-6 4 12 2-6h4';

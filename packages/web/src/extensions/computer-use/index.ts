@@ -1,9 +1,9 @@
-import { createElement, lazy, Suspense } from 'react';
+import { createElement, Suspense } from 'react';
 import { lazyPick, plain, textArg, type Extension } from '../../extension.ts';
 import { useLoad } from '../../useLoad.ts';
 import { getComputerUseOverview, parsePlaytestReport } from './api.ts';
 
-const ComputerUsePage = lazy(() => import('./ComputerUsePage.tsx').then((m) => ({ default: m.ComputerUsePage })));
+const ComputerUsePage = lazyPick(() => import('./ComputerUsePage.tsx'), 'ComputerUsePage');
 const PlaytestReportCard = lazyPick(() => import('./PlaytestReportCard.tsx'), 'PlaytestReportCard');
 
 export const COMPUTER_USE_ICON_PATH = 'M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5Zm5 16h8m-4-4v4';

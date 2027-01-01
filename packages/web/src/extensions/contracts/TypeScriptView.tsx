@@ -1,4 +1,5 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
+import { lazyPick } from '../../extension.ts';
 import { unplaced } from './Info.tsx';
 import { download, Header, type ViewProps } from './RestView.tsx';
 import { Changes, MoreAbout, Purpose } from './Review.tsx';
@@ -6,7 +7,7 @@ import type { Model } from './spec.ts';
 
 // The parser and the diagram layout load only when a TypeScript contract opens, side by side rather than one after the other.
 const loadCode = () => import('./CodeContract.tsx');
-const CodeContract = lazy(() => loadCode().then((m) => ({ default: m.CodeContract })));
+const CodeContract = lazyPick(loadCode, 'CodeContract');
 
 // One parse per source: the view and the comparison read the same versions. Bounded, since a session can hold dozens.
 const parsed = new Map<string, Model>();
