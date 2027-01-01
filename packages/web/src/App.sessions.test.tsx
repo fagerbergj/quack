@@ -453,7 +453,7 @@ test('the header shows the cost with tokens on hover when the model is priced, a
   expect(screen.queryByText(/\$/)).toBeNull();
 });
 
-test('session rows show their spend from the cost in micros: dollars when priced, tokens when not, nothing when idle', async () => {
+test('session rows omit inline spend while the session header still shows dollars/tokens from micros', async () => {
   const tokens = (input: number) => ({ input, output: 0, cacheRead: 0, cacheWrite: 0 });
   const usd = (amountMicros: string) => ({ currencyCode: 'USD', amountMicros });
   routes['GET /sessions'] = { sessions: [sess('gh:1', { title: 'Priced', cost: usd('420000'), tokens: tokens(9000) }), sess('gh:2', { title: 'Unpriced', cost: usd('0'), tokens: tokens(12000) }), sess('gh:3', { title: 'Fresh', cost: usd('0'), tokens: tokens(0) })] };
@@ -461,8 +461,8 @@ test('session rows show their spend from the cost in micros: dollars when priced
   await expandScope('Other');
   const row = (name: RegExp) => screen.getByRole('link', { name }).parentElement!;
   await screen.findByRole('link', { name: /Priced/ });
-  expect(row(/Priced/)).toHaveTextContent('$0.42');
-  expect(row(/Unpriced/)).toHaveTextContent('12k tokens');
+  expect(row(/Priced/)).not.toHaveTextContent(/tokens|\$/);
+  expect(row(/Unpriced/)).not.toHaveTextContent(/tokens|\$/);
   expect(row(/Fresh/)).not.toHaveTextContent(/tokens|\$/);
 });
 
