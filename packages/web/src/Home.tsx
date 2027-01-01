@@ -15,7 +15,6 @@ import { Pond } from './Pond.tsx';
 import { age, group, pendingInput, type Row } from './sessions.ts';
 import { IconTile } from './ui/index.ts';
 import { appendTranscript, useVoiceInput, VoiceNotice } from './VoiceInput.tsx';
-import { Waiting } from './Waiting.tsx';
 
 const HOME_AGENT = 'quack';
 export const HOME_KEY = 'home:main';
@@ -91,16 +90,13 @@ function Ask({ failed, hasHome }: { failed: boolean; hasHome: boolean }) {
   );
 }
 
-function SessionCardLink({ href, title, heading, subtitle, ts, now, leading }: {
-  href: string; title?: string; heading: string; subtitle?: ReactNode; ts: string; now: number; leading: ReactNode;
+function SessionCardLink({ href, title, heading, ts, now, leading }: {
+  href: string; title?: string; heading: string; ts: string; now: number; leading: ReactNode;
 }) {
   return (
     <a href={href} title={title} className="focus-ring flex min-h-14 items-center gap-3 rounded-[22px] border border-line bg-surface px-4 py-3 text-ink no-underline shadow-card transition hover:bg-soft">
       {leading}
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="truncate text-[14.5px] font-semibold">{heading}</span>
-        {subtitle && <span className="truncate text-[12.5px] text-muted">{subtitle}</span>}
-      </span>
+      <span className="min-w-0 flex-1 truncate text-[14.5px] font-semibold">{heading}</span>
       <time dateTime={ts} className="flex-none whitespace-nowrap text-xs tabular-nums text-muted">{age(ts, now)}</time>
       <span aria-hidden="true" className="text-muted">›</span>
     </a>
@@ -110,14 +106,12 @@ function SessionCardLink({ href, title, heading, subtitle, ts, now, leading }: {
 export function Home({ rows, error, now, reload }: { rows: Row[] | undefined; error: string; now: number; reload: () => void }) {
   const g = group(rows ?? []);
   const homeRow = rows?.find((r) => r.key === HOME_KEY);
-  const homeLook = homeRow && look(homeRow);
   return (
     <div className="mx-auto flex w-full max-w-[640px] flex-col gap-5 px-4 py-6 lg:py-12">
       <Ask failed={g.needs.some((r) => r.failures.length > 0)} hasHome={Boolean(homeRow)} />
-      {homeRow && homeLook && (
+      {homeRow && (
         <SessionCardLink
           href={`#/s/${encodeURIComponent(HOME_KEY)}`} heading="Home conversation"
-          subtitle={homeLook.wait ? <Waiting w={homeLook.wait} /> : homeLook.line}
           ts={homeRow.lastActivity ?? homeRow.createdAt} now={now}
           leading={(
             <IconTile tone={homeRow.state === 'running' ? 'accent' : 'neutral'} aria-hidden="true">
@@ -140,8 +134,8 @@ export function Home({ rows, error, now, reload }: { rows: Row[] | undefined; er
             const l = look(r);
             return (
               <SessionCardLink
-                key={r.key} href={`#/s/${encodeURIComponent(r.key)}`} title={l.label} heading={titleOf(r)}
-                subtitle={l.wait ? <Waiting w={l.wait} /> : (l.line || l.label)} ts={r.createdAt} now={now}
+                key={r.key} href={`#/s/${encodeURIComponent(r.key)}`} title={l.label || undefined} heading={titleOf(r)}
+                ts={r.createdAt} now={now}
                 leading={<span aria-hidden="true" className={`size-2 flex-none rounded-full ${r.waiting ? 'bg-line-strong' : 'bg-accent-ink'}`} />}
               />
             );
