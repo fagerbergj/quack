@@ -19,7 +19,7 @@ const TICKET_URL_MAX = 500;
 
 const STANDING_PREFIXES = [
   'home:', 'briefing:', 'inbox:', 'news:', 'watch:', 'homelab:updates',
-  'test-audit:', 'doc-audit:', 'code-hygiene:', 'maint:',
+  'test-audit:', 'doc-audit:', 'code-hygiene:', 'dep-adopt:', 'maint:',
 ] as const;
 
 const EPHEMERAL_PREFIXES = ['github:', 'dependabot-alert:', 'sleeper:', 'homelab:alerts:', 'sentry:'] as const;

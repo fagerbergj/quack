@@ -655,17 +655,24 @@ test('checkoutIssue preserves uncommitted edits and untracked files on re-checko
   }
 });
 
-test('loadSkillsDir loads test-audit, doc-audit, and code-hygiene cleanly with valid frontmatter and real GitHub tools', () => {
+test('loadSkillsDir loads test-audit, doc-audit, code-hygiene, and dep-upgrade-adopt cleanly with valid frontmatter and real GitHub tools', () => {
   const skillsDir = fileURLToPath(new URL('../../../skills', import.meta.url));
   const skills = loadSkillsDir(skillsDir);
   const ghToolNames = new Set(
     githubSessionExtensions({ serviceUrl: 'http://127.0.0.1:1', serviceToken: 'tok' })
       .flatMap((e) => (e.tools ?? []).map((t) => t.name)),
   );
-  for (const skillName of ['test-audit', 'doc-audit', 'code-hygiene']) {
+  const expectedTools: Record<string, string[]> = {
+    'test-audit': ['list_repos', 'checkout_repo', 'checkout_task', 'deliver', 'subagent'],
+    'doc-audit': ['list_repos', 'checkout_repo', 'checkout_task', 'deliver', 'subagent'],
+    'code-hygiene': ['list_repos', 'checkout_repo', 'checkout_task', 'deliver', 'subagent'],
+    'dep-upgrade-adopt': ['list_repos', 'checkout_repo', 'checkout_task', 'deliver', 'web_search', 'web_fetch', 'browser_fetch'],
+  };
+  for (const [skillName, tools] of Object.entries(expectedTools)) {
     const skill = skills.find((s) => s.name === skillName);
     assert.ok(skill, `expected skills/${skillName}/SKILL.md to load`);
-    assert.deepEqual(skill.tools, ['list_repos', 'checkout_repo', 'checkout_task', 'deliver', 'subagent']);
+    assert.ok(skill.description.length > 0, `expected skills/${skillName}/SKILL.md to have a description`);
+    assert.deepEqual(skill.tools, tools);
     for (const toolName of ['list_repos', 'checkout_repo', 'checkout_task', 'deliver']) {
       assert.ok(ghToolNames.has(toolName), `expected github session extension to register ${toolName}`);
     }

@@ -30,7 +30,7 @@ export type SessionTree = {
   allLabels: string[];
 };
 
-const REPO_ROUTINE_PREFIXES = ['test-audit:', 'doc-audit:', 'code-hygiene:', 'maint:'] as const;
+const REPO_ROUTINE_PREFIXES = ['test-audit:', 'doc-audit:', 'code-hygiene:', 'dep-adopt:', 'maint:'] as const;
 const ROUTINE_EXTENSION_PREFIXES = new Set(['briefing', 'inbox', 'news', 'watch']);
 const EXTENSION_NAMESPACES = new Set([
   'automations', 'briefing', 'browser', 'contracts', 'doctor', 'eval',
@@ -38,7 +38,7 @@ const EXTENSION_NAMESPACES = new Set([
   'remarkable', 'research', 'sentry', 'sleeper', 'watch',
 ]);
 const STANDING_PREFIXES = ['home:', 'briefing:', 'inbox:', 'news:', 'watch:', 'homelab:updates', ...REPO_ROUTINE_PREFIXES] as const;
-const REPO_KEY_RE = /^(?:github|impl|test-audit|doc-audit|code-hygiene|maint|dependabot-alert):([^/\s#:]+\/[^/\s#:]+)(?:[#:]|$)/;
+const REPO_KEY_RE = /^(?:github|impl|test-audit|doc-audit|code-hygiene|dep-adopt|maint|dependabot-alert):([^/\s#:]+\/[^/\s#:]+)(?:[#:]|$)/;
 const MOCKUP_REPO_RE = /^mockups:([^/\s:]+)\/([^/\s:]+)/;
 const SENTRY_PROJECT_RE = /^sentry:([^#:/]+)#/i;
 const LABEL_SEGMENT_RE = /^[a-z0-9._-]+(?:\/[a-z0-9._-]+)*$/;
