@@ -166,8 +166,9 @@ test('the app serves its players dump from its day-long copy, and a session clie
   assert.equal(sessionClient(), client, 'one client, and one cache, per session process');
 });
 
-test('sessionClient and trendsFromEnv load without a primed session endpoint for offline pinned-facts evals', async () => {
+test('sessionClient and trendsFromEnv load without a primed session endpoint for offline pinned-facts evals', async (t) => {
   primeSessionEndpoint(undefined);
+  t.after(() => primeSessionEndpoint(undefined));
   const client = sessionClient({ QUACK_SLEEPER_FACTS_FILE: '/tmp/facts.json' });
   const wf = trendsFromEnv({ QUACK_SLEEPER_FACTS_FILE: '/tmp/facts.json' });
   assert.equal(wf.name, 'sleeper.trends');

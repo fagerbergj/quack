@@ -127,7 +127,7 @@ export function CommentButton({ target }: { target: Target }) {
   );
 }
 
-/** The diagram strip's own Comment button, always shown: the strip is what a tap on a box opens. */
+/** The diagram strip's own Comment button, shown whenever commenting is allowed on the target. */
 export function StripComment({ target }: { target: Target }) {
   const { canComment, byKey, open } = useComments();
   const n = byKey.get(anchorKey(target.anchor))?.length ?? 0;

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { after, test } from 'node:test';
+import { after, before, test } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { createModels, createProvider, envApiKeyAuth, fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseStep } from '@earendil-works/pi-ai';
 import { typesafeSystemOneApi } from '@earendil-works/pi-ai/api/typesafe-system-one.lazy';
@@ -13,6 +13,12 @@ import { check, feedback, progressOf, report, score, settled, undecidedMessage, 
 
 const dirs = tempDirs();
 const servers: Array<() => Promise<void>> = [];
+const prevClefKey = process.env.QUACK_CLEF_KEY;
+before(() => { process.env.QUACK_CLEF_KEY = 'none'; });
+after(() => {
+  if (prevClefKey === undefined) delete process.env.QUACK_CLEF_KEY;
+  else process.env.QUACK_CLEF_KEY = prevClefKey;
+});
 after(async () => {
   await Promise.all(servers.map((close) => close()));
   dirs.cleanup();
@@ -110,7 +116,6 @@ const tool = (name: string, args: Record<string, string>) => fauxAssistantMessag
 const yes = fauxAssistantMessage('{"choice": "yes", "confidence": 0.9, "reason": "it explains the risk"}');
 
 test('a failed gate sends the version back without asking a model; on the next, Clef answers confident checks and an uncertain one escalates', async () => {
-  process.env.QUACK_CLEF_KEY = 'none';
   clefCalls.length = 0;
   // Clef is unsure whether f2 says why (0.5); everything else it answers confidently, preference_only at exactly the 0.2 edge.
   const baseUrl = await fakeClef((q, unit) => (q.includes('say why') && unit === 'f2' ? 0.5 : q.includes('only on preference') ? 0.2 : 0.95));
