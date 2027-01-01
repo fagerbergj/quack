@@ -76,6 +76,41 @@ test('an interrupted row says why in its tooltip and to screen readers, and a so
   expect(within(other).getByRole('button', { name: /^Other\b/ })).toHaveAttribute('aria-expanded', 'false');
 });
 
+test('a sole Layer 2 sub-layer auto-expands, collapses on click, and stays collapsed after Collapse all scopes', async () => {
+  routes['GET /sessions'] = {
+    sessions: [
+      sess('ui:pr1', {
+        title: 'Solo PR work',
+        labels: [{ path: 'quack/prs', source: 'rule' }],
+        lastActivity: '2026-12-31T19:00:00.000Z',
+      }),
+    ],
+  };
+  stubViewport(false);
+  location.hash = '#/sessions';
+  render(<App />);
+  const quack = await screen.findByRole('region', { name: 'quack' });
+  expect(within(quack).getByRole('button', { name: /^quack\b/ })).toHaveAttribute('aria-expanded', 'true');
+  const prSub = within(quack).getByRole('region', { name: 'Pull requests in quack' });
+  const prBtn = within(prSub).getByRole('button', { name: /^Pull requests\b/ });
+  expect(prBtn).toHaveAttribute('aria-expanded', 'true');
+  expect(within(prSub).getByRole('link', { name: /Solo PR work/ })).toBeInTheDocument();
+
+  await userEvent.click(prBtn);
+  expect(prBtn).toHaveAttribute('aria-expanded', 'false');
+  expect(within(prSub).queryByRole('link', { name: /Solo PR work/ })).toBeNull();
+
+  await userEvent.click(prBtn);
+  expect(prBtn).toHaveAttribute('aria-expanded', 'true');
+
+  await userEvent.click(screen.getByRole('button', { name: 'Sort: Activity' }));
+  await userEvent.click(screen.getByRole('menuitem', { name: 'Collapse all scopes' }));
+  expect(within(quack).getByRole('button', { name: /^quack\b/ })).toHaveAttribute('aria-expanded', 'false');
+  // Re-opening quack keeps Pull requests collapsed because Collapse all recorded it.
+  await userEvent.click(within(quack).getByRole('button', { name: /^quack\b/ }));
+  expect(within(quack).getByRole('button', { name: /^Pull requests\b/ })).toHaveAttribute('aria-expanded', 'false');
+});
+
 test('Tree mode collapses scopes by default, persists expansion, duplicates multi-label sessions, sorts cleanly, and has zero snooze/middot UI', async () => {
   routes['GET /sessions'] = {
     sessions: [

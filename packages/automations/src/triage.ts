@@ -15,7 +15,8 @@ const ALERT_KEY_RE = /^dependabot-alert:([^/\s#]+)\/([^/\s#]+)#(\d+)$/;
 const REPO_ROUTINE_RE = /^(?:test-audit|doc-audit|code-hygiene|maint):([^/\s:]+)\/([^/\s:]+)/;
 const MOCKUP_REPO_RE = /^mockups:([^/\s:]+)\/([^/\s:]+)/;
 const ROUTINE_PREFIX_RE = /^(briefing|inbox|news|watch):/;
-const EXTENSION_NAMESPACES = new Set([
+const LEGACY_ROUTINE_RE = /^(briefing|inbox|news|watch)\/routines$/;
+export const EXTENSION_NAMESPACES = new Set([
   'automations', 'briefing', 'browser', 'contracts', 'doctor', 'eval',
   'google', 'homelab', 'inbox', 'memory', 'mockups', 'news',
   'remarkable', 'research', 'sleeper', 'watch',
@@ -133,6 +134,39 @@ export function deriveDeterministicTriage(input: TriageInput): DerivedTriage {
   return { labels, deliverables };
 }
 
+function supersededRulePaths(derived: readonly TriageLabel[], dismissed: ReadonlySet<string>): Set<string> {
+  const out = new Set<string>();
+  for (const d of derived) {
+    if (d.source !== 'rule') continue;
+    const path = normalizeLabelPath(d.path);
+    if (!path || dismissed.has(path)) continue;
+    const m = LEGACY_ROUTINE_RE.exec(path);
+    if (m) out.add(`routines/${m[1]}`);
+    else if (path === 'homelab/routines') out.add('homelab');
+  }
+  return out;
+}
+
+function copyExistingLabels(
+  existing: readonly TriageLabel[] | undefined,
+  superseded: ReadonlySet<string>,
+): { out: TriageLabel[]; byPath: Map<string, number>; changed: boolean } {
+  const out: TriageLabel[] = [];
+  const byPath = new Map<string, number>();
+  let changed = false;
+  for (const item of existing ?? []) {
+    const path = normalizeLabelPath(item.path);
+    if (!path || byPath.has(path)) continue;
+    if (superseded.has(path) && item.source !== 'user' && item.locked !== true) {
+      changed = true;
+      continue;
+    }
+    byPath.set(path, out.length);
+    out.push({ ...item, path });
+  }
+  return { out, byPath, changed };
+}
+
 /** Merges derived labels without overwriting user/locked labels or re-adding dismissed labels. */
 export function mergeLabels(
   existing: readonly TriageLabel[] | undefined,
@@ -140,15 +174,8 @@ export function mergeLabels(
   dismissed?: readonly string[],
 ): { labels: TriageLabel[]; changed: boolean } {
   const dismissedSet = new Set((dismissed ?? []).map((p) => normalizeLabelPath(p)).filter((p): p is string => Boolean(p)));
-  const out: TriageLabel[] = [];
-  const byPath = new Map<string, number>();
-  for (const item of existing ?? []) {
-    const path = normalizeLabelPath(item.path);
-    if (!path || byPath.has(path)) continue;
-    byPath.set(path, out.length);
-    out.push({ ...item, path });
-  }
-  let changed = false;
+  const { out, byPath, changed: initialChanged } = copyExistingLabels(existing, supersededRulePaths(derived, dismissedSet));
+  let changed = initialChanged;
   for (const d of derived) {
     const path = normalizeLabelPath(d.path);
     if (!path || dismissedSet.has(path)) continue;

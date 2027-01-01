@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, test } from 'node:test';
 import { manifest } from '../src/manifest.ts';
 import { settingsProblems } from '../src/settings.ts';
-import { deriveDeterministicTriage, isRoutineLabelPath, mergeDeliverables, mergeLabels } from '../src/triage.ts';
+import { deriveDeterministicTriage, EXTENSION_NAMESPACES, isRoutineLabelPath, mergeDeliverables, mergeLabels } from '../src/triage.ts';
 import {
   createAutomationsHarness, ev, makeMockSessionDistributor as makeMockDistributor,
   type MockDeliverable, type MockLabel,
@@ -80,6 +82,35 @@ test('mergeLabels preserves user/locked labels and never re-adds dismissed label
 
   const second = mergeLabels(merged.labels, derived, ['homelab']);
   assert.equal(second.changed, false);
+
+  // Supersedes legacy rule-added routines/<ns> and homelab when migrating to <ns>/routines, while sparing user/locked labels.
+  const migratedRoutine = mergeLabels(
+    [{ path: 'routines/briefing', source: 'rule', rule: 'session key (routine)' }],
+    deriveDeterministicTriage({ sessionKey: 'briefing:daily' }).labels,
+  );
+  assert.equal(migratedRoutine.changed, true);
+  assert.deepEqual(migratedRoutine.labels.map((l) => l.path), ['briefing/routines']);
+
+  const migratedHomelab = mergeLabels(
+    [{ path: 'homelab', source: 'rule', rule: 'session key (homelab)' }],
+    deriveDeterministicTriage({ sessionKey: 'homelab:updates' }).labels,
+  );
+  assert.equal(migratedHomelab.changed, true);
+  assert.deepEqual(migratedHomelab.labels.map((l) => l.path), ['homelab/routines']);
+
+  const userKept = mergeLabels(
+    [{ path: 'routines/briefing', source: 'user', locked: true }],
+    deriveDeterministicTriage({ sessionKey: 'briefing:daily' }).labels,
+  );
+  assert.deepEqual(userKept.labels.map((l) => l.path), ['routines/briefing', 'briefing/routines']);
+});
+
+test('EXTENSION_NAMESPACES stays in parity with web sessionTree fallback', () => {
+  const webSource = readFileSync(resolve(import.meta.dirname, '../../web/src/sessionTree.ts'), 'utf8');
+  const match = /const EXTENSION_NAMESPACES = new Set\(\[([\s\S]*?)\]\);/.exec(webSource);
+  assert.ok(match, 'expected EXTENSION_NAMESPACES in packages/web/src/sessionTree.ts');
+  const webNamespaces = [...match[1]!.matchAll(/'([^']+)'/g)].map((m) => m[1]).sort();
+  assert.deepEqual(webNamespaces, [...EXTENSION_NAMESPACES].sort());
 });
 
 test('mergeDeliverables deduplicates by kind+ref without downgrading resolved status and upgrades legacy bare entries in place', () => {
