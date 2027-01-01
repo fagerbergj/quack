@@ -73,6 +73,10 @@
 
 /* Free-text fields grow with what you type and stop at their own max height, so a multi-line message stays all visible. */
 .field-grow { field-sizing: content; }
+/* Keep composer pills a crisp single line while empty (even if a placeholder is wider than a narrow screen), then grow as you type. */
+.composer-grow { field-sizing: content; }
+.composer-grow:placeholder-shown { field-sizing: fixed; height: 2.5rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+@media (min-width: 1024px) { .composer-grow:placeholder-shown { height: 2.25rem; } }
 /* Show focus rings on keyboard focus or wrapped text inputs, never on pointer clicks/taps; outline survives forced-colors mode. */
 @layer components {
   .focus-ring:focus-visible,
