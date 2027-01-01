@@ -6,8 +6,11 @@ export type ComputerViewportPreset = 'desktop' | 'mobile';
 export type PlaytestVerdict = 'pass' | 'issues_found' | 'broken';
 export type PlaytestBugSeverity = 'critical' | 'major' | 'minor' | 'cosmetic';
 
+export type ComputerDriverKind = 'browser' | 'android';
+
 export type ComputerSessionSummary = {
   id: string;
+  driver?: ComputerDriverKind;
   url: string;
   title?: string;
   width: number;
@@ -31,6 +34,14 @@ export type ComputerHealth = {
   maxSessions: number;
 };
 
+export type ComputerDriverStatus = {
+  kind: ComputerDriverKind;
+  reachable: boolean;
+  error?: string;
+  health?: ComputerHealth;
+  maxSessions: number;
+};
+
 export type ComputerOverview =
   | { configured: false; driver: string; message: string }
   | {
@@ -39,6 +50,7 @@ export type ComputerOverview =
       reachable: boolean;
       error?: string;
       health?: ComputerHealth;
+      drivers?: ComputerDriverStatus[];
       sessions: ComputerSessionSummary[];
       maxSessions: number;
       allowedHosts: string[];
@@ -101,7 +113,7 @@ export const getComputerSessionLogs = (id: string) =>
 export const stopComputerSession = (id: string) =>
   api.del<{ ok: true; closed: string }>(`/sessions/${encodeURIComponent(id)}`);
 
-export const startPlaytest = (input: { url: string; game?: string; notes?: string; preset?: ComputerViewportPreset }) =>
+export const startPlaytest = (input: { url: string; driver?: ComputerDriverKind; game?: string; notes?: string; preset?: ComputerViewportPreset }) =>
   api.post<PlaytestStartResult>('/playtest', input);
 
 export function sessionFrameUrl(id: string, opts: { grid: boolean; tick: number }): string {

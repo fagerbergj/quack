@@ -97,6 +97,7 @@ export function SessionPicker({ sessions, activeId, onSelect }: {
             className={`focus-ring inline-flex min-h-9 cursor-pointer items-center gap-2 rounded-[12px] border px-3 py-1.5 text-[13px] transition ${isSelected ? 'border-accent bg-soft font-semibold text-ink' : 'border-line bg-surface font-medium text-ink-2 hover:bg-soft hover:text-ink'}`}
           >
             <span className="font-mono">{s.id}</span>
+            {s.driver === 'android' && <Badge tone="accent">Android</Badge>}
             {width > 0 && height > 0 && <Badge tone="neutral">{`${width}×${height}`}</Badge>}
             {errs > 0 && <Badge tone="danger">{plural(errs, 'error')}</Badge>}
           </button>
@@ -150,6 +151,7 @@ export function LiveViewport({
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-mono text-[13.5px] font-semibold text-ink">{session.id}</span>
+            {session.driver === 'android' && <Badge tone="accent">Android</Badge>}
             {width > 0 && height > 0 && <Badge tone="neutral">{`${width}×${height}`}</Badge>}
             {frameError && displayedSrc && <Badge tone="warning">Reconnecting</Badge>}
             {coords && (

@@ -43,6 +43,10 @@ export type PlaywrightDriverOptions = {
   timeoutMs?: number;
 };
 
+export type HttpComputerDriverOptions = PlaywrightDriverOptions & {
+  kind: ComputerDriverKind;
+};
+
 const DEFAULT_TIMEOUT_MS = 45_000;
 const HEALTH_TIMEOUT_MS = 10_000;
 const PASSTHROUGH_STATUSES = new Set([400, 404, 409, 422, 429]);
@@ -109,15 +113,17 @@ function normalizeErrorCounts(raw: Record<string, unknown>): {
   return {};
 }
 
-function normalizeSession(raw: unknown): ComputerSessionSummary {
-  if (!isRecord(raw)) return { id: '', url: '', width: 0, height: 0 };
+function normalizeSession(raw: unknown, fallbackDriver?: ComputerDriverKind): ComputerSessionSummary {
+  if (!isRecord(raw)) return { id: '', url: '', width: 0, height: 0, ...(fallbackDriver && { driver: fallbackDriver }) };
   const vp = isRecord(raw.viewport) ? raw.viewport : undefined;
   const width = finiteNum(raw.width) ?? finiteNum(vp?.width) ?? 0;
   const height = finiteNum(raw.height) ?? finiteNum(vp?.height) ?? 0;
   const lastActivityAt = optStr(raw.lastActivityAt) ?? optStr(raw.lastActiveAt);
+  const rawDriver = raw.driver === 'browser' || raw.driver === 'android' ? raw.driver : fallbackDriver;
   return {
     ...(raw as ComputerSessionSummary),
     id: optStr(raw.id) ?? '',
+    ...(rawDriver && { driver: rawDriver }),
     url: optStr(raw.url) ?? '',
     width,
     height,
@@ -164,10 +170,10 @@ function normalizeRecentErrors(raw: unknown): ComputerRecentErrors {
   };
 }
 
-function normalizeLogs(raw: unknown): ComputerLogs {
+function normalizeLogs(raw: unknown, fallbackDriver?: ComputerDriverKind): ComputerLogs {
   const rec = isRecord(raw) ? raw : {};
   return {
-    session: normalizeSession(rec.session),
+    session: normalizeSession(rec.session, fallbackDriver),
     console: asArray(rec.console).map((e) => normalizeTimestamp<ComputerConsoleEntry>(e, { type: 'log', text: '' })),
     pageErrors: asArray(rec.pageErrors).map((e) => normalizeTimestamp<ComputerPageError>(e, { message: '' })),
     networkErrors: asArray(rec.networkErrors).map(normalizeNetworkError),
@@ -175,8 +181,9 @@ function normalizeLogs(raw: unknown): ComputerLogs {
   };
 }
 
-/** Creates a Playwright sidecar `ComputerDriver` speaking the stateful HTTP wire protocol. */
-export function createPlaywrightDriver(opts: PlaywrightDriverOptions): ComputerDriver {
+/** Creates an HTTP sidecar `ComputerDriver` (browser or android) speaking the stateful wire protocol. */
+export function createHttpComputerDriver(opts: HttpComputerDriverOptions): ComputerDriver {
+  const { kind } = opts;
   const baseUrl = opts.baseUrl.replace(/\/+$/, '');
   const doFetch = opts.fetch ?? fetch;
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -232,58 +239,107 @@ export function createPlaywrightDriver(opts: PlaywrightDriverOptions): ComputerD
   const seg = (id: string) => encodeURIComponent(id);
 
   return {
-    kind: 'browser',
+    kind,
     health: () => requestJson<ComputerHealth>('/health', 'health', { auth: false, timeout: HEALTH_TIMEOUT_MS }),
     listSessions: async () => {
       const res = await requestJson<ComputerSessionsResponse>('/sessions', 'list sessions');
-      return { ...res, sessions: asArray(res.sessions).map(normalizeSession) };
+      return { ...res, sessions: asArray(res.sessions).map((s) => normalizeSession(s, kind)) };
     },
     openSession: async (input) => {
       const res = await requestJson<ComputerOpenResult>('/sessions', 'open session', { method: 'POST', body: input });
-      return { ...res, session: normalizeSession(res.session), recentErrors: normalizeRecentErrors(res.recentErrors) };
+      return { ...res, session: normalizeSession(res.session, kind), recentErrors: normalizeRecentErrors(res.recentErrors) };
     },
     runActions: async (id, input) => {
       const res = await requestJson<ComputerActionResult>(`/sessions/${seg(id)}/action`, 'run actions', { method: 'POST', body: input });
-      return { ...res, session: normalizeSession(res.session), newErrors: normalizeRecentErrors(res.newErrors) };
+      return { ...res, session: normalizeSession(res.session, kind), newErrors: normalizeRecentErrors(res.newErrors) };
     },
     screenshot: async (id, sOpts) => {
       const res = await requestJson<ComputerScreenshotResponse>(`/sessions/${seg(id)}/screenshot${buildScreenshotQuery(sOpts, 'base64')}`, 'screenshot');
-      return { ...res, session: normalizeSession(res.session) };
+      return { ...res, session: normalizeSession(res.session, kind) };
     },
     screenshotBinary: (id, sOpts) => requestBinary(`/sessions/${seg(id)}/screenshot${buildScreenshotQuery(sOpts)}`, 'frame'),
-    getLogs: async (id) => normalizeLogs(await requestJson<ComputerLogs>(`/sessions/${seg(id)}/logs`, 'logs')),
+    getLogs: async (id) => normalizeLogs(await requestJson<ComputerLogs>(`/sessions/${seg(id)}/logs`, 'logs'), kind),
     getDomHints: async (id) => {
       const res = await requestJson<ComputerDomHintsResponse>(`/sessions/${seg(id)}/dom-hint`, 'dom hints');
-      return { ...res, session: normalizeSession(res.session) };
+      return { ...res, session: normalizeSession(res.session, kind) };
     },
     closeSession: (id) => requestJson<ComputerCloseResult>(`/sessions/${seg(id)}`, 'close session', { method: 'DELETE' }),
   };
 }
 
-/** Resolves the configured `ComputerDriver` (ready for a future `driver: 'android'` ADB driver). */
+/** Creates a Playwright Browser sidecar `ComputerDriver`. */
+export const createPlaywrightDriver = (opts: PlaywrightDriverOptions): ComputerDriver =>
+  createHttpComputerDriver({ ...opts, kind: 'browser' });
+
+/** Creates an Android (ADB) sidecar `ComputerDriver`. */
+export const createAndroidDriver = (opts: PlaywrightDriverOptions): ComputerDriver =>
+  createHttpComputerDriver({ ...opts, kind: 'android' });
+
+export type ResolvedComputerDrivers = {
+  defaultKind: ComputerDriverKind;
+  drivers: Partial<Record<ComputerDriverKind, ComputerDriver>>;
+  reasons: Partial<Record<ComputerDriverKind, string>>;
+};
+
+function resolveConfiguredUrls(
+  settings: ComputerUseSettings,
+  env: NodeJS.ProcessEnv,
+  defaultKind: ComputerDriverKind,
+): { browserUrl: string; androidUrl: string } {
+  const rawUrl = settings.url?.trim() || env.COMPUTER_USE_URL?.trim() || '';
+  const explicitAndroid = settings.androidUrl?.trim() || env.COMPUTER_USE_ANDROID_URL?.trim() || '';
+  if (defaultKind === 'android' && !explicitAndroid) {
+    return { browserUrl: '', androidUrl: rawUrl };
+  }
+  return { browserUrl: rawUrl, androidUrl: explicitAndroid };
+}
+
+/** Resolves all configured drivers (browser and/or android) so both can run side-by-side. */
+export function resolveComputerDrivers(
+  settings: ComputerUseSettings,
+  env: NodeJS.ProcessEnv,
+  deps: {
+    driver?: ComputerDriver;
+    drivers?: Partial<Record<ComputerDriverKind, ComputerDriver>>;
+    fetch?: typeof fetch;
+    timeoutMs?: number;
+  } = {},
+): ResolvedComputerDrivers {
+  const defaultKind: ComputerDriverKind = settings.driver ?? 'browser';
+  const drivers: Partial<Record<ComputerDriverKind, ComputerDriver>> = { ...deps.drivers };
+  if (deps.driver) drivers[deps.driver.kind] = deps.driver;
+  if (Object.keys(drivers).length > 0) {
+    const picked = drivers[defaultKind] ? defaultKind : (Object.keys(drivers)[0] as ComputerDriverKind);
+    return { defaultKind: picked, drivers, reasons: {} };
+  }
+
+  const apiToken = env.COMPUTER_USE_API_TOKEN?.trim() || '';
+  const { browserUrl, androidUrl } = resolveConfiguredUrls(settings, env, defaultKind);
+  const common = { apiToken, fetch: deps.fetch, timeoutMs: deps.timeoutMs };
+  const reasons: Partial<Record<ComputerDriverKind, string>> = {};
+  if (browserUrl) {
+    drivers.browser = createPlaywrightDriver({ baseUrl: browserUrl, ...common });
+  } else {
+    reasons.browser = 'Set COMPUTER_USE_URL (or configure Computer Use in Settings -> Extensions -> Computer Use) to connect the Playwright sidecar.';
+  }
+  if (androidUrl) {
+    drivers.android = createAndroidDriver({ baseUrl: androidUrl, ...common });
+  } else {
+    reasons.android = 'Set COMPUTER_USE_ANDROID_URL (or Android sidecar URL in Settings -> Extensions -> Computer Use) to connect the Android (ADB) sidecar.';
+  }
+  return { defaultKind, drivers, reasons };
+}
+
+/** Resolves the default configured `ComputerDriver`. */
 export function resolveComputerDriver(
   settings: ComputerUseSettings,
   env: NodeJS.ProcessEnv,
   deps: { driver?: ComputerDriver; fetch?: typeof fetch; timeoutMs?: number } = {},
 ): { kind: ComputerDriverKind; driver?: ComputerDriver; reason?: string } {
-  const kind: ComputerDriverKind = settings.driver ?? 'browser';
-  if (deps.driver) return { kind: deps.driver.kind, driver: deps.driver };
-  if (kind === 'android') {
-    return {
-      kind,
-      reason: 'The Android (ADB) Computer Use driver is planned for a future release. Switch driver to "browser" (Playwright Browser) in Settings -> Extensions -> Computer Use.',
-    };
-  }
-  const baseUrl = settings.url?.trim() || env.COMPUTER_USE_URL?.trim() || '';
-  if (!baseUrl) {
-    return {
-      kind,
-      reason: 'Set COMPUTER_USE_URL (or configure Computer Use in Settings -> Extensions -> Computer Use) to connect the Playwright sidecar.',
-    };
-  }
-  const apiToken = env.COMPUTER_USE_API_TOKEN?.trim() || '';
+  const resolved = resolveComputerDrivers(settings, env, deps);
+  const driver = resolved.drivers[resolved.defaultKind];
   return {
-    kind,
-    driver: createPlaywrightDriver({ baseUrl, apiToken, fetch: deps.fetch, timeoutMs: deps.timeoutMs }),
+    kind: resolved.defaultKind,
+    ...(driver ? { driver } : { reason: resolved.reasons[resolved.defaultKind] }),
   };
 }

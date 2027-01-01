@@ -1,6 +1,6 @@
 import { badRequest, isPlainObject } from '@quack/sdk';
-import { assertAllowedTargetUrl, type ComputerUrlPolicy } from './policy.ts';
-import type { ComputerAction, ComputerMouseButton } from './types.ts';
+import { assertAllowedAndroidTarget, assertAllowedTargetUrl, type ComputerUrlPolicy } from './policy.ts';
+import type { ComputerAction, ComputerDriverKind, ComputerMouseButton } from './types.ts';
 
 export const MAX_ACTIONS_PER_CALL = 20;
 
@@ -96,6 +96,7 @@ async function parseKeyboardOrNavAction(
   rec: Record<string, unknown>,
   ctx: string,
   urlPolicy: ComputerUrlPolicy,
+  driverKind: ComputerDriverKind,
 ): Promise<ComputerAction | undefined> {
   if (type === 'scroll') return parseScrollAction(rec, ctx);
   if (type === 'type') {
@@ -116,22 +117,27 @@ async function parseKeyboardOrNavAction(
   }
   if (type === 'wait') return { type, ms: Math.round(reqFiniteNumber(rec, 'ms', ctx, 0, MAX_WAIT_MS)) };
   if (type === 'navigate') {
-    return { type, url: await assertAllowedTargetUrl(reqNonEmptyString(rec, 'url', ctx, 2_000), urlPolicy) };
+    const rawUrl = reqNonEmptyString(rec, 'url', ctx, 2_000);
+    const url = driverKind === 'android'
+      ? await assertAllowedAndroidTarget(rawUrl, urlPolicy)
+      : await assertAllowedTargetUrl(rawUrl, urlPolicy);
+    return { type, url };
   }
   if (type === 'reload') return { type };
   return undefined;
 }
 
-/** Validates one ComputerAction entry, enforcing URL policy on `navigate` actions. */
+/** Validates one ComputerAction entry, enforcing URL/target policy on `navigate` actions. */
 export async function parseComputerAction(
   raw: unknown,
   idx: number,
   urlPolicy: ComputerUrlPolicy,
+  driverKind: ComputerDriverKind = 'browser',
 ): Promise<ComputerAction> {
   const ctx = `actions[${idx}]`;
   if (!isPlainObject(raw)) throw badRequest(`${ctx} must be an object`);
   const type = typeof raw.type === 'string' ? raw.type.trim() : '';
-  const parsed = parsePointerAction(type, raw, ctx) ?? await parseKeyboardOrNavAction(type, raw, ctx, urlPolicy);
+  const parsed = parsePointerAction(type, raw, ctx) ?? await parseKeyboardOrNavAction(type, raw, ctx, urlPolicy, driverKind);
   if (!parsed) throw badRequest(`${ctx}.type "${type}" is not a supported computer action`);
   return parsed;
 }
@@ -140,10 +146,11 @@ export async function parseComputerAction(
 export async function parseComputerActions(
   rawActions: unknown,
   urlPolicy: ComputerUrlPolicy,
+  driverKind: ComputerDriverKind = 'browser',
 ): Promise<ComputerAction[]> {
   const list = Array.isArray(rawActions) ? rawActions : isPlainObject(rawActions) ? [rawActions] : null;
   if (!list || list.length === 0 || list.length > MAX_ACTIONS_PER_CALL) {
     throw badRequest(`actions must be a non-empty array of 1 to ${MAX_ACTIONS_PER_CALL} actions`);
   }
-  return Promise.all(list.map((item, idx) => parseComputerAction(item, idx, urlPolicy)));
+  return Promise.all(list.map((item, idx) => parseComputerAction(item, idx, urlPolicy, driverKind)));
 }

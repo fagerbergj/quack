@@ -195,6 +195,38 @@ describe('ComputerUsePage', () => {
     render(<ComputerUsePage />);
     expect(await screen.findByText('No active browser sessions')).toBeInTheDocument();
   });
+
+  it('shows side-by-side Browser + Android driver badges, Android session pill, and NightsOut preset', async () => {
+    installFakeImage(true);
+    mockComputerUseApi({
+      ...SAMPLE_OVERVIEW,
+      drivers: [
+        { kind: 'browser', reachable: true, maxSessions: 4 },
+        { kind: 'android', reachable: true, maxSessions: 1 },
+      ],
+      sessions: [
+        { ...SAMPLE_OVERVIEW.sessions[0]!, driver: 'browser' },
+        {
+          id: 'nightsout-1',
+          driver: 'android',
+          url: 'android://com.wit.jasonfagerberg.nightsout',
+          title: 'NightsOut',
+          width: 1080,
+          height: 2280,
+          preset: 'mobile',
+          hasTouch: true,
+        },
+      ],
+    });
+    render(<ComputerUsePage />);
+    expect(await screen.findByText('Playwright Browser')).toBeInTheDocument();
+    expect(screen.getByText('Android (ADB)')).toBeInTheDocument();
+    expect(screen.getByText('nightsout-1')).toBeInTheDocument();
+    expect(screen.getAllByText('Android').length).toBeGreaterThanOrEqual(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start Playtest' }));
+    expect(screen.getByRole('button', { name: 'NightsOut (Android)' })).toBeInTheDocument();
+  });
 });
 
 describe('LiveViewport double buffering', () => {

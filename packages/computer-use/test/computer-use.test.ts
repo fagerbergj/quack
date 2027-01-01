@@ -3,10 +3,12 @@ import { createServer, type Server } from 'node:http';
 import { afterEach, test } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import {
+  assertAllowedAndroidTarget,
   assertAllowedTargetUrl,
   buildPlaytestPrompt,
   computerUseSessionExtensions,
   computerUseSettingsProblems,
+  createAndroidDriver,
   createComputerUseApp,
   createPlaywrightDriver,
   inferGameLabel,
@@ -16,6 +18,7 @@ import {
   playtestReportKind,
   playtestSessionKey,
   resolveComputerDriver,
+  resolveComputerDrivers,
   type ComputerDriver,
   type ComputerSessionSummary,
 } from '../src/index.ts';
@@ -192,7 +195,18 @@ test('createPlaywrightDriver sends Bearer auth (except /health) and resolves fut
 
   const androidRes = resolveComputerDriver({ driver: 'android' }, {});
   assert.equal(androidRes.driver, undefined);
-  assert.match(androidRes.reason ?? '', /Android \(ADB\)/);
+  assert.match(androidRes.reason ?? '', /COMPUTER_USE_ANDROID_URL/);
+
+  const androidResolved = resolveComputerDriver({ driver: 'android', androidUrl: sidecarUrl }, {});
+  assert.equal(androidResolved.driver?.kind, 'android');
+
+  const both = resolveComputerDrivers(
+    { url: sidecarUrl, androidUrl: sidecarUrl },
+    { COMPUTER_USE_API_TOKEN: 'secret-tok' },
+  );
+  assert.equal(both.defaultKind, 'browser');
+  assert.equal(both.drivers.browser?.kind, 'browser');
+  assert.equal(both.drivers.android?.kind, 'android');
 });
 
 test('createPlaywrightDriver normalizes live sidecar payloads (viewport, lastActiveAt, errorCount, flat actions, failure/at)', async () => {
@@ -462,4 +476,176 @@ test('session tools return text-before-image Content blocks, support action shor
   assert.equal(inferGameLabel('http://games:3000/games/kings-corner').game, 'Kings Corner');
   assert.equal(playtestSessionKey('Kings Corner'), 'playtest:kings-corner');
   assert.match(buildPlaytestPrompt({ url: 'http://games:3000/games/quackstorm', game: 'Quackstorm' }), /deliver_artifact/);
+});
+
+test('Android driver target validation, side-by-side multi-driver routing, APK policy, and playtest launch', async () => {
+  assert.deepEqual(computerUseSettingsProblems({
+    driver: 'browser',
+    url: 'http://computer-use:3010',
+    androidUrl: 'http://computer-use-android:3011',
+  }), []);
+  assert.ok(computerUseSettingsProblems({ androidUrl: 'ftp://bad' }).length >= 1);
+
+  const policy = { allowedHosts: ['games:3000', 'github.com'], allowPublicUrls: false };
+  assert.equal(
+    await assertAllowedAndroidTarget('android://com.wit.jasonfagerberg.nightsout', policy),
+    'android://com.wit.jasonfagerberg.nightsout',
+  );
+  assert.equal(
+    await assertAllowedAndroidTarget('android://com.wit.jasonfagerberg.nightsout/.main.MainActivity', policy),
+    'android://com.wit.jasonfagerberg.nightsout/.main.MainActivity',
+  );
+  assert.equal(
+    await assertAllowedAndroidTarget('http://games:3000/games/quackstorm', policy),
+    'http://games:3000/games/quackstorm',
+  );
+  await assert.rejects(() => assertAllowedAndroidTarget('android://bad;pkg', policy), /invalid Android package/);
+  await assert.rejects(() => assertAllowedAndroidTarget('file:///etc/passwd', policy), /android:\/\/|http/);
+
+  const androidOpened: unknown[] = [];
+  const androidActions: unknown[] = [];
+  const browserClosed: string[] = [];
+  const androidClosed: string[] = [];
+  const submitted: Array<Record<string, unknown>> = [];
+
+  const browserDriver = mockDriver({
+    kind: 'browser',
+    closeSession: async (id) => { browserClosed.push(id); return { ok: true, closed: id }; },
+  });
+  const androidSession: ComputerSessionSummary = {
+    id: 'nightsout-1',
+    driver: 'android',
+    url: 'android://com.wit.jasonfagerberg.nightsout',
+    title: 'com.wit.jasonfagerberg.nightsout',
+    width: 1080,
+    height: 2280,
+    preset: 'mobile',
+    hasTouch: true,
+    actionCount: 0,
+    errorCounts: { console: 0, page: 0, network: 0 },
+  };
+  const androidSessions = new Map<string, ComputerSessionSummary>();
+  const androidDriver = mockDriver({
+    kind: 'android',
+    health: async () => ({ ok: true, driver: 'android', activeSessions: androidSessions.size, maxSessions: 1 }),
+    listSessions: async () => ({ sessions: [...androidSessions.values()], maxSessions: 1 }),
+    openSession: async (input) => {
+      androidOpened.push(input);
+      const s = { ...androidSession, id: input.id ?? 'nightsout-1', url: input.url };
+      androidSessions.set(s.id, s);
+      return {
+        session: s,
+        screenshot: { mimeType: 'image/jpeg', base64: TINY_JPEG_B64 },
+        domHints: [{ tag: 'Button', role: 'button', text: 'Add Drink', x: 100, y: 200, width: 400, height: 120, centerX: 300, centerY: 260 }],
+        recentErrors: { consoleErrors: [], pageErrors: [], networkErrors: [] },
+      };
+    },
+    runActions: async (id, input) => {
+      androidActions.push({ id, input });
+      return {
+        session: androidSessions.get(id) ?? androidSession,
+        screenshot: { mimeType: 'image/jpeg', base64: TINY_JPEG_B64 },
+        newErrors: { consoleErrors: [], pageErrors: [], networkErrors: [] },
+      };
+    },
+    closeSession: async (id) => {
+      androidSessions.delete(id);
+      androidClosed.push(id);
+      return { ok: true, closed: id };
+    },
+  });
+
+  const app = createComputerUseApp(
+    {
+      settings: { allowedHosts: 'games:3000, github.com' },
+      env: {},
+      distributorUrl: 'http://dist.local',
+      fetch: async (_url, init) => {
+        if (init?.method === 'POST') {
+          submitted.push(JSON.parse(typeof init.body === 'string' ? init.body : '{}') as Record<string, unknown>);
+          return new Response(JSON.stringify({ submissionId: 'sub-2', status: 'placed' }), { status: 200 });
+        }
+        return new Response('not found', { status: 404 });
+      },
+    },
+    { drivers: { browser: browserDriver, android: androidDriver }, now: () => 1_700_000_000_000 },
+  );
+  const appUrl = await listen((req, res) => app.handle(req, res));
+
+  // Open an Android session via package + apkUrl via computer_open tool (no url required).
+  const tools = computerUseSessionExtensions({ endpoint: { url: appUrl, token: 'tok' }, deferred: true })[0]!.tools!;
+  const byName = new Map(tools.map((t) => [t.name, t]));
+  const openRes = await byName.get('computer_open')!.execute(
+    {
+      id: 'nightsout-1',
+      driver: 'android',
+      package: 'com.wit.jasonfagerberg.nightsout',
+      apkUrl: 'https://github.com/fagerbergj/NightsOut/releases/download/v1/app.apk',
+      clearData: true,
+    } as never,
+    {} as never,
+    BACKGROUND_CONTEXT,
+  );
+  assert.equal(openRes.isError, undefined);
+  assert.equal(androidOpened.length, 1);
+  assert.equal((androidOpened[0] as { url: string }).url, 'android://com.wit.jasonfagerberg.nightsout');
+  assert.equal((androidOpened[0] as { clearData?: boolean }).clearData, true);
+
+  // Disallowed apkUrl host is blocked by SSRF policy.
+  const badApk = await fetch(`${appUrl}/sessions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ package: 'com.wit.jasonfagerberg.nightsout', apkUrl: 'http://169.254.169.254/app.apk' }),
+  });
+  assert.equal(badApk.status, 400);
+
+  // Overview merges both drivers and tags sessions by driver.
+  const ov = await (await fetch(`${appUrl}/overview`)).json() as {
+    configured: boolean;
+    reachable: boolean;
+    drivers: Array<{ kind: string; reachable: boolean }>;
+    sessions: ComputerSessionSummary[];
+  };
+  assert.equal(ov.configured, true);
+  assert.equal(ov.reachable, true);
+  assert.deepEqual(ov.drivers.map((d) => d.kind), ['browser', 'android']);
+  assert.deepEqual(ov.sessions.map((s) => [s.id, s.driver]), [['player-1', 'browser'], ['nightsout-1', 'android']]);
+
+  // Actions on Android session route to Android driver and allow android:// navigate targets.
+  const navRes = await byName.get('computer_action')!.execute(
+    { id: 'nightsout-1', actions: [{ type: 'press', key: 'Back' }, { type: 'navigate', url: 'android://com.android.settings' }] } as never,
+    {} as never,
+    BACKGROUND_CONTEXT,
+  );
+  assert.equal(navRes.isError, undefined);
+  assert.equal(androidActions.length, 1);
+
+  // Browser session still rejects android:// navigate targets.
+  const badBrowserNav = await fetch(`${appUrl}/sessions/player-1/action`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ actions: [{ type: 'navigate', url: 'android://com.android.settings' }] }),
+  });
+  assert.equal(badBrowserNav.status, 400);
+
+  // Android playtest launch auto-detects driver and builds Android prompt.
+  const ptRes = await fetch(`${appUrl}/playtest`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ url: 'android://com.wit.jasonfagerberg.nightsout', game: 'NightsOut' }),
+  });
+  assert.equal(ptRes.status, 200);
+  const ptJson = await ptRes.json() as { sessionKey: string; game: string };
+  assert.equal(ptJson.sessionKey, 'playtest:nightsout');
+  assert.match(typeof submitted[0]?.input === 'string' ? submitted[0].input : '', /Android/i);
+
+  // DELETE /sessions closes sessions across BOTH browser and Android drivers.
+  const closeAll = await fetch(`${appUrl}/sessions`, { method: 'DELETE' });
+  assert.equal(closeAll.status, 200);
+  assert.deepEqual(browserClosed, ['player-1']);
+  assert.deepEqual(androidClosed, ['nightsout-1']);
+
+  // createAndroidDriver sets kind === 'android'
+  const directAndroid = createAndroidDriver({ baseUrl: 'http://127.0.0.1:9' });
+  assert.equal(directAndroid.kind, 'android');
 });
