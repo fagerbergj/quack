@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { unsaved } from './unsaved.ts';
 import { outdated, useUpdates } from './useUpdates.ts';
 import type { Version } from './api.ts';
-import { useHarness } from './test-harness.ts';
+import { Fail, routes, useHarness } from './test-harness.ts';
 
 useHarness(() => ({ 'GET /version': { commit: 'old', builtAt: null } }));
 
@@ -73,6 +73,15 @@ test('a dirty draft defers the reload to the next time the page is hidden and cl
   } finally {
     draft.remove();
   }
+});
+
+test('a first version read refused by a restart does not blind the deploy check: the next hello retries it', async () => {
+  let first = true;
+  routes['GET /version'] = () => (first ? ((first = false), new Fail(500)) : { commit: 'old', builtAt: null });
+  const { reload, hello } = await mount();
+  expect(reload).not.toHaveBeenCalled();
+  await hello('new');
+  expect(reload).toHaveBeenCalledOnce();
 });
 
 test('a visible clean page reloads as the hello names a new build, and never for the same build', async () => {

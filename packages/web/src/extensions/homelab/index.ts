@@ -1,11 +1,11 @@
-import { createElement, lazy, Suspense } from 'react';
+import { createElement, Suspense } from 'react';
 import { lazyPick, textArg, type Extension } from '../../extension.ts';
 import { plural } from '../../format.ts';
 import { useLoad } from '../../useLoad.ts';
 import { getHomelabOverview } from './api.ts';
 import { parseHomelabDigest } from './HomelabDigestCard.tsx';
 
-const HomelabPage = lazy(() => import('./HomelabPage.tsx').then((m) => ({ default: m.HomelabPage })));
+const HomelabPage = lazyPick(() => import('./HomelabPage.tsx'), 'HomelabPage');
 const HomelabDigestCard = lazyPick(() => import('./HomelabDigestCard.tsx'), 'HomelabDigestCard');
 
 const ICON = 'M4 5h16a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Zm0 8h16a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1Zm3-5h.01M7 16h.01';

@@ -1,8 +1,8 @@
-import { createElement, lazy, Suspense } from 'react';
+import { createElement, Suspense } from 'react';
 import { lazyPick, plain, type Extension } from '../../extension.ts';
 import { cardOf, JOB_META, jobTitle, parseKey } from './meta.ts';
 
-const Sleeper = lazy(() => import('./Sleeper.tsx').then((m) => ({ default: m.Sleeper })));
+const Sleeper = lazyPick(() => import('./Sleeper.tsx'), 'Sleeper');
 const SleeperCard = lazyPick(() => import('./SleeperCard.tsx'), 'SleeperCard');
 
 // Only a key that parsed reaches these.

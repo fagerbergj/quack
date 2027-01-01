@@ -1,9 +1,9 @@
-import { createElement, lazy, Suspense } from 'react';
+import { createElement, Suspense } from 'react';
 import { lazyPick, type Extension } from '../../extension.ts';
 import { useLoad } from '../../useLoad.ts';
 import { getNewsSummary, parseNewsReportArtifact } from './api.ts';
 
-const NewsPage = lazy(() => import('./NewsPage.tsx').then((m) => ({ default: m.NewsPage })));
+const NewsPage = lazyPick(() => import('./NewsPage.tsx'), 'NewsPage');
 const NewsCard = lazyPick(() => import('./NewsCard.tsx'), 'NewsCard');
 
 const ICON = 'M4 5h16M4 12h16M4 19h10';

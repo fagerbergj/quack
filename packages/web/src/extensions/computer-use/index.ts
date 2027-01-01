@@ -1,9 +1,9 @@
-import { createElement, lazy, Suspense } from 'react';
+import { createElement, Suspense } from 'react';
 import { lazyPick, plain, textArg, type Extension } from '../../extension.ts';
 import { useLoad } from '../../useLoad.ts';
 import { getComputerUseOverview, parsePlaytestReport } from './api.ts';
 
-const ComputerUsePage = lazy(() => import('./ComputerUsePage.tsx').then((m) => ({ default: m.ComputerUsePage })));
+const ComputerUsePage = lazyPick(() => import('./ComputerUsePage.tsx'), 'ComputerUsePage');
 const PlaytestReportCard = lazyPick(() => import('./PlaytestReportCard.tsx'), 'PlaytestReportCard');
 const PlaytestStudio = lazyPick(() => import('./PlaytestStudio.tsx'), 'PlaytestStudio');
 

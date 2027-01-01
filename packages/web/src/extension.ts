@@ -3,12 +3,40 @@ import type { Approval, Artifact, Question, SealedArtifact } from './api.ts';
 import type { Row } from './sessions.ts';
 import type { VersionItem } from './VersionMenu.tsx';
 
-/** Lazily loads a named React component export from a dynamic module chunk. */
+/** The page navigation, a seam so tests can see a chunk reload without leaving the page. */
+export const chunkNavigation = { reload: () => location.reload() };
+
+const CHUNK_RELOAD_KEY = 'quack.chunkReloadAt';
+const CHUNK_RELOAD_WINDOW_MS = 30_000;
+
+/** Whether an error is a dynamically imported chunk the current build no longer serves, as a deploy renamed it. */
+export const isChunkLoadError = (err: unknown): boolean =>
+  err instanceof Error && /Failed to fetch dynamically imported module|error loading dynamically imported module|Importing a module script failed/i.test(err.message);
+
+/** Reloads once into the current build when a lazy chunk is gone; returns false, leaving the error to surface, when a reload just happened. */
+export function recoverStaleChunk(err: unknown): boolean {
+  if (!isChunkLoadError(err)) return false;
+  try {
+    const last = Number(sessionStorage.getItem(CHUNK_RELOAD_KEY) ?? 0);
+    if (Date.now() - last < CHUNK_RELOAD_WINDOW_MS) return false;
+    sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()));
+  } catch {
+    return false;
+  }
+  chunkNavigation.reload();
+  return true;
+}
+
+/** Lazily loads a named React component export from a dynamic module chunk, reloading into the current build when a deploy renamed the chunk. */
 export function lazyPick<M, K extends keyof M>(
   load: () => Promise<M>,
   key: K,
 ): LazyExoticComponent<M[K] extends ComponentType<infer P> ? ComponentType<P> : never> {
-  return lazy(() => load().then((m) => ({ default: m[key] as M[K] extends ComponentType<infer P> ? ComponentType<P> : never })));
+  return lazy(() => load().then((m) => ({ default: m[key] as M[K] extends ComponentType<infer P> ? ComponentType<P> : never })).catch((err) => {
+    // Stay suspended while the reload navigates away; a reload that just happened leaves the error to surface instead of looping.
+    if (recoverStaleChunk(err)) return new Promise<never>(() => {});
+    throw err;
+  }));
 }
 
 /** A version's mark and its words. */

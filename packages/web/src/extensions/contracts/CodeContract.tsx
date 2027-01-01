@@ -1,5 +1,6 @@
-import { lazy, Suspense, type ReactNode } from 'react';
+import { Suspense, type ReactNode } from 'react';
 import { DRAWN } from './class-model.ts';
+import { lazyPick } from '../../extension.ts';
 import { CommentButton, docTarget, type Target } from './Comments.tsx';
 import { choicesAt, Info } from './Info.tsx';
 import { Desc, Glyph, ShortChange, useFlash, useItem, useReview } from './Review.tsx';
@@ -64,7 +65,7 @@ function Card({ d, names, usedBy, choices }: { d: Decl; names: Set<string>; used
   );
 }
 
-const ClassDiagram = lazy(() => import('./ClassDiagram.tsx').then((m) => ({ default: m.ClassDiagram })));
+const ClassDiagram = lazyPick(() => import('./ClassDiagram.tsx'), 'ClassDiagram');
 
 /** A code contract of any language, once parsed into declarations: its types as a class diagram, then the changes, then every declaration as a card. */
 export function CodeContract({ model, choices, changes }: { model: Model; choices: Choice[]; changes: ReactNode }) {

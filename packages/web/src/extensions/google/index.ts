@@ -1,11 +1,11 @@
-import { createElement, lazy, Suspense } from 'react';
-import { textArg, type Extension } from '../../extension.ts';
+import { createElement, Suspense } from 'react';
+import { lazyPick, textArg, type Extension } from '../../extension.ts';
 import { useLoad } from '../../useLoad.ts';
 import { parseA2uiArtifact } from './a2ui.ts';
 import { getGoogleStatus } from './api.ts';
 
-const A2uiSurfaceCard = lazy(() => import('./A2uiSurfaceCard.tsx').then((m) => ({ default: m.A2uiSurfaceCard })));
-const Google = lazy(() => import('./Google.tsx').then((m) => ({ default: m.Google })));
+const A2uiSurfaceCard = lazyPick(() => import('./A2uiSurfaceCard.tsx'), 'A2uiSurfaceCard');
+const Google = lazyPick(() => import('./Google.tsx'), 'Google');
 
 const ICON = 'M4 6h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Zm0 2 8 5 8-5';
 

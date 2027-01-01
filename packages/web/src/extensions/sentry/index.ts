@@ -1,10 +1,9 @@
-import { lazy } from 'react';
-import { plain, textArg, type Extension } from '../../extension.ts';
+import { lazyPick, plain, textArg, type Extension } from '../../extension.ts';
 import { useLoad } from '../../useLoad.ts';
 import { getSentryOverview } from './api.ts';
 import { SENTRY_ICON_PATH } from './formatters.tsx';
 
-const SentryPage = lazy(() => import('./SentryPage.tsx').then((m) => ({ default: m.SentryPage })));
+const SentryPage = lazyPick(() => import('./SentryPage.tsx'), 'SentryPage');
 
 function useSentryStatus() {
   const { data } = useLoad(getSentryOverview, [], undefined);

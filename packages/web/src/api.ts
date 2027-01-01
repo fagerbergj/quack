@@ -314,6 +314,6 @@ export function socketUrl(key: string, agent?: string) {
 
 export type Version = { commit: string | null; builtAt: string | null };
 let version: Promise<Version | null> | undefined;
-// One request per page load; a failure resolves to null so the UI shows nothing.
-export const getVersion = () => (version ??= apiFetch('version').then((r) => json<Version>(r)).catch(() => null));
+// One request per page load, but a failure is not cached: a deploy restart can refuse the first read, and the next caller retries instead of staying blind.
+export const getVersion = () => (version ??= apiFetch('version').then((r) => json<Version>(r)).catch(() => { version = undefined; return null; }));
 export const forgetVersion = () => { version = undefined; };
