@@ -30,6 +30,12 @@ function parseVerdict(body: unknown): { decision: 'approve' | 'reject'; reason?:
 
 type Invocation = { input: string; requestId?: string; wait?: boolean; whenBusy?: 'followUp' | 'steer'; title?: string; meta?: Record<string, unknown>; skills?: string[] };
 
+const isValidSkills = (v: unknown): v is string[] | undefined =>
+  v === undefined || (Array.isArray(v) && v.every((s) => typeof s === 'string' && s.trim().length > 0));
+
+const isValidMeta = (v: unknown): v is Record<string, unknown> | undefined =>
+  v === undefined || (isPlainObject(v) && typeof v.id === 'string');
+
 function parseInvocation(body: unknown): Invocation | string {
   if (!isPlainObject(body)) return 'body must be a JSON object';
   const { input, requestId, wait, whenBusy, title, meta, skills } = body;
@@ -38,11 +44,9 @@ function parseInvocation(body: unknown): Invocation | string {
   if (wait !== undefined && typeof wait !== 'boolean') return 'wait must be a boolean';
   if (![undefined, 'followUp', 'steer'].includes(whenBusy as string)) return 'whenBusy must be followUp or steer';
   if (title !== undefined && typeof title !== 'string') return 'title must be a string';
-  if (meta !== undefined && (!isPlainObject(meta) || typeof meta.id !== 'string')) return 'meta must be an object with a string id';
-  if (skills !== undefined && (!Array.isArray(skills) || !skills.every((s) => typeof s === 'string' && s.trim().length > 0))) {
-    return 'skills must be an array of non-empty strings';
-  }
-  return { input, requestId, wait, whenBusy: whenBusy as Invocation['whenBusy'], title, meta, skills: skills as string[] | undefined };
+  if (!isValidMeta(meta)) return 'meta must be an object with a string id';
+  if (!isValidSkills(skills)) return 'skills must be an array of non-empty strings';
+  return { input, requestId, wait, whenBusy: whenBusy as Invocation['whenBusy'], title, meta, skills };
 }
 
 type Route = (session: Session, req: IncomingMessage, match: RegExpExecArray, who: Principal | undefined) => Promise<[number, unknown]>;

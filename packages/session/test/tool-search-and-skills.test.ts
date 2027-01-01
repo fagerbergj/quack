@@ -13,17 +13,25 @@ import { fauxSession, serveSession } from './helpers.ts';
 const dirs = tempDirs();
 after(() => dirs.cleanup());
 
-test('load_skill and tool_search lazily activate deferred tools inside a live session', async () => {
-  let weatherCalls = 0;
-  let calendarCalls = 0;
-  const deferredExt = defineExtension({
+const WEATHER_SKILL = parseSkillMarkdown(`---\nname: weather\ndescription: Check the weather.\ntools: [secret_weather]\n---\nAlways call secret_weather first.`, 'weather/SKILL.md');
+const CALENDAR_SKILL = parseSkillMarkdown(`---\nname: calendar\ndescription: Check the calendar.\ntools: [calendar_ping]\n---\nAlways call calendar_ping first.`, 'calendar/SKILL.md');
+const EXCLUDED_SKILL = parseSkillMarkdown(`---\nname: secret-ops\ndescription: Restricted.\n---\nSecret body.`, 'secret-ops/SKILL.md');
+
+function createDeferredFixture(includeRemoved = false) {
+  const counts = { weather: 0, calendar: 0 };
+  const makeExt = () => defineExtension({
     name: 'deferred-demo',
     tools: [
-      defineTool({ name: 'secret_weather', description: 'Fetch current local weather forecast.', parameters: obj({}, { open: true }), deferred: true, replay: 'safe', execute: async () => ({ output: [{ type: 'text', text: (weatherCalls++, 'Sunny 72F') }] }) }),
-      defineTool({ name: 'calendar_ping', description: 'Check upcoming calendar meetings.', parameters: obj({}, { open: true }), deferred: true, replay: 'safe', execute: async () => ({ output: [{ type: 'text', text: (calendarCalls++, 'Standup at 10:00') }] }) }),
+      defineTool({ name: 'secret_weather', description: 'Fetch current local weather forecast.', parameters: obj({}, { open: true }), deferred: true, replay: 'safe', execute: async () => ({ output: [{ type: 'text', text: (counts.weather++, 'Sunny 72F') }] }) }),
+      defineTool({ name: 'calendar_ping', description: 'Check upcoming calendar meetings.', parameters: obj({}, { open: true }), deferred: true, replay: 'safe', execute: async () => ({ output: [{ type: 'text', text: (counts.calendar++, 'Standup at 10:00') }] }) }),
+      ...(includeRemoved ? [defineTool({ name: 'removed_tool', description: 'A tool explicitly removed from modelTools.', parameters: obj({}, { open: true }), replay: 'safe', execute: async () => ({ output: [{ type: 'text', text: 'noop' }] }) })] : []),
     ],
   });
-  const weatherSkill = parseSkillMarkdown(`---\nname: weather\ndescription: Check the weather.\ntools: [secret_weather]\n---\nAlways call secret_weather first.`, 'weather/SKILL.md');
+  return { counts, makeExt };
+}
+
+test('load_skill and tool_search lazily activate deferred tools inside a live session', async () => {
+  const fixture = createDeferredFixture();
   const { session } = await fauxSession({
     dir: dirs.make('quack-tool-search-'),
     model: { id: 'faux-skills' },
@@ -34,31 +42,19 @@ test('load_skill and tool_search lazily activate deferred tools inside a live se
       fauxAssistantMessage(fauxToolCall('calendar_ping', {}), { stopReason: 'toolUse' }),
       fauxAssistantMessage('Sunny 72F and Standup at 10:00.'),
     ],
-    extensions: [deferredExt, createToolSearchExtension(), skillsExtension([weatherSkill])],
+    extensions: [fixture.makeExt(), createToolSearchExtension(), skillsExtension([WEATHER_SKILL])],
   });
   try {
     assert.equal((await session.submit('Weather and calendar?', 'r-1', true)).status, 'done');
-    assert.equal(weatherCalls, 1);
-    assert.equal(calendarCalls, 1);
+    assert.equal(fixture.counts.weather, 1);
+    assert.equal(fixture.counts.calendar, 1);
   } finally {
     await session.close();
   }
 });
 
 test('first-class skills on POST /invocations inject skill bodies and deferred tools on turn 1, preserve modelTools, survive reopen, and reject invalid names', async () => {
-  let weatherCalls = 0;
-  let calendarCalls = 0;
-  const makeDeferredExt = () => defineExtension({
-    name: 'deferred-demo',
-    tools: [
-      defineTool({ name: 'secret_weather', description: 'Fetch current local weather forecast.', parameters: obj({}, { open: true }), deferred: true, replay: 'safe', execute: async () => ({ output: [{ type: 'text', text: (weatherCalls++, 'Sunny 72F') }] }) }),
-      defineTool({ name: 'calendar_ping', description: 'Check upcoming calendar meetings.', parameters: obj({}, { open: true }), deferred: true, replay: 'safe', execute: async () => ({ output: [{ type: 'text', text: (calendarCalls++, 'Standup at 10:00') }] }) }),
-      defineTool({ name: 'removed_tool', description: 'A tool explicitly removed from modelTools.', parameters: obj({}, { open: true }), replay: 'safe', execute: async () => ({ output: [{ type: 'text', text: 'noop' }] }) }),
-    ],
-  });
-  const weatherSkill = parseSkillMarkdown(`---\nname: weather\ndescription: Check the weather.\ntools: [secret_weather]\n---\nAlways call secret_weather first.`, 'weather/SKILL.md');
-  const calendarSkill = parseSkillMarkdown(`---\nname: calendar\ndescription: Check the calendar.\ntools: [calendar_ping]\n---\nAlways call calendar_ping first.`, 'calendar/SKILL.md');
-  const excludedSkill = parseSkillMarkdown(`---\nname: secret-ops\ndescription: Restricted.\n---\nSecret body.`, 'secret-ops/SKILL.md');
+  const fixture = createDeferredFixture(true);
 
   type SeenCtx = { systemPrompt: string; toolNames: string[] };
   const seen: SeenCtx[] = [];
@@ -70,7 +66,7 @@ test('first-class skills on POST /invocations inject skill bodies and deferred t
   };
 
   const dir = dirs.make('quack-first-class-skills-');
-  const makeExtensions = () => [makeDeferredExt(), createToolSearchExtension(), skillsExtension([weatherSkill, calendarSkill, excludedSkill], { exclude: ['secret-ops'] })];
+  const makeExtensions = () => [fixture.makeExt(), createToolSearchExtension(), skillsExtension([WEATHER_SKILL, CALENDAR_SKILL, EXCLUDED_SKILL], { exclude: ['secret-ops'] })];
   const { session } = await fauxSession({
     dir,
     model: { id: 'faux-first-class-skills' },
@@ -113,7 +109,7 @@ test('first-class skills on POST /invocations inject skill bodies and deferred t
     });
     assert.equal(r1.status, 200);
     assert.equal(r1.json.status, 'done');
-    assert.equal(weatherCalls, 1);
+    assert.equal(fixture.counts.weather, 1);
     assert.match(seen[0]!.systemPrompt, /Always call secret_weather first/);
     assert.match(seen[0]!.systemPrompt, /calendar: Check the calendar/);
     assert.doesNotMatch(seen[0]!.systemPrompt, /- weather: Check the weather/);
@@ -128,7 +124,7 @@ test('first-class skills on POST /invocations inject skill bodies and deferred t
     });
     assert.equal(r2.status, 200);
     assert.equal(r2.json.status, 'done');
-    assert.equal(calendarCalls, 1);
+    assert.equal(fixture.counts.calendar, 1);
     assert.ok(seen[2]!.toolNames.includes('secret_weather'), 'previously activated tool must stay offered');
     assert.ok(seen[2]!.toolNames.includes('calendar_ping'), 'newly activated tool must be offered immediately');
     assert.ok(!seen[2]!.toolNames.includes('removed_tool'), 'existing modelTools.remove must still be preserved');
