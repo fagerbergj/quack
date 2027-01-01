@@ -63,6 +63,14 @@ test('a command past the cap is killed with a note, and the model may only ask f
   assert.match(shorter.output, /exceeded the 1 second timeout/);
 });
 
+test('a shell that exited before the timeout is not reported as killed', async () => {
+  const { result, output } = await run('(while true; do echo tick; done) & exit 3', {}, { timeout: 1 });
+  assert.ok(!result.ok && result.error.code === 'timeout');
+  assert.equal(result.error.exited?.exitCode, 3);
+  assert.match(output, /tick/);
+  assert.doesNotMatch(output, /command killed/);
+});
+
 test('an allocation past the address-space limit fails the command and the next one still runs', async () => {
   const grow = 's=aaaaaaaaaaaaaaaa; for i in $(seq 1 26); do s="$s$s"; done; echo grown';
   const limited = await run(grow, { limits: { addressSpaceMb: 256 } });
