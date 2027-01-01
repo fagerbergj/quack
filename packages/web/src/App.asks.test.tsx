@@ -341,7 +341,25 @@ test('Home shows a Home conversation card when home:main exists and omits standa
   mountAt('#/', false);
   const homeLink = await screen.findByRole('link', { name: /Home conversation/ });
   expect(homeLink).toHaveAttribute('href', '#/s/home%3Amain');
+  expect(homeLink).not.toHaveTextContent(/\bChat\b/);
   expect(screen.queryByRole('link', { name: 'All sessions' })).toBeNull();
+});
+
+test('Home running cards show titles without redundant status subtext', async () => {
+  routes['GET /sessions'] = {
+    sessions: [
+      sess('playtest:quackstorm', {
+        title: 'Playtest: Quackstorm',
+        state: 'running',
+        waiting: { since: Date.now() - 10_000, ahead: 1, provider: 'anthropic' },
+      }),
+    ],
+  };
+  mountAt('#/', false);
+  const running = await screen.findByRole('region', { name: 'Running' });
+  const link = within(running).getByRole('link', { name: /Playtest: Quackstorm/ });
+  expect(link).not.toHaveTextContent('Waiting…');
+  expect(link).not.toHaveTextContent('Playtesting');
 });
 
 test('an approval with a summary reads in plain words and keeps the raw call behind Details', async () => {
