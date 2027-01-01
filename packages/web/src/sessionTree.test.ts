@@ -408,3 +408,62 @@ test('running sessions stay stably ordered by createdAt (and key tie-break) rega
     'impl:fagerbergj/games#61',
   ]);
 });
+
+test('sleeper sessions organize into sleeper > Season X > Week Y with numeric sorting and legacy Sleeper group migration', () => {
+  const rows = [
+    row('sleeper:1356407594683482112:17:trends', {
+      group: 'Sleeper — Week 17',
+      createdAt: '2026-12-29T09:30:04.470Z',
+      lastActivity: '2027-01-01T09:31:13.764Z',
+    }),
+    row('sleeper:1356407594683482112:18:lineup', {
+      createdAt: '2027-01-03T12:00:00.000Z',
+      lastActivity: '2027-01-03T12:05:00.000Z',
+    }),
+    row('sleeper:1356407594683482112:9:waivers', {
+      createdAt: '2026-11-03T12:00:00.000Z',
+      lastActivity: '2026-11-03T12:05:00.000Z',
+    }),
+    row('sleeper:1356407594683482112:2:digest', {
+      createdAt: '2026-09-15T12:00:00.000Z',
+      lastActivity: '2026-09-15T12:05:00.000Z',
+    }),
+    row('sleeper:999999:1:lineup', {
+      labels: [{ path: 'sleeper/season-2027/week-1', source: 'rule' }],
+      createdAt: '2027-09-09T12:00:00.000Z',
+      lastActivity: '2027-09-09T12:05:00.000Z',
+    }),
+    row('sleeper:1356407594683482112:15:retro', {
+      group: 'Playoffs',
+      createdAt: '2026-12-16T12:00:00.000Z',
+      lastActivity: '2026-12-16T12:05:00.000Z',
+    }),
+  ];
+
+  const tree = buildSessionTree(rows, 'activity');
+  const sleeperScope = tree.scopes.find((s) => s.id === 'sleeper');
+  expect(sleeperScope).toBeDefined();
+  expect(sleeperScope!.isRepo).toBe(false);
+  expect(sleeperScope!.distinctCount).toBe(5);
+  // Custom non-Sleeper user group on an unlabeled Sleeper session is still respected.
+  expect(tree.scopes.some((s) => s.id === 'playoffs')).toBe(true);
+  expect(tree.scopes.some((s) => s.id === 'sleeper-week-17')).toBe(false);
+
+  // Seasons sort newest first in activity mode; weeks sort numerically descending (18, 17, 9, 2 — not lexicographic).
+  expect(sleeperScope!.children.map((c) => [c.id, c.name, c.depth, c.isRepo])).toEqual([
+    ['sleeper/season-2027', 'Season 2027', 1, false],
+    ['sleeper/season-2026', 'Season 2026', 1, false],
+  ]);
+  const s2026 = sleeperScope!.children.find((c) => c.id === 'sleeper/season-2026')!;
+  expect(s2026.children.map((c) => [c.id, c.name, c.depth, c.isRepo])).toEqual([
+    ['sleeper/season-2026/week-18', 'Week 18', 2, false],
+    ['sleeper/season-2026/week-17', 'Week 17', 2, false],
+    ['sleeper/season-2026/week-9', 'Week 9', 2, false],
+    ['sleeper/season-2026/week-2', 'Week 2', 2, false],
+  ]);
+
+  // Title mode sorts seasons and weeks numerically ascending (2, 9, 17, 18).
+  const byTitle = buildSessionTree(rows, 'title').scopes.find((s) => s.id === 'sleeper')!;
+  expect(byTitle.children.map((c) => c.name)).toEqual(['Season 2026', 'Season 2027']);
+  expect(byTitle.children[0]!.children.map((c) => c.name)).toEqual(['Week 2', 'Week 9', 'Week 17', 'Week 18']);
+});

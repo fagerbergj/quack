@@ -7,7 +7,7 @@ export type TriageLabel = { path: string; source: LabelSource; rule?: string; lo
 export type TriageLabelSuggestion = { path: string; reason: string };
 export type TriageDeliverable = { kind: string; ref?: string; url?: string; status?: DeliverableStatus; deliveredAt?: string };
 export type DerivedTriage = { labels: TriageLabel[]; deliverables: TriageDeliverable[] };
-export type TriageInput = { sessionKey: string; event?: { type: string; data?: unknown } };
+export type TriageInput = { sessionKey: string; createdAt?: string; event?: { type: string; data?: unknown; at?: number } };
 
 const GITHUB_KEY_RE = /^github:([^/\s#]+)\/([^/\s#]+)#(\d+)$/;
 const IMPL_KEY_RE = /^impl:([^/\s#]+)\/([^/\s#]+)#(\d+)$/;
@@ -15,6 +15,8 @@ const ALERT_KEY_RE = /^dependabot-alert:([^/\s#]+)\/([^/\s#]+)#(\d+)$/;
 const REPO_ROUTINE_RE = /^(?:test-audit|doc-audit|code-hygiene|dep-adopt|maint):([^/\s:]+)\/([^/\s:]+)/;
 const MOCKUP_REPO_RE = /^mockups:([^/\s:]+)\/([^/\s:]+)/;
 const SENTRY_PROJECT_RE = /^sentry:([^#:/]+)#/i;
+const SLEEPER_KEY_RE = /^sleeper:[^:]+:(\d+):[a-z-]+(?::|$)/;
+const SLEEPER_SEASON_WEEK_RE = /^sleeper\/season-\d+(?:\/(week-\d+))?$/;
 const ROUTINE_PREFIX_RE = /^(briefing|inbox|news|watch):/;
 const LEGACY_ROUTINE_RE = /^(briefing|inbox|news|watch)\/routines$/;
 const GITHUB_REPO_LABEL_RE = /^github\/([^/]+)\/(prs|issues|reviews|routines)$/;
@@ -53,7 +55,68 @@ function repoFromData(data: Record<string, unknown>): { fullRepo: string; repo: 
   return { fullRepo: full, repo: parts[1], ...(num !== undefined && { num }), ...(nonEmpty(data.url) && { url: nonEmpty(data.url) }) };
 }
 
-function deriveFromKey(sessionKey: string, labels: TriageLabel[], deliverables: TriageDeliverable[]) {
+/** Derives the NFL season year for a timestamp (Jan–Apr belong to the previous year's season). */
+function nflSeasonFromMs(ms: number): number | undefined {
+  if (!Number.isFinite(ms)) return undefined;
+  const d = new Date(ms);
+  const year = d.getUTCFullYear();
+  return d.getUTCMonth() < 4 ? year - 1 : year;
+}
+
+function sleeperSeasonOf(input: TriageInput): number | undefined {
+  const data = isPlainObject(input.event?.data) ? input.event.data : undefined;
+  const raw = data?.season;
+  if (typeof raw === 'number' && Number.isInteger(raw) && raw >= 2000 && raw <= 2999) return raw;
+  if (typeof raw === 'string' && /^\d{4}$/.test(raw.trim())) return Number(raw.trim());
+  if (input.createdAt) {
+    const ms = Date.parse(input.createdAt);
+    if (!Number.isNaN(ms)) return nflSeasonFromMs(ms);
+  }
+  if (typeof input.event?.at === 'number' && input.event.at > 1_000_000_000_000) {
+    return nflSeasonFromMs(input.event.at);
+  }
+  return undefined;
+}
+
+function sleeperLabelPath(input: TriageInput): string | undefined {
+  const m = SLEEPER_KEY_RE.exec(input.sessionKey);
+  if (!m) return undefined;
+  const week = Number(m[1]);
+  const season = sleeperSeasonOf(input);
+  const parts = ['sleeper'];
+  if (season !== undefined) parts.push(`season-${season}`);
+  if (Number.isInteger(week) && week >= 1) parts.push(`week-${week}`);
+  return parts.join('/');
+}
+
+function deriveExtensionKeyLabel(input: TriageInput): { path: string; rule: string } | undefined {
+  const { sessionKey } = input;
+  if (sessionKey.startsWith('mockups:')) {
+    const m = MOCKUP_REPO_RE.exec(sessionKey);
+    return { path: m ? `mockups/${m[2]}` : 'mockups', rule: 'session key (mockups)' };
+  }
+  if (sessionKey.startsWith('sentry:')) {
+    const s = SENTRY_PROJECT_RE.exec(sessionKey);
+    const project = s?.[1] ? slugifySegment(s[1]) : '';
+    return { path: project ? `sentry/${project}` : 'sentry', rule: 'session key (sentry)' };
+  }
+  const sleeperPath = sleeperLabelPath(input);
+  if (sleeperPath) return { path: sleeperPath, rule: 'session key (sleeper)' };
+  if (sessionKey === 'homelab:updates' || sessionKey.startsWith('homelab:updates:')) {
+    return { path: 'homelab/routines', rule: 'session key (routine)' };
+  }
+  const routine = ROUTINE_PREFIX_RE.exec(sessionKey);
+  if (routine) return { path: `${routine[1]}/routines`, rule: 'session key (routine)' };
+  const colon = sessionKey.indexOf(':');
+  if (colon > 0) {
+    const ns = sessionKey.slice(0, colon).toLowerCase();
+    if (EXTENSION_NAMESPACES.has(ns)) return { path: ns, rule: 'session key (extension namespace)' };
+  }
+  return undefined;
+}
+
+function deriveFromKey(input: TriageInput, labels: TriageLabel[], deliverables: TriageDeliverable[]) {
+  const { sessionKey } = input;
   const addLabel = (raw: string, rule: string) => { const l = ruleLabel(raw, rule); if (l) labels.push(l); };
   const gh = GITHUB_KEY_RE.exec(sessionKey);
   if (gh) {
@@ -75,25 +138,8 @@ function deriveFromKey(sessionKey: string, labels: TriageLabel[], deliverables: 
   }
   const repoRoutine = REPO_ROUTINE_RE.exec(sessionKey);
   if (repoRoutine) return addLabel(`github/${repoRoutine[2]}/routines`, 'session key (repo routine)');
-  if (sessionKey.startsWith('mockups:')) {
-    const m = MOCKUP_REPO_RE.exec(sessionKey);
-    return addLabel(m ? `mockups/${m[2]}` : 'mockups', 'session key (mockups)');
-  }
-  if (sessionKey.startsWith('sentry:')) {
-    const s = SENTRY_PROJECT_RE.exec(sessionKey);
-    const project = s?.[1] ? slugifySegment(s[1]) : '';
-    return addLabel(project ? `sentry/${project}` : 'sentry', 'session key (sentry)');
-  }
-  if (sessionKey === 'homelab:updates' || sessionKey.startsWith('homelab:updates:')) {
-    return addLabel('homelab/routines', 'session key (routine)');
-  }
-  const routine = ROUTINE_PREFIX_RE.exec(sessionKey);
-  if (routine) return addLabel(`${routine[1]}/routines`, 'session key (routine)');
-  const colon = sessionKey.indexOf(':');
-  if (colon > 0) {
-    const ns = sessionKey.slice(0, colon).toLowerCase();
-    if (EXTENSION_NAMESPACES.has(ns)) addLabel(ns, 'session key (extension namespace)');
-  }
+  const ext = deriveExtensionKeyLabel(input);
+  if (ext) addLabel(ext.path, ext.rule);
 }
 
 function deriveFromArtifactEvent(data: Record<string, unknown>, labels: TriageLabel[], deliverables: TriageDeliverable[]) {
@@ -139,22 +185,24 @@ function deriveFromEvent(ev: { type: string; data?: unknown }, labels: TriageLab
 export function deriveDeterministicTriage(input: TriageInput): DerivedTriage {
   const rawLabels: TriageLabel[] = [];
   const rawDeliverables: TriageDeliverable[] = [];
-  if (input.sessionKey) deriveFromKey(input.sessionKey, rawLabels, rawDeliverables);
+  if (input.sessionKey) deriveFromKey(input, rawLabels, rawDeliverables);
   if (input.event) deriveFromEvent(input.event, rawLabels, rawDeliverables);
   const labels = mergeLabels([], rawLabels).labels;
   const deliverables = mergeDeliverables([], rawDeliverables).deliverables;
   return { labels, deliverables };
 }
 
-function supersededPathFor(path: string): string | undefined {
+function supersededPathsFor(path: string): readonly string[] {
   const routine = LEGACY_ROUTINE_RE.exec(path);
-  if (routine) return `routines/${routine[1]}`;
-  if (path === 'homelab/routines') return 'homelab';
+  if (routine) return [`routines/${routine[1]}`];
+  if (path === 'homelab/routines') return ['homelab'];
   const gh = GITHUB_REPO_LABEL_RE.exec(path);
-  if (gh) return `${gh[1]}/${gh[2]}`;
+  if (gh) return [`${gh[1]}/${gh[2]}`];
   const mockup = MOCKUP_REPO_LABEL_RE.exec(path);
-  if (mockup) return `${mockup[1]}/mockups`;
-  return undefined;
+  if (mockup) return [`${mockup[1]}/mockups`];
+  const sleeper = SLEEPER_SEASON_WEEK_RE.exec(path);
+  if (sleeper) return sleeper[1] ? ['sleeper', `sleeper/${sleeper[1]}`] : ['sleeper'];
+  return [];
 }
 
 function supersededRulePaths(derived: readonly TriageLabel[], dismissed: ReadonlySet<string>): Set<string> {
@@ -163,8 +211,7 @@ function supersededRulePaths(derived: readonly TriageLabel[], dismissed: Readonl
     if (d.source !== 'rule') continue;
     const path = normalizeLabelPath(d.path);
     if (!path || dismissed.has(path)) continue;
-    const legacy = supersededPathFor(path);
-    if (legacy) out.add(legacy);
+    for (const legacy of supersededPathsFor(path)) out.add(legacy);
   }
   return out;
 }
