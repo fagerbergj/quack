@@ -63,7 +63,9 @@ function jvmProxyOptions(proxy: string, direct: string): string | undefined {
   if (!u.hostname) return undefined;
   const port = u.port || (u.protocol === 'https:' ? '443' : '80');
   const nonProxy = direct.split(',').filter(Boolean).join('|');
-  return `-Dhttp.proxyHost=${u.hostname} -Dhttp.proxyPort=${port} -Dhttps.proxyHost=${u.hostname} -Dhttps.proxyPort=${port} -Dhttp.nonProxyHosts=${nonProxy}`;
+  // Double-quote nonProxyHosts so older eval-based JVM launchers (e.g. Android sdkmanager)
+  // do not split the `|` host separator as a shell pipe; gradlew's xargs pipeline strips the quotes cleanly.
+  return `-Dhttp.proxyHost=${u.hostname} -Dhttp.proxyPort=${port} -Dhttps.proxyHost=${u.hostname} -Dhttps.proxyPort=${port} "-Dhttp.nonProxyHosts=${nonProxy}"`;
 }
 
 function proxyEnv(proxy: string, distributorHost: string): Record<string, string> {
