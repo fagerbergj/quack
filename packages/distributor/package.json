@@ -7,9 +7,9 @@
     "./containers": "./src/containers.ts"
   },
   "dependencies": {
-    "@earendil-works/chord": "1.11.0",
-    "@earendil-works/pi-ai": "1.11.0",
-    "@earendil-works/pi-durable": "1.11.0",
+    "@earendil-works/chord": "1.12.0",
+    "@earendil-works/pi-ai": "1.12.0",
+    "@earendil-works/pi-durable": "1.12.0",
     "@quack/catalog": "*",
     "@quack/runtime": "*",
     "@quack/sdk": "*",
