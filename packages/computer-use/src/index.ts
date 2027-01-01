@@ -1,16 +1,23 @@
 export { MAX_ACTIONS_PER_CALL, parseComputerAction, parseComputerActions } from './actions.ts';
 export { createComputerUseApp, type ComputerUseAppDeps } from './app.ts';
 export {
+  createAndroidDriver,
+  createHttpComputerDriver,
   createPlaywrightDriver,
   resolveComputerDriver,
+  resolveComputerDrivers,
   type ComputerDriver,
+  type HttpComputerDriverOptions,
   type PlaywrightDriverOptions,
+  type ResolvedComputerDrivers,
 } from './driver.ts';
 export { manifest } from './manifest.ts';
 export {
+  assertAllowedAndroidTarget,
   assertAllowedTargetUrl,
   computerUseSettingsProblems,
   DEFAULT_ALLOWED_HOSTS,
+  normalizeAndroidPackageTarget,
   parseAllowedHosts,
   type ComputerUrlLookup,
   type ComputerUrlPolicy,
@@ -51,8 +58,10 @@ export type {
   ComputerCloseResult,
   ComputerColorScheme,
   ComputerConsoleEntry,
+  ComputerDeviceStatus,
   ComputerDomHintsResponse,
   ComputerDriverKind,
+  ComputerDriverStatus,
   ComputerHealth,
   ComputerImageFormat,
   ComputerLogs,

@@ -44,14 +44,21 @@ const actionItemSchema = obj({
   deltaY: opt(num({ description: 'Vertical scroll delta in pixels' })),
   text: opt(str({ minLength: 1, description: 'Text to type' })),
   delayMs: opt(int({ minimum: 0, maximum: 1_000, description: 'Optional per-character typing delay in ms' })),
-  key: opt(str({ minLength: 1, description: 'Keyboard key name (e.g. "Space", "ArrowRight", "Enter", "KeyW")' })),
+  key: opt(str({ minLength: 1, description: 'Key name (e.g. "Space", "ArrowRight", "Enter", "KeyW", or Android "Back", "Home", "Recents", "KEYCODE_*")' })),
   ms: opt(int({ minimum: 0, maximum: 30_000, description: 'Wait duration in ms' })),
-  url: opt(str({ minLength: 1, description: 'Target http(s) URL for navigate action' })),
+  url: opt(str({ minLength: 1, description: 'Target http(s) URL (or android://<package>[/<activity>] on Android) for navigate action' })),
 }, { open: true });
 
 const openParams = obj({
-  id: opt(str({ minLength: 1, description: 'Optional named session ID (e.g. "player-1", "player-2"); reopens if reused' })),
-  url: str({ minLength: 1, description: 'Allowed http(s) URL to open in a stateful browser session' }),
+  id: opt(str({ minLength: 1, description: 'Optional named session ID (e.g. "player-1", "nightsout-1"); reopens if reused' })),
+  driver: opt(oneOf(['browser', 'android'] as const, { description: 'Target driver ("browser" for Playwright web or "android" for Android ADB emulator; auto-detected for android:// or package)' })),
+  device: opt(str({ minLength: 1, description: 'Optional Android device profile name (e.g. "target" for targetSdk API 36 or "min" for minSdk API 29; defaults to "target")' })),
+  url: opt(str({ minLength: 1, description: 'Allowed http(s) URL for browser, or android://<package>[/<activity>] for Android (optional when package is set)' })),
+  package: opt(str({ minLength: 1, description: 'Android application package name (e.g. "com.wit.jasonfagerberg.nightsout")' })),
+  activity: opt(str({ minLength: 1, description: 'Optional Android activity to launch (e.g. ".main.MainActivity")' })),
+  apkUrl: opt(str({ minLength: 1, description: 'Optional allowed http(s) URL of an APK to install before launching on Android' })),
+  apkPath: opt(str({ minLength: 1, description: 'Optional local APK filename inside the Android runner /apks volume to install before launching' })),
+  clearData: opt(bool({ description: 'Android only: clear app data (pm clear) before launching' })),
   preset: opt(oneOf(['desktop', 'mobile'] as const, { description: 'Viewport preset: desktop (1280x720) or mobile (390x844 touch)' })),
   width: opt(int({ minimum: 200, maximum: 3840, description: 'Optional explicit viewport width in pixels' })),
   height: opt(int({ minimum: 200, maximum: 2160, description: 'Optional explicit viewport height in pixels' })),
@@ -150,7 +157,10 @@ async function callAppJson<T>(
 }
 
 function formatSessionLine(s: ComputerSessionSummary): string {
-  const parts = [`Session "${s.id}"`, `${s.width}x${s.height}`, s.url];
+  const driverTag = s.driver
+    ? ` [${s.driver}${s.device ? `:${s.device}` : ''}${s.apiLevel ? ` API ${s.apiLevel}` : ''}]`
+    : '';
+  const parts = [`Session "${s.id}"${driverTag}`, `${s.width}x${s.height}`, s.url];
   if (s.title) parts.push(`"${s.title}"`);
   return parts.join(' | ');
 }
@@ -209,11 +219,11 @@ function buildActionPayload(args: Record<string, unknown>): Record<string, unkno
   };
 }
 
-/** Tool: open or reopen a stateful browser session and return its initial screenshot, DOM/canvas hints, and boot errors. */
+/** Tool: open or reopen a stateful browser or Android session and return its initial screenshot, UI hints, and boot errors. */
 export function computerOpenTool(opts: ComputerUseToolOptions = {}) {
   return defineTool({
     name: 'computer_open',
-    description: 'Open or reopen a stateful browser session at an allowed URL (supporting desktop 1280x720 and mobile 390x844 touch presets and concurrent named sessions like "player-1" / "player-2"). Returns the initial screenshot with optional coordinate grid, compact DOM/canvas bounding boxes, and any boot errors.',
+    description: 'Open or reopen a stateful browser or Android (ADB) session at an allowed http(s) URL or Android package (`android://<package>` / `package`). Supports desktop/mobile browser presets and Android APK installation (`apkUrl`/`apkPath`) + `clearData`. Returns the initial screenshot, UI/DOM bounding boxes, and boot errors.',
     parameters: openParams,
     replay: 'safe',
     async execute(args, _api, ctx) {

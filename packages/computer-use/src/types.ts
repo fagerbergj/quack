@@ -30,6 +30,9 @@ export type ComputerSessionErrorCounts = {
 
 export type ComputerSessionSummary = {
   id: string;
+  driver?: ComputerDriverKind;
+  device?: string;
+  apiLevel?: number;
   url: string;
   title?: string;
   width: number;
@@ -111,11 +114,24 @@ export type ComputerRecentErrors = {
   networkErrors: ComputerNetworkError[];
 };
 
+export type ComputerDeviceStatus = {
+  name: string;
+  target?: string;
+  connected: boolean;
+  booted: boolean;
+  apiLevel?: number;
+  width?: number;
+  height?: number;
+  model?: string;
+  error?: string;
+};
+
 export type ComputerHealth = {
   ok: boolean;
   driver: string;
   activeSessions: number;
   maxSessions: number;
+  devices?: ComputerDeviceStatus[];
 };
 
 export type ComputerSessionsResponse = {
@@ -125,7 +141,14 @@ export type ComputerSessionsResponse = {
 
 export type ComputerOpenInput = {
   id?: string;
+  driver?: ComputerDriverKind;
+  device?: string;
   url: string;
+  package?: string;
+  activity?: string;
+  apkUrl?: string;
+  apkPath?: string;
+  clearData?: boolean;
   preset?: ComputerViewportPreset;
   width?: number;
   height?: number;
@@ -197,9 +220,18 @@ export type ComputerCloseAllResult = {
 export type ComputerUseSettings = {
   driver?: ComputerDriverKind;
   url?: string;
+  androidUrl?: string;
   allowedHosts?: string;
   allowPublicUrls?: boolean;
   defaultGrid?: boolean;
+};
+
+export type ComputerDriverStatus = {
+  kind: ComputerDriverKind;
+  reachable: boolean;
+  error?: string;
+  health?: ComputerHealth;
+  maxSessions: number;
 };
 
 export type ComputerOverview =
@@ -214,6 +246,7 @@ export type ComputerOverview =
       reachable: boolean;
       error?: string;
       health?: ComputerHealth;
+      drivers?: ComputerDriverStatus[];
       sessions: ComputerSessionSummary[];
       maxSessions: number;
       allowedHosts: string[];
@@ -259,6 +292,7 @@ export type PlaytestReport = {
 
 export type PlaytestStartInput = {
   url: string;
+  driver?: ComputerDriverKind;
   game?: string;
   notes?: string;
   preset?: ComputerViewportPreset;

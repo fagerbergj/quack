@@ -16,28 +16,40 @@ type ConfiguredOverview = Extract<ComputerOverview, { configured: true }>;
 
 const PAGE_SHELL = 'mx-auto flex w-full max-w-[960px] flex-col gap-4 px-4 pt-3 pb-16 sm:px-6 lg:pt-8';
 
-const GAME_PRESETS: ReadonlyArray<{ name: string; url: string }> = [
+const GAME_PRESETS: ReadonlyArray<{ name: string; url: string; driver?: 'browser' | 'android' }> = [
   { name: 'Quackstorm', url: 'http://games:3000/games/quackstorm' },
   { name: 'Kings Corner', url: 'http://games:3000/games/kings-corner' },
   { name: 'Battleship', url: 'http://games:3000/games/battleship' },
   { name: 'Blackjack', url: 'http://games:3000/games/blackjack' },
 ];
 
+const ANDROID_PRESET = {
+  name: 'NightsOut (Android)',
+  url: 'android://com.wit.jasonfagerberg.nightsout',
+  driver: 'android' as const,
+};
+
 const PRESET_OPTIONS: ReadonlyArray<readonly [ComputerViewportPreset, string]> = [
   ['desktop', 'Desktop'],
   ['mobile', 'Mobile'],
 ];
 
-function ComputerUseLead({ data }: { data: ConfiguredOverview }) {
-  const driverLabel = data.driver === 'browser' ? 'Playwright Browser' : data.driver;
-  const active = data.sessions.length;
+const driverDisplayName = (kind: string): string =>
+  kind === 'browser' ? 'Playwright Browser' : kind === 'android' ? 'Android (ADB)' : kind;
+
+function DriverBadge({ kind, reachable, active, maxSessions }: {
+  kind: string;
+  reachable: boolean;
+  active: number;
+  maxSessions: number;
+}) {
   return (
-    <span className="inline-flex flex-wrap items-center gap-2 tabular-nums text-ink-2">
-      <span>{driverLabel}</span>
-      {!data.reachable ? (
+    <span className="inline-flex items-center gap-1.5">
+      <span>{driverDisplayName(kind)}</span>
+      {!reachable ? (
         <Badge tone="danger">Offline</Badge>
       ) : active > 0 ? (
-        <Badge tone="accent">{`${active}/${data.maxSessions || active} active`}</Badge>
+        <Badge tone="accent">{`${active}/${maxSessions || active} active`}</Badge>
       ) : (
         <Badge tone="neutral">Idle</Badge>
       )}
@@ -45,19 +57,36 @@ function ComputerUseLead({ data }: { data: ConfiguredOverview }) {
   );
 }
 
-function StartPlaytestPanel({ onClose, onError }: {
+function ComputerUseLead({ data }: { data: ConfiguredOverview }) {
+  const list = data.drivers?.length
+    ? data.drivers
+    : [{ kind: data.driver, reachable: data.reachable, maxSessions: data.maxSessions }];
+  return (
+    <span className="inline-flex flex-wrap items-center gap-3 tabular-nums text-ink-2">
+      {list.map((d) => {
+        const active = data.sessions.filter((s) => (s.driver ?? data.driver) === d.kind).length;
+        return <DriverBadge key={d.kind} kind={d.kind} reachable={d.reachable} active={active} maxSessions={d.maxSessions} />;
+      })}
+    </span>
+  );
+}
+
+function StartPlaytestPanel({ hasAndroid, onClose, onError }: {
+  hasAndroid: boolean;
   onClose: () => void;
   onError: (msg: string) => void;
 }) {
-  const [url, setUrl] = useState(GAME_PRESETS[0]!.url);
-  const [game, setGame] = useState(GAME_PRESETS[0]!.name);
+  const presets = hasAndroid ? [...GAME_PRESETS, ANDROID_PRESET] : GAME_PRESETS;
+  const [url, setUrl] = useState(presets[0]!.url);
+  const [game, setGame] = useState(presets[0]!.name);
   const [preset, setPreset] = useState<ComputerViewportPreset>('desktop');
   const [notes, setNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  const pickPreset = (item: { name: string; url: string }) => {
+  const pickPreset = (item: { name: string; url: string; driver?: 'browser' | 'android' }) => {
     setGame(item.name);
     setUrl(item.url);
+    if (item.driver === 'android') setPreset('mobile');
   };
 
   const handleSubmit = async (e: SyntheticEvent<HTMLFormElement>) => {
@@ -87,7 +116,7 @@ function StartPlaytestPanel({ onClose, onError }: {
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Quick game presets">
-        {GAME_PRESETS.map((item) => (
+        {presets.map((item) => (
           <ToggleChip key={item.name} active={url === item.url} onToggle={() => pickPreset(item)}>
             {item.name}
           </ToggleChip>
@@ -182,6 +211,7 @@ function ComputerUseBody({ data, loadError, onRefresh }: {
 
       {showPlaytest && (
         <StartPlaytestPanel
+          hasAndroid={Boolean(data.drivers?.some((d) => d.kind === 'android') || data.driver === 'android')}
           onClose={() => setShowPlaytest(false)}
           onError={(text) => setNotice({ tone: 'danger', text })}
         />

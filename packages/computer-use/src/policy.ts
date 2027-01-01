@@ -14,7 +14,9 @@ export type ComputerUrlPolicy = {
 export const DEFAULT_ALLOWED_HOSTS = 'games, games:3000';
 
 const ALLOWED_DRIVERS = new Set<string>(['browser', 'android']);
-const ALLOWED_SETTINGS_KEYS = new Set(['driver', 'url', 'allowedHosts', 'allowPublicUrls', 'defaultGrid']);
+const ALLOWED_SETTINGS_KEYS = new Set(['driver', 'url', 'androidUrl', 'allowedHosts', 'allowPublicUrls', 'defaultGrid']);
+const ANDROID_PACKAGE_RE = /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$/;
+const ANDROID_ACTIVITY_RE = /^[a-zA-Z0-9_.$]+$/;
 const BLOCKED_METADATA_HOSTS = new Set([
   '169.254.169.254',
   '169.254.170.2',
@@ -53,6 +55,10 @@ export function computerUseSettingsProblems(raw: unknown): string[] {
   }
   if (raw.url !== undefined && raw.url !== '') {
     const err = httpUrlProblem(raw.url, 'url');
+    if (err) problems.push(err);
+  }
+  if (raw.androidUrl !== undefined && raw.androidUrl !== '') {
+    const err = httpUrlProblem(raw.androidUrl, 'androidUrl');
     if (err) problems.push(err);
   }
   if (raw.allowedHosts !== undefined && typeof raw.allowedHosts !== 'string') {
@@ -154,4 +160,33 @@ export async function assertAllowedTargetUrl(
   }
   await assertResolvesPublic(bareHost, opts.lookup ?? defaultDnsLookup);
   return parsed.toString();
+}
+
+/** Validates an Android package name and optional activity, returning canonical `android://<pkg>[/<activity>]`. */
+export function normalizeAndroidPackageTarget(pkg: string, activity?: string): string {
+  const cleanPkg = pkg.trim();
+  if (!ANDROID_PACKAGE_RE.test(cleanPkg)) {
+    throw badRequest(`invalid Android package "${cleanPkg}"`);
+  }
+  const cleanAct = activity?.trim() ?? '';
+  if (cleanAct && !ANDROID_ACTIVITY_RE.test(cleanAct)) {
+    throw badRequest(`invalid Android activity "${cleanAct}"`);
+  }
+  return cleanAct ? `android://${cleanPkg}/${cleanAct}` : `android://${cleanPkg}`;
+}
+
+/** Validates an Android target (`android://<pkg>[/<activity>]` or allowed `http(s)://` URL). */
+export async function assertAllowedAndroidTarget(rawTarget: string, opts: ComputerUrlPolicy): Promise<string> {
+  const trimmed = rawTarget.trim();
+  if (trimmed.toLowerCase().startsWith('android://')) {
+    const rest = trimmed.slice('android://'.length).replace(/\/+$/, '');
+    const slash = rest.indexOf('/');
+    const pkg = slash >= 0 ? rest.slice(0, slash) : rest;
+    const act = slash >= 0 ? rest.slice(slash + 1) : '';
+    return normalizeAndroidPackageTarget(pkg, act || undefined);
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    return assertAllowedTargetUrl(trimmed, opts);
+  }
+  throw badRequest('Android target must use android://<package>[/<activity>] or http(s)://');
 }

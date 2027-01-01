@@ -10,12 +10,13 @@ import {
   type App,
   type AppContext,
 } from '@quack/sdk';
-import { resolveComputerDriver, type ComputerDriver } from './driver.ts';
-import { computerUseSettingsProblems, DEFAULT_ALLOWED_HOSTS, parseAllowedHosts, type ComputerUrlLookup } from './policy.ts';
+import { resolveComputerDrivers, type ComputerDriver } from './driver.ts';
+import { computerUseSettingsProblems, DEFAULT_ALLOWED_HOSTS, normalizeAndroidPackageTarget, parseAllowedHosts, type ComputerUrlLookup } from './policy.ts';
 import { createComputerUseService, type ComputerUseService } from './service.ts';
 import type {
   ComputerActionInput,
   ComputerColorScheme,
+  ComputerDriverKind,
   ComputerImageFormat,
   ComputerOpenInput,
   ComputerScreenshotOptions,
@@ -26,6 +27,7 @@ import type {
 
 export type ComputerUseAppDeps = {
   driver?: ComputerDriver;
+  drivers?: Partial<Record<ComputerDriverKind, ComputerDriver>>;
   fetch?: typeof fetch;
   lookup?: ComputerUrlLookup;
   timeoutMs?: number;
@@ -33,6 +35,7 @@ export type ComputerUseAppDeps = {
 };
 
 const http = serviceHttp();
+const VALID_DRIVERS = new Set<ComputerDriverKind>(['browser', 'android']);
 const VALID_PRESETS = new Set<ComputerViewportPreset>(['desktop', 'mobile']);
 const VALID_SCHEMES = new Set<ComputerColorScheme>(['light', 'dark']);
 const VALID_FORMATS = new Set<ComputerImageFormat>(['jpeg', 'png']);
@@ -75,10 +78,26 @@ function optEnum<T extends string>(raw: unknown, allowed: ReadonlySet<T>, field:
   return raw as T;
 }
 
-function parseOpenBody(body: Record<string, unknown>): ComputerOpenInput {
-  const url = optString(body.url);
-  if (!url) throw badRequest('url is required');
-  const id = optString(body.id);
+function parseAndroidOpenFields(body: Record<string, unknown>): Pick<ComputerOpenInput, 'driver' | 'device' | 'package' | 'activity' | 'apkUrl' | 'apkPath' | 'clearData'> {
+  const driver = optEnum(body.driver, VALID_DRIVERS, 'driver');
+  const device = optString(body.device);
+  const pkg = optString(body.package);
+  const activity = optString(body.activity);
+  const apkUrl = optString(body.apkUrl);
+  const apkPath = optString(body.apkPath);
+  const clearData = optBool(body.clearData, 'clearData');
+  return {
+    ...(driver && { driver }),
+    ...(device && { device }),
+    ...(pkg && { package: pkg }),
+    ...(activity && { activity }),
+    ...(apkUrl && { apkUrl }),
+    ...(apkPath && { apkPath }),
+    ...(clearData !== undefined && { clearData }),
+  };
+}
+
+function parseViewportOpenFields(body: Record<string, unknown>): Pick<ComputerOpenInput, 'preset' | 'width' | 'height' | 'colorScheme' | 'hasTouch' | 'grid' | 'gridStep' | 'waitMs' | 'format'> {
   const preset = optEnum(body.preset, VALID_PRESETS, 'preset');
   const width = optInt(body.width, 'width', 200, 3840);
   const height = optInt(body.height, 'height', 200, 2160);
@@ -89,8 +108,6 @@ function parseOpenBody(body: Record<string, unknown>): ComputerOpenInput {
   const waitMs = optInt(body.waitMs, 'waitMs', 0, 30_000);
   const format = optEnum(body.format, VALID_FORMATS, 'format');
   return {
-    url,
-    ...(id && { id }),
     ...(preset && { preset }),
     ...(width !== undefined && { width }),
     ...(height !== undefined && { height }),
@@ -100,6 +117,19 @@ function parseOpenBody(body: Record<string, unknown>): ComputerOpenInput {
     ...(gridStep !== undefined && { gridStep }),
     ...(waitMs !== undefined && { waitMs }),
     ...(format && { format }),
+  };
+}
+
+function parseOpenBody(body: Record<string, unknown>): ComputerOpenInput {
+  const androidFields = parseAndroidOpenFields(body);
+  const url = optString(body.url) ?? (androidFields.package ? normalizeAndroidPackageTarget(androidFields.package, androidFields.activity) : undefined);
+  if (!url) throw badRequest('url or package is required');
+  const id = optString(body.id);
+  return {
+    url,
+    ...(id && { id }),
+    ...androidFields,
+    ...parseViewportOpenFields(body),
   };
 }
 
@@ -122,11 +152,13 @@ function parseActionBody(body: Record<string, unknown>): ComputerActionInput {
 function parsePlaytestBody(body: Record<string, unknown>): PlaytestStartInput {
   const url = optString(body.url);
   if (!url) throw badRequest('url is required');
+  const driver = optEnum(body.driver, VALID_DRIVERS, 'driver');
   const game = optString(body.game);
   const notes = optString(body.notes);
   const preset = optEnum(body.preset, VALID_PRESETS, 'preset');
   return {
     url,
+    ...(driver && { driver }),
     ...(game && { game }),
     ...(notes && { notes }),
     ...(preset && { preset }),
@@ -205,18 +237,19 @@ async function handleSessionRoute(
   return false;
 }
 
-/** Creates the in-process `/apps/computer-use/*` app backed by the Playwright sidecar (or future drivers). */
+/** Creates the in-process `/apps/computer-use/*` app backed by Browser and/or Android sidecars. */
 export function createComputerUseApp(
   ctx: Pick<AppContext, 'settings' | 'env' | 'distributorUrl' | 'fetch'>,
   deps: ComputerUseAppDeps = {},
 ): App {
   const settings = checkedSettings<ComputerUseSettings | undefined>('computer-use', ctx.settings, computerUseSettingsProblems) ?? {};
-  const resolved = resolveComputerDriver(settings, ctx.env, deps);
+  const resolved = resolveComputerDrivers(settings, ctx.env, deps);
   const allowedHostsRaw = settings.allowedHosts ?? ctx.env.COMPUTER_USE_ALLOWED_HOSTS ?? DEFAULT_ALLOWED_HOSTS;
   const service = createComputerUseService({
-    driver: resolved.driver,
-    driverKind: resolved.kind,
-    unconfiguredReason: resolved.reason,
+    drivers: resolved.drivers,
+    driverReasons: resolved.reasons,
+    driverKind: resolved.defaultKind,
+    unconfiguredReason: resolved.reasons[resolved.defaultKind],
     allowedHosts: parseAllowedHosts(allowedHostsRaw),
     allowPublicUrls: Boolean(settings.allowPublicUrls),
     defaultGrid: settings.defaultGrid ?? false,
