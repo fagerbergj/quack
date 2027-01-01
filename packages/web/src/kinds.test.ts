@@ -38,11 +38,15 @@ test('sleeper jobs read "Week 8 lineup" and "Week 8 waivers"', () => {
   expect(sessionTitle(s('sleeper:1356407594683482112:8:waivers')).text).toBe('Week 8 waivers');
 });
 
-test('research keeps the question up to its first ?, comma or period, else a word cut', () => {
-  const r = (title: string) => sessionTitle(s('ui:r', { agent: 'researcher', title })).text;
-  expect(r('What changed in the Langfuse v4 public ingestion API? Cite sources.')).toBe('What changed in the Langfuse v4 public…');
-  expect(r('Is DFlash faster? Compare it')).toBe('Is DFlash faster?');
-  expect(r('Speculative decoding for Qwen3, on 4x3090')).toBe('Speculative decoding for Qwen3');
+test('research cuts long titles at a word boundary without chopping on commas or periods, and humanizes untitled keys', () => {
+  const r = (title?: string, key = 'ui:r') => sessionTitle(s(key, { agent: 'researcher', ...(title !== undefined && { title }) }));
+  expect(r('What changed in the Langfuse v4 public ingestion API? Cite sources.').text).toBe('What changed in the Langfuse v4 public…');
+  expect(r('Is DFlash faster? Compare it').text).toBe('Is DFlash faster? Compare it');
+  expect(r('Speculative decoding for Qwen3, on 4x3090').text).toBe('Speculative decoding for Qwen3, on…');
+  expect(r('Load the research skill. Research Postgres MVCC').text).toBe('Load the research skill. Research…');
+  expect(r(undefined, 'research:inbox-label-ux').text).toBe('Inbox label ux');
+  expect(r(undefined, 'research:inbox-label-ux').full).toBe('Inbox label ux');
+  expect(r(undefined, 'research:sqlite_wal_internals').text).toBe('Sqlite wal internals');
 });
 
 test('reMarkable and other sessions cut long names at about 40 characters', () => {

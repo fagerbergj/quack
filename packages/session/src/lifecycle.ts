@@ -28,7 +28,19 @@ export const LifecycleStream = defineDoc<StreamDoc>({
 type SetTitle = ReturnType<typeof SessionTitle.definition.initial>;
 
 /** What the session knows about itself beyond its documents; read the same way by the session and by the distributor's backfill. */
-export type SessionFacts = { agent: string; version: number | null; createdAt: number; title?: string; /** A home: standing session, which no title names. */ standing?: boolean };
+export type SessionFacts = {
+  agent: string;
+  version: number | null;
+  createdAt: number;
+  title?: string;
+  /** Where `title` came from: an explicit caller/automation title beats artifact titles, while first-message fallback yields to them. */
+  titleSource?: 'recorded' | 'input';
+  /** A home: standing session, which no title names. */
+  standing?: boolean;
+};
+
+/** A default session title derived from a sealed artifact. */
+export type DerivedArtifactTitle = { kind: string; version: number; sealedAt: number; title: string };
 
 /** Per-million price of a `provider/modelId` key as the deployment configures it; omitted parts are free. */
 export type PriceOf = (modelKey: string) => { input?: number; output?: number; cacheRead?: number; cacheWrite?: number } | undefined;
@@ -84,12 +96,140 @@ function questionEvents(id: string, q: Question, lastRun: number): Logical[] {
   return q.closed ? [opened, ev(`ask:cancel:${id}`, 'ask.cancelled', q.askedAt, { id, run: Math.max(1, lastRun) })] : [opened];
 }
 
-// A title an extension set beats the derived one. Each change has its own id, the change's count, so it re-derives the same after
-// a restart and a recovered session re-sends only the newest; the derived title's id stays `title`.
-function titleEvents(facts: SessionFacts, set: Readonly<SetTitle> | null | undefined): Logical[] {
+const ARTIFACT_TITLE_MAX = 120;
+const SUMMARY_TITLE_MAX = 90;
+const HTML_START_RE = /^\s*(?:<!doctype\s+html|<html\b|<head\b|<title\b)/i;
+const HTML_TITLE_RE = /<title[^>]*>([\s\S]*?)<\/title>/i;
+const HTML_ENTITIES: Record<string, string> = {
+  '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'", '&#x27;': "'", '&apos;': "'", '&nbsp;': ' ',
+};
+const GENERIC_HTML_TITLES = new Set(['document', 'mockup', 'ui mockup', 'untitled', 'page', 'index']);
+const GENERIC_HEADINGS = new Set(['summary', 'report', 'assumptions', 'findings', 'overview', 'takeaway', 'verdict', 'research report']);
+const FENCE_RE = /^\s*(`{3,}|~{3,})/;
+const ABBREV_RE = /(?:\b(?:[A-Za-z]\.){2,}|\b[A-Z]\.|\b(?:etc|vs|cf|approx|e\.g|i\.e|Dr|Mr|Mrs|Ms|Jr|Sr|Inc|Ltd|St|Fig|No)\.)$/i;
+
+const cleanTitle = (raw: string, max = ARTIFACT_TITLE_MAX): string | undefined => {
+  const folded = raw.replace(/\s+/g, ' ').trim();
+  return folded ? folded.slice(0, max) : undefined;
+};
+
+const stripMd = (raw: string): string => raw
+  .replace(/\[(?:s\d+|repo:[^\]]+)\]/g, ' ')
+  .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+  .replace(/[*_`#>]/g, '')
+  .replace(/\s+/g, ' ')
+  .replace(/\s+([.,!?;:])/g, '$1')
+  .trim();
+
+function htmlTitle(kind: string, content: string): string | undefined {
+  if (!HTML_START_RE.test(content) && !kind.endsWith('.html') && !kind.includes('mockup')) return undefined;
+  const raw = HTML_TITLE_RE.exec(content)?.[1];
+  if (!raw) return undefined;
+  const decoded = raw.replace(/&(?:amp|lt|gt|quot|apos|nbsp|#39|#x27);/gi, (m) => HTML_ENTITIES[m.toLowerCase()] ?? m);
+  const title = cleanTitle(decoded);
+  return title && !GENERIC_HTML_TITLES.has(title.toLowerCase()) ? title : undefined;
+}
+
+function jsonTitle(content: string): string | undefined {
+  if (!content.trimStart().startsWith('{')) return undefined;
+  let parsed: unknown;
+  try { parsed = JSON.parse(content); } catch { return undefined; }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
+  const rec = parsed as Record<string, unknown>;
+  for (const field of ['title', 'name'] as const) {
+    const val = typeof rec[field] === 'string' ? cleanTitle(rec[field]) : undefined;
+    if (val) return val;
+  }
+  return typeof rec.game === 'string' && rec.game.trim() ? cleanTitle(`Playtest: ${rec.game.trim()}`) : undefined;
+}
+
+function markdownH1(content: string): string | undefined {
+  let fence = '';
+  for (const line of content.replace(/\r\n/g, '\n').split('\n')) {
+    const mark = FENCE_RE.exec(line)?.[1]?.[0];
+    if (mark && (!fence || mark === fence)) { fence = fence ? '' : mark; continue; }
+    if (fence) continue;
+    const match = /^#\s+(.+)$/.exec(line);
+    if (!match) continue;
+    const heading = cleanTitle(stripMd(match[1]!));
+    if (heading && !GENERIC_HEADINGS.has(heading.toLowerCase().replace(/[:.!?]+$/, ''))) return heading;
+  }
+  return undefined;
+}
+
+function summarySectionLine(content: string): string | undefined {
+  let fence = '';
+  let inSummary = false;
+  for (const line of content.replace(/\r\n/g, '\n').split('\n')) {
+    const mark = FENCE_RE.exec(line)?.[1]?.[0];
+    if (mark && (!fence || mark === fence)) { fence = fence ? '' : mark; continue; }
+    if (fence) continue;
+    if (/^##\s+summary\s*$/i.test(line)) { inSummary = true; continue; }
+    if (inSummary && /^#{1,6}\s+/.test(line)) break;
+    if (!inSummary) continue;
+    const cleaned = stripMd(line.replace(/^\s*(?:[-*]|\d+\.)\s+/, ''));
+    if (cleaned) return cleaned;
+  }
+  return undefined;
+}
+
+function crispSentence(text: string, max = SUMMARY_TITLE_MAX): string | undefined {
+  const folded = text.replace(/\s+/g, ' ').trim();
+  if (!folded) return undefined;
+  const parts = folded.split(/(?<=[.!?]["')\]]*)\s+(?=["'(]?[A-Z0-9])/);
+  let sent = parts[0] ?? '';
+  for (let i = 1; i < parts.length && ABBREV_RE.test(sent); i++) sent += ` ${parts[i]}`;
+  if (sent.length <= max) return sent;
+  const slice = sent.slice(0, max - 1);
+  const space = slice.lastIndexOf(' ');
+  const trimmed = (space > max / 2 ? slice.slice(0, space) : slice).replace(/[\s,.;:(-]+$/, '');
+  return trimmed ? `${trimmed}…` : `${slice}…`;
+}
+
+function researchSummaryTitle(v: SealedArtifact): string | undefined {
+  const body = summarySectionLine(v.content);
+  const stored = v.summary ? cleanTitle(v.summary, SUMMARY_TITLE_MAX) : undefined;
+  if (stored && !stored.endsWith('…') && (!body || !body.startsWith(stored))) return crispSentence(stored);
+  if (body) return crispSentence(body);
+  return stored ? crispSentence(stored) : undefined;
+}
+
+function titleFromArtifact(kind: string, v: SealedArtifact): string | undefined {
+  return htmlTitle(kind, v.content)
+    ?? jsonTitle(v.content)
+    ?? markdownH1(v.content)
+    ?? (kind === 'research.report' ? researchSummaryTitle(v) : undefined);
+}
+
+/** Derives a deterministic default session title from the most recently sealed artifact that yields one. */
+export function artifactTitle(
+  artifacts: Readonly<{ kinds: Record<string, { versions: SealedArtifact[] }> }> | null | undefined,
+): DerivedArtifactTitle | undefined {
+  const latest = Object.entries(artifacts?.kinds ?? {})
+    .flatMap(([kind, { versions }]) => {
+      const v = versions.at(-1);
+      return v ? [{ kind, v }] : [];
+    })
+    .sort((a, b) => (b.v.sealedAt - a.v.sealedAt) || a.kind.localeCompare(b.kind));
+  for (const { kind, v } of latest) {
+    const title = titleFromArtifact(kind, v);
+    if (title) return { kind, version: v.version, sealedAt: v.sealedAt, title };
+  }
+  return undefined;
+}
+
+// Precedence: extension setDefaultSessionTitle > recorded caller title > sealed artifact title > cleaned first input.
+function titleEvents(
+  facts: SessionFacts,
+  set: Readonly<SetTitle> | null | undefined,
+  artifacts: Readonly<{ kinds: Record<string, { versions: SealedArtifact[] }> }> | null | undefined,
+): Logical[] {
   if (facts.standing) return [];
   if (set?.title) return [ev(`title:${set.changes}`, 'title.set', set.at, { title: set.title })];
-  return facts.title ? [ev('title', 'title.set', facts.createdAt, { title: facts.title.slice(0, 120) })] : [];
+  if (facts.title && facts.titleSource === 'recorded') return [ev('title', 'title.set', facts.createdAt, { title: facts.title.slice(0, ARTIFACT_TITLE_MAX) })];
+  const derived = artifactTitle(artifacts);
+  if (derived) return [ev(`title:artifact:${derived.kind}:${derived.version}`, 'title.set', derived.sealedAt, { title: derived.title })];
+  return facts.title ? [ev('title', 'title.set', facts.createdAt, { title: facts.title.slice(0, ARTIFACT_TITLE_MAX) })] : [];
 }
 
 // shortcut: a link stands in for a delivery, dated at the seal, until the SDK's deliver records where and when.
@@ -154,7 +294,7 @@ export function currentEvents(rootId: string, facts: SessionFacts, docs: {
   const lastRun = docs.runs.at(-1)?.n ?? 1;
   return [
     ev(`session:${rootId}`, 'session.created', facts.createdAt, { agent: facts.agent, version: facts.version, createdAt: iso(facts.createdAt) }),
-    ...titleEvents(facts, docs.title),
+    ...titleEvents(facts, docs.title, docs.artifacts),
     ...runEvents(docs.runs),
     // A process that comes up without a run is idle, whatever the catalog last held.
     ...(docs.boots ?? []).map((at, i) => ev(`state:boot:${i + 1}`, 'state.changed', at, { state: 'idle' })),

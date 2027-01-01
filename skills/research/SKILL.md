@@ -16,6 +16,8 @@ Answer the user's question with a thoroughly sourced `research.report` artifact 
 
 ## Report format
 ```markdown
+# Short descriptive title of the report
+
 ## Summary
 One short sentence with the bottom-line answer. If the answer covers three or more picks, items, or options, follow it with brief bullets instead of packing them into one sentence.
 
