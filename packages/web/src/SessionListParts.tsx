@@ -9,6 +9,7 @@ import {
   type SortMode,
 } from './sessionTree.ts';
 import { SessionChips } from './slots.tsx';
+import { IssueBadge, issueLinkOf } from './IssueBadge.tsx';
 import { SpendChip } from './SpendChip.tsx';
 import { ActionMenu, MenuDivider, MenuItem } from './ui/index.ts';
 import { useMenu } from './useMenu.ts';
@@ -215,13 +216,33 @@ function RowMenu({ r, title, current, actions }: { r: Row; title: string; curren
   );
 }
 
+function RowTrailing({ r, line, scopeId, title, current, actions }: {
+  r: Row; line: string; scopeId?: string; title: string; current: boolean; actions: RowActions;
+}) {
+  const issue = issueLinkOf(r);
+  const rawCue = rowCueOf(r, line, scopeId);
+  const cue = issue && rawCue === `Issue #${issue.number}` ? undefined : rawCue;
+  const isMonoCue = cue !== undefined && !cue.startsWith('+');
+  return (
+    <span className="col-start-3 row-start-2 flex items-center gap-1.5">
+      <SessionChips sessionKey={r.key} />
+      {issue && <IssueBadge issue={issue} />}
+      {cue && (
+        <span className={`whitespace-nowrap text-[11px] text-muted ${isMonoCue ? 'font-mono' : 'font-medium'}`}>
+          {cue}
+        </span>
+      )}
+      <SpendChip spend={r.spend} className="text-[11px] text-muted" />
+      <RowMenu r={r} title={title} current={current} actions={actions} />
+    </span>
+  );
+}
+
 function RowLink({ r, kind, current, now, actions, folderPinned = false, scopeId }: {
   r: Row; kind: RowKind; current: boolean; now: number; actions: RowActions; folderPinned?: boolean; scopeId?: string;
 }) {
   const l = look(r);
   const rowBg = kind === 'failed' ? 'bg-danger-bg/90' : kind === 'needs' ? 'bg-warm' : '';
-  const cue = rowCueOf(r, l.line, scopeId);
-  const isMonoCue = cue !== undefined && !cue.startsWith('+');
   return (
     <div className={`row group/row relative mx-2 grid min-h-[46px] grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2.5 gap-y-0 rounded-xl px-2.5 py-1.5 transition-colors hover:bg-soft/80 has-[[aria-expanded="true"]]:z-30 ${rowBg}`}>
       <a
@@ -247,16 +268,7 @@ function RowLink({ r, kind, current, now, actions, folderPinned = false, scopeId
         </span>
         <RowSubtitle l={l} />
       </a>
-      <span className="col-start-3 row-start-2 flex items-center gap-1.5">
-        <SessionChips sessionKey={r.key} />
-        {cue && (
-          <span className={`whitespace-nowrap text-[11px] text-muted ${isMonoCue ? 'font-mono' : 'font-medium'}`}>
-            {cue}
-          </span>
-        )}
-        <SpendChip spend={r.spend} className="text-[11px] text-muted" />
-        <RowMenu r={r} title={l.title} current={current} actions={actions} />
-      </span>
+      <RowTrailing r={r} line={l.line} scopeId={scopeId} title={l.title} current={current} actions={actions} />
     </div>
   );
 }

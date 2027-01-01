@@ -2,6 +2,7 @@ import { Fragment, useRef, type ReactNode, type Ref } from 'react';
 import type { Failure, SessionTicket, Spend } from './api.ts';
 import { APPROVING, type SessionTitle } from './kinds.ts';
 import { safeHttpUrl } from './sessionTree.ts';
+import { headerIssueLink, IssueBadge } from './IssueBadge.tsx';
 import { SessionChips } from './slots.tsx';
 import { SpendChip } from './SpendChip.tsx';
 import { ActionMenu, Badge, IconButton, MenuDivider, MenuItem } from './ui/index.ts';
@@ -27,6 +28,7 @@ type Facts = { sessionKey: string; name: SessionTitle; status: string; tone: Ton
 
 // Line 1 identifies the session (a review's whole PR title, its number read only by screen readers since the badge shows it), cut by width alone; line 2 holds facts that wrap instead of clipping on mobile.
 function Title({ sessionKey, name, status, tone, spend, archived, group, ticket }: Facts) {
+  const issue = headerIssueLink(sessionKey, ticket);
   const ticketUrl = safeHttpUrl(ticket?.url);
   return (
     <div className="flex min-w-0 flex-1 flex-col justify-center">
@@ -37,9 +39,10 @@ function Title({ sessionKey, name, status, tone, spend, archived, group, ticket 
       <p className="m-0 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] leading-[18px] text-muted">
         <StatusText text={status} tone={tone} />
         <span className="contents [&>*]:relative [&>*]:before:absolute [&>*]:before:inset-x-0 [&>*]:before:-inset-y-1 [&>*]:before:content-['']"><SessionChips sessionKey={sessionKey} /></span>
+        {issue && <IssueBadge issue={issue} />}
         {name.scope && <span className="min-w-0 truncate">{name.scope}</span>}
         {group && <Badge tone="neutral">{group}</Badge>}
-        {ticket && (ticketUrl
+        {!issue && ticket && (ticketUrl
           ? <a href={ticketUrl} target="_blank" rel="noopener noreferrer" className="font-mono text-link no-underline hover:underline">{ticket.ref}</a>
           : <span className="font-mono text-ink-2">{ticket.ref}</span>)}
         <SpendChip spend={spend} className="flex-none" />
