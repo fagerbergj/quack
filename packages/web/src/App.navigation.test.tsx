@@ -151,7 +151,7 @@ test('hyphenated extension nav routes like #/computer-use render their page inst
     defaultGrid: false,
   };
   mountAt('#/computer-use');
-  expect(await screen.findByText('No active browser sessions')).toBeInTheDocument();
+  expect(await screen.findByText('No active sessions')).toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Computer Use' })).toBeInTheDocument();
   const rail = screen.getAllByRole('navigation', { name: 'Main' })[0]!;
   expect(within(rail).getByRole('link', { name: 'Computer Use' })).toHaveAttribute('aria-current', 'page');
