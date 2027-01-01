@@ -41,6 +41,9 @@ const STANDING_PREFIXES = ['home:', 'briefing:', 'inbox:', 'news:', 'watch:', 'h
 const REPO_KEY_RE = /^(?:github|impl|test-audit|doc-audit|code-hygiene|dep-adopt|maint|dependabot-alert):([^/\s#:]+\/[^/\s#:]+)(?:[#:]|$)/;
 const MOCKUP_REPO_RE = /^mockups:([^/\s:]+)\/([^/\s:]+)/;
 const SENTRY_PROJECT_RE = /^sentry:([^#:/]+)#/i;
+const SLEEPER_KEY_RE = /^sleeper:[^:]+:(\d+):[a-z-]+(?::|$)/;
+const LEGACY_SLEEPER_GROUP_RE = /^sleeper(?:\s*[—–-]\s*week\s*\d+)?$/i;
+const SEASON_OR_WEEK_RE = /^(?:season|week)-(\d+)$/;
 const LABEL_SEGMENT_RE = /^[a-z0-9._-]+(?:\/[a-z0-9._-]+)*$/;
 const LABEL_PATH_MAX = 80;
 const STALE_IDLE_MS = 24 * 3_600_000;
@@ -183,7 +186,30 @@ function repoSegmentMap(rows: readonly Pick<Row, 'key' | 'labels'>[]): Map<strin
   return map;
 }
 
-function extensionFallbackLabels(key: string): string[] {
+type LabelRowInput = Pick<Row, 'key' | 'group' | 'labels'> & Partial<Pick<Row, 'createdAt' | 'lastActivity'>>;
+
+function nflSeasonFromIso(iso: string | undefined): number | undefined {
+  if (!iso) return undefined;
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return undefined;
+  const d = new Date(ms);
+  const year = d.getUTCFullYear();
+  return d.getUTCMonth() < 4 ? year - 1 : year;
+}
+
+function sleeperFallbackLabel(row: Pick<Row, 'key'> & Partial<Pick<Row, 'createdAt' | 'lastActivity'>>): string | undefined {
+  const m = SLEEPER_KEY_RE.exec(row.key);
+  if (!m) return undefined;
+  const week = Number(m[1]);
+  const season = nflSeasonFromIso(row.createdAt || row.lastActivity);
+  const parts = ['sleeper'];
+  if (season !== undefined) parts.push(`season-${season}`);
+  if (Number.isInteger(week) && week >= 1) parts.push(`week-${week}`);
+  return parts.join('/');
+}
+
+function extensionFallbackLabels(row: Pick<Row, 'key'> & Partial<Pick<Row, 'createdAt' | 'lastActivity'>>): string[] {
+  const { key } = row;
   if (key.startsWith('mockups:')) {
     const m = MOCKUP_REPO_RE.exec(key);
     const repo = m?.[2] ? slugifyLabelSegment(m[2]) : undefined;
@@ -194,6 +220,8 @@ function extensionFallbackLabels(key: string): string[] {
     const project = m?.[1] ? slugifyLabelSegment(m[1]) : undefined;
     return [project ? `sentry/${project}` : 'sentry'];
   }
+  const sleeper = sleeperFallbackLabel(row);
+  if (sleeper) return [sleeper];
   if (key === 'homelab:updates' || key.startsWith('homelab:updates:')) return ['homelab/routines'];
   const colon = key.indexOf(':');
   if (colon <= 0) return [];
@@ -203,8 +231,10 @@ function extensionFallbackLabels(key: string): string[] {
   return [];
 }
 
-function legacyFallbackLabels(row: Pick<Row, 'key' | 'group'>, repoMap?: ReadonlyMap<string, string>): string[] {
-  const groupSlug = row.group?.trim() ? slugifyLabelSegment(row.group) : undefined;
+function legacyFallbackLabels(row: Pick<Row, 'key' | 'group'> & Partial<Pick<Row, 'createdAt' | 'lastActivity'>>, repoMap?: ReadonlyMap<string, string>): string[] {
+  const trimmedGroup = row.group?.trim() ?? '';
+  const skipLegacySleeperGroup = Boolean(trimmedGroup) && SLEEPER_KEY_RE.test(row.key) && LEGACY_SLEEPER_GROUP_RE.test(trimmedGroup);
+  const groupSlug = trimmedGroup && !skipLegacySleeperGroup ? slugifyLabelSegment(trimmedGroup) : undefined;
   if (groupSlug) return [groupSlug];
   const repo = repoScopeOf(row.key);
   if (repo) {
@@ -215,11 +245,11 @@ function legacyFallbackLabels(row: Pick<Row, 'key' | 'group'>, repoMap?: Readonl
     if (row.key.startsWith('impl:') || row.key.startsWith('dependabot-alert:')) return [`github/${base}/issues`];
     return [`github/${base}`];
   }
-  return extensionFallbackLabels(row.key);
+  return extensionFallbackLabels(row);
 }
 
 /** Effective normalized label paths for a row, falling back cleanly for legacy sessions without `labels`. */
-export function effectiveLabelsOf(row: Pick<Row, 'key' | 'group' | 'labels'>, repoMap?: ReadonlyMap<string, string>): string[] {
+export function effectiveLabelsOf(row: LabelRowInput, repoMap?: ReadonlyMap<string, string>): string[] {
   if (row.labels !== undefined) {
     const out: string[] = [];
     const seen = new Set<string>();
@@ -236,7 +266,7 @@ export function effectiveLabelsOf(row: Pick<Row, 'key' | 'group' | 'labels'>, re
 }
 
 /** Sorted distinct effective label paths across a set of rows (including legacy fallbacks, for `+ label` suggestions). */
-export function allLabelsOf(rows: readonly Pick<Row, 'key' | 'group' | 'labels'>[]): string[] {
+export function allLabelsOf(rows: readonly LabelRowInput[]): string[] {
   const repoMap = repoSegmentMap(rows);
   const set = new Set<string>();
   for (const r of rows) {
@@ -485,11 +515,30 @@ function isRepoNode(draft: ScopeDraft, allRows: readonly Row[], children: readon
   return false;
 }
 
+function compareNumericChildren(a: ScopeFolder, b: ScopeFolder, mode: SortMode): number {
+  const genDiff = Number(a.segment === 'general') - Number(b.segment === 'general');
+  if (genDiff !== 0) return genDiff;
+  if (mode === 'needs') {
+    const needsDiff = Number(b.hasNeeds) - Number(a.hasNeeds) || Number(b.hasRunning) - Number(a.hasRunning);
+    if (needsDiff !== 0) return needsDiff;
+  }
+  const ma = SEASON_OR_WEEK_RE.exec(a.segment);
+  const mb = SEASON_OR_WEEK_RE.exec(b.segment);
+  if (ma && mb) {
+    const diff = Number(ma[1]) - Number(mb[1]);
+    return mode === 'title' ? diff : -diff;
+  }
+  return compareScopes(a, b, mode);
+}
+
 function compareChildren(parentId: string | undefined, a: ScopeFolder, b: ScopeFolder, mode: SortMode): number {
   if (parentId === undefined) return compareScopes(a, b, mode);
   if (parentId === 'github' || parentId === 'mockups' || parentId === 'sentry') {
     const genDiff = Number(a.segment === 'general') - Number(b.segment === 'general');
     return genDiff !== 0 ? genDiff : compareScopes(a, b, mode);
+  }
+  if (parentId === 'sleeper' || parentId.startsWith('sleeper/season-')) {
+    return compareNumericChildren(a, b, mode);
   }
   return subLayerRank(a.segment) - subLayerRank(b.segment) || a.segment.localeCompare(b.segment);
 }

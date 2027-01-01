@@ -61,6 +61,7 @@ export type MockSession = {
   pinned?: boolean;
   group?: string;
   pendingAsks?: number;
+  createdAt?: string;
   lastActivity: string;
   ticket?: { ref: string; url?: string };
   expectedDeliverables?: MockDeliverable[];

@@ -46,6 +46,36 @@ test('deriveDeterministicTriage derives labels and deliverables from session key
     assert.deepEqual(deriveDeterministicTriage({ sessionKey: `${ns}:run-1` }).labels.map((l) => l.path), [ns], ns);
   }
 
+  // Structured Sleeper keys derive sleeper/season-X/week-Y (NFL season: Jan–Apr belong to prior year).
+  assert.deepEqual(
+    deriveDeterministicTriage({ sessionKey: 'sleeper:1356407594683482112:17:trends', createdAt: '2026-12-29T09:30:04.470Z' }).labels,
+    [{ path: 'sleeper/season-2026/week-17', source: 'rule', rule: 'session key (sleeper)' }],
+  );
+  assert.deepEqual(
+    deriveDeterministicTriage({ sessionKey: 'sleeper:1356407594683482112:18:lineup', createdAt: '2027-01-03T14:00:00.000Z' }).labels.map((l) => l.path),
+    ['sleeper/season-2026/week-18'],
+  );
+  assert.deepEqual(
+    deriveDeterministicTriage({ sessionKey: 'sleeper:999:1:waivers', createdAt: '2027-09-10T12:00:00.000Z' }).labels.map((l) => l.path),
+    ['sleeper/season-2027/week-1'],
+  );
+  assert.deepEqual(
+    deriveDeterministicTriage({
+      sessionKey: 'sleeper:999:4:digest',
+      createdAt: '2027-01-10T12:00:00.000Z',
+      event: { type: 'sleeper.nfl.week_changed', data: { season: '2025' } },
+    }).labels.map((l) => l.path),
+    ['sleeper/season-2025/week-4'],
+  );
+  assert.deepEqual(
+    deriveDeterministicTriage({ sessionKey: 'sleeper:999:17:trends' }).labels.map((l) => l.path),
+    ['sleeper/week-17'],
+  );
+  assert.deepEqual(
+    deriveDeterministicTriage({ sessionKey: 'sleeper:999:0:trends', createdAt: '2026-08-20T12:00:00.000Z' }).labels.map((l) => l.path),
+    ['sleeper/season-2026'],
+  );
+
   const prEv = deriveDeterministicTriage({
     sessionKey: 'work:1',
     event: { type: 'github.pr.opened', data: { fullRepo: 'acme/quack', number: 99, url: 'https://github.com/acme/quack/pull/99' } },
@@ -150,6 +180,17 @@ test('mergeLabels preserves user/locked labels and never re-adds dismissed label
   );
   assert.equal(dismissedNew.changed, false);
   assert.deepEqual(dismissedNew.labels.map((l) => l.path), ['quack/reviews']);
+
+  // Upgrading flat sleeper or week-only rule labels to sleeper/season-X/week-Y drops legacy rule labels while preserving user labels.
+  const migratedSleeper = mergeLabels(
+    [
+      { path: 'sleeper', source: 'rule', rule: 'session key (extension namespace)' },
+      { path: 'sleeper/week-17', source: 'rule', rule: 'session key (sleeper)' },
+    ],
+    deriveDeterministicTriage({ sessionKey: 'sleeper:1356407594683482112:17:trends', createdAt: '2026-12-29T09:30:04.470Z' }).labels,
+  );
+  assert.equal(migratedSleeper.changed, true);
+  assert.deepEqual(migratedSleeper.labels.map((l) => l.path), ['sleeper/season-2026/week-17']);
 });
 
 test('EXTENSION_NAMESPACES stays in parity with web sessionTree fallback', () => {
@@ -209,6 +250,19 @@ test('session.created and artifact.delivered trigger deterministic auto-triage w
   assert.deepEqual(mock.map.get('github:acme/quack#12')?.labels, [{ path: 'github/quack/reviews', source: 'rule', rule: 'session key (github PR review)' }]);
   assert.deepEqual(mock.map.get('github:acme/quack#12')?.expectedDeliverables, [
     { kind: 'github.pr', ref: 'acme/quack#12', url: 'https://github.com/acme/quack/pull/12', status: 'open' },
+  ]);
+
+  mock.map.set('sleeper:1356407594683482112:17:trends', {
+    key: 'sleeper:1356407594683482112:17:trends',
+    state: 'idle',
+    pinned: false,
+    pendingAsks: 0,
+    createdAt: '2026-12-29T09:30:04.470Z',
+    lastActivity: '2027-01-01T09:31:13.764Z',
+  });
+  await svc.dispatchEvent('sleeper:1356407594683482112:17:trends', ev('session.created', { agent: 'sleeper.trends', createdAt: 1000 }, { id: 'c-sleeper' }));
+  assert.deepEqual(mock.map.get('sleeper:1356407594683482112:17:trends')?.labels, [
+    { path: 'sleeper/season-2026/week-17', source: 'rule', rule: 'session key (sleeper)' },
   ]);
 
   await svc.dispatchEvent('impl:acme/quack#9', ev('session.created', { agent: 'quack', createdAt: 1000 }, { id: 'c2' }));

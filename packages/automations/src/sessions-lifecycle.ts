@@ -45,6 +45,7 @@ export type SessionWireSummary = {
   labelSuggestions?: TriageLabelSuggestion[];
   dismissedLabels?: string[];
   pendingAsks?: number;
+  createdAt?: string;
   lastActivity: string;
 };
 
@@ -232,11 +233,16 @@ const matchesDeliverable = (d: TriageDeliverable, kind: string, ref: string) =>
 /** Applies deterministic key/event triage to a session while preserving user/locked/dismissed labels. */
 export async function applyDeterministicTriage(opts: SessionClientOpts, sessionKey: string, event?: LoopEvent): Promise<void> {
   if (!sessionKey) return;
-  const derived = deriveDeterministicTriage({ sessionKey, ...(event && { event }) });
-  if (!derived.labels.length && !derived.deliverables.length) return;
+  const initial = deriveDeterministicTriage({ sessionKey, ...(event && { event }) });
+  if (!initial.labels.length && !initial.deliverables.length) return;
   const found = await fetchSession(opts, sessionKey).catch(() => null);
   const s = found?.session;
   if (!s) return;
+  const derived = deriveDeterministicTriage({
+    sessionKey,
+    ...(event && { event }),
+    createdAt: s.createdAt ?? s.lastActivity,
+  });
   const labels = mergeLabels(s.labels, derived.labels, s.dismissedLabels);
   const deliverables = mergeDeliverables(s.expectedDeliverables, derived.deliverables);
   const patch: Record<string, unknown> = {
