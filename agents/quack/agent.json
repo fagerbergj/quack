@@ -69,6 +69,9 @@
     "research": {
       "deferred": true
     },
+    "sentry": {
+      "deferred": true
+    },
     "skills": {},
     "sleeper": {
       "deferred": true

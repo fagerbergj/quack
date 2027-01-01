@@ -14,6 +14,7 @@ const IMPL_KEY_RE = /^impl:([^/\s#]+)\/([^/\s#]+)#(\d+)$/;
 const ALERT_KEY_RE = /^dependabot-alert:([^/\s#]+)\/([^/\s#]+)#(\d+)$/;
 const REPO_ROUTINE_RE = /^(?:test-audit|doc-audit|code-hygiene|maint):([^/\s:]+)\/([^/\s:]+)/;
 const MOCKUP_REPO_RE = /^mockups:([^/\s:]+)\/([^/\s:]+)/;
+const SENTRY_PROJECT_RE = /^sentry:([^#:/]+)#/i;
 const ROUTINE_PREFIX_RE = /^(briefing|inbox|news|watch):/;
 const LEGACY_ROUTINE_RE = /^(briefing|inbox|news|watch)\/routines$/;
 const GITHUB_REPO_LABEL_RE = /^github\/([^/]+)\/(prs|issues|reviews|routines)$/;
@@ -21,7 +22,7 @@ const MOCKUP_REPO_LABEL_RE = /^mockups\/([^/]+)$/;
 export const EXTENSION_NAMESPACES = new Set([
   'automations', 'briefing', 'browser', 'contracts', 'doctor', 'eval',
   'google', 'homelab', 'inbox', 'memory', 'mockups', 'news',
-  'remarkable', 'research', 'sleeper', 'watch',
+  'remarkable', 'research', 'sentry', 'sleeper', 'watch',
 ]);
 const PR_URL_RE = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/i;
 
@@ -73,6 +74,10 @@ function deriveFromKey(sessionKey: string, labels: TriageLabel[], deliverables: 
   if (sessionKey.startsWith('mockups:')) {
     const m = MOCKUP_REPO_RE.exec(sessionKey);
     return addLabel(m ? `mockups/${m[2]}` : 'mockups', 'session key (mockups)');
+  }
+  if (sessionKey.startsWith('sentry:')) {
+    const s = SENTRY_PROJECT_RE.exec(sessionKey);
+    return addLabel(s ? `sentry/${s[1]}` : 'sentry', 'session key (sentry)');
   }
   if (sessionKey === 'homelab:updates' || sessionKey.startsWith('homelab:updates:')) {
     return addLabel('homelab/routines', 'session key (routine)');

@@ -33,6 +33,8 @@ test('deriveDeterministicTriage derives labels and deliverables from session key
 
   assert.deepEqual(deriveDeterministicTriage({ sessionKey: 'mockups:landing' }).labels.map((l) => l.path), ['mockups']);
   assert.deepEqual(deriveDeterministicTriage({ sessionKey: 'mockups:acme/quack:inbox' }).labels.map((l) => l.path), ['mockups/quack']);
+  assert.deepEqual(deriveDeterministicTriage({ sessionKey: 'sentry:quack-backend#42' }).labels.map((l) => l.path), ['sentry/quack-backend']);
+  assert.deepEqual(deriveDeterministicTriage({ sessionKey: 'sentry:triage' }).labels.map((l) => l.path), ['sentry']);
   assert.deepEqual(deriveDeterministicTriage({ sessionKey: 'homelab:alerts:disk' }).labels.map((l) => l.path), ['homelab']);
   assert.deepEqual(deriveDeterministicTriage({ sessionKey: 'homelab:updates' }).labels.map((l) => l.path), ['homelab/routines']);
   for (const prefix of ['briefing', 'inbox', 'news', 'watch']) {

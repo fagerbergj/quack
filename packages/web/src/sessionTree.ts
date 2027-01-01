@@ -35,11 +35,12 @@ const ROUTINE_EXTENSION_PREFIXES = new Set(['briefing', 'inbox', 'news', 'watch'
 const EXTENSION_NAMESPACES = new Set([
   'automations', 'briefing', 'browser', 'contracts', 'doctor', 'eval',
   'google', 'homelab', 'inbox', 'memory', 'mockups', 'news',
-  'remarkable', 'research', 'sleeper', 'watch',
+  'remarkable', 'research', 'sentry', 'sleeper', 'watch',
 ]);
 const STANDING_PREFIXES = ['home:', 'briefing:', 'inbox:', 'news:', 'watch:', 'homelab:updates', ...REPO_ROUTINE_PREFIXES] as const;
 const REPO_KEY_RE = /^(?:github|impl|test-audit|doc-audit|code-hygiene|maint|dependabot-alert):([^/\s#:]+\/[^/\s#:]+)(?:[#:]|$)/;
 const MOCKUP_REPO_RE = /^mockups:([^/\s:]+)\/([^/\s:]+)/;
+const SENTRY_PROJECT_RE = /^sentry:([^#:/]+)#/i;
 const LABEL_SEGMENT_RE = /^[a-z0-9._-]+(?:\/[a-z0-9._-]+)*$/;
 const LABEL_PATH_MAX = 80;
 const STALE_IDLE_MS = 24 * 3_600_000;
@@ -184,6 +185,11 @@ function extensionFallbackLabels(key: string): string[] {
     const m = MOCKUP_REPO_RE.exec(key);
     const repo = m?.[2] ? slugifyLabelSegment(m[2]) : undefined;
     return [repo ? `mockups/${repo}` : 'mockups'];
+  }
+  if (key.startsWith('sentry:')) {
+    const m = SENTRY_PROJECT_RE.exec(key);
+    const project = m?.[1] ? slugifyLabelSegment(m[1]) : undefined;
+    return [project ? `sentry/${project}` : 'sentry'];
   }
   if (key === 'homelab:updates' || key.startsWith('homelab:updates:')) return ['homelab/routines'];
   const colon = key.indexOf(':');
@@ -443,7 +449,7 @@ function insertLabelPath(roots: Map<string, ScopeDraft>, segments: readonly stri
 function formatNodeName(draft: ScopeDraft, siblingHasBoth: boolean): string {
   if (draft.id === UNTAGGED_ID) return OTHER_LABEL;
   if (draft.depth === 0) return draft.id;
-  if (draft.parentId === 'github' || draft.parentId === 'mockups') {
+  if (draft.parentId === 'github' || draft.parentId === 'mockups' || draft.parentId === 'sentry') {
     return draft.segment === 'general' ? 'General' : draft.segment;
   }
   return formatSubLayerName(draft.segment, siblingHasBoth);
@@ -466,7 +472,7 @@ function isRepoNode(draft: ScopeDraft, allRows: readonly Row[], children: readon
 
 function compareChildren(parentId: string | undefined, a: ScopeFolder, b: ScopeFolder, mode: SortMode): number {
   if (parentId === undefined) return compareScopes(a, b, mode);
-  if (parentId === 'github' || parentId === 'mockups') {
+  if (parentId === 'github' || parentId === 'mockups' || parentId === 'sentry') {
     const genDiff = Number(a.segment === 'general') - Number(b.segment === 'general');
     return genDiff !== 0 ? genDiff : compareScopes(a, b, mode);
   }

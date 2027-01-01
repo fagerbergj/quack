@@ -28,6 +28,7 @@ COPY packages/remarkable/package.json packages/remarkable/
 COPY packages/research/package.json packages/research/
 COPY packages/runtime/package.json packages/runtime/
 COPY packages/sdk/package.json packages/sdk/
+COPY packages/sentry/package.json packages/sentry/
 COPY packages/session/package.json packages/session/
 COPY packages/sleeper/package.json packages/sleeper/
 COPY packages/subagent/package.json packages/subagent/
