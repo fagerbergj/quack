@@ -44,8 +44,14 @@ test('detectCiGaming and prDescriptionProblems catch skipped tests, CI bypasses,
 
   assert.equal(isTestFile('app/src/androidTest/java/com/example/ShellNavigationTest.kt'), true);
   assert.equal(isTestFile('app/src/test/java/com/example/ThemeTest.kt'), true);
+  assert.equal(isTestFile('app/src/main/java/com/example/FooTest.kt'), true);
+  assert.equal(isTestFile('app/src/main/java/com/example/FooTests.java'), true);
+  assert.equal(isTestFile('app/src/main/java/com/example/Contest.kt'), false);
+  assert.equal(isTestFile('app/src/main/java/com/example/Latest.java'), false);
   assert.equal(isTestFile('app/src/main/java/com/example/Theme.kt'), false);
   assert.equal(detectCiGaming(['diff --git a/app/src/androidTest/java/ShellTest.kt b/app/src/androidTest/java/ShellTest.kt', '--- a/app/src/androidTest/java/ShellTest.kt', '+++ b/app/src/androidTest/java/ShellTest.kt', '@@ -1,1 +1,2 @@', '+@Ignore', ' @Test fun works() {}'].join('\n')).length, 1);
+  assert.equal(detectCiGaming(['diff --git a/app/src/main/java/FooTests.java b/app/src/main/java/FooTests.java', '--- a/app/src/main/java/FooTests.java', '+++ b/app/src/main/java/FooTests.java', '@@ -1,1 +1,2 @@', '+@Disabled', ' @Test void works() {}'].join('\n')).length, 1);
+  assert.equal(detectCiGaming(['diff --git a/app/src/main/java/Contest.kt b/app/src/main/java/Contest.kt', '--- a/app/src/main/java/Contest.kt', '+++ b/app/src/main/java/Contest.kt', '@@ -1,1 +1,2 @@', '+@Ignore', ' fun run() {}'].join('\n')).length, 0);
   assert.match(prDeclaration.checks.logic_tested!.question.instructions, /sandbox|KVM|emulator/i);
   assert.match(prDeclaration.checks.task_fulfilled!.question.instructions, /sandbox|KVM|emulator/i);
 

@@ -18,9 +18,11 @@ export const MOCKUP_APPROVED_KIND = 'mockup.approved';
 
 const CONVENTIONAL_RE = /^[a-z]+(\([^)]+\))?!?: \S/;
 const GENERIC_TITLE_RE = /^(?:fix(?:ed)?(?:\s+(?:bug|build|issue|typo|test))?|update[ds]?|changes?|wip|draft|misc|cleanup|phase\s+\d+|part\s+\d+)$/i;
-const TEST_FILE_RE = /\.(?:test|spec)\.[a-z0-9]+$|_test\.go$|Tests?\.(?:kt|java)$|(?:^|\/)(?:tests?|androidTest|__tests__|fixtures)\//i;
+const TEST_FILE_RE = /\.(?:test|spec)\.[a-z0-9]+$|_test\.go$|(?:^|\/)(?:tests?|androidTest|__tests__|fixtures)\//i;
+// Case-sensitive: `Test`/`Tests` must be a capital-T suffix, not the lowercase tail of Contest/Latest.
+const ANDROID_TEST_RE = /(?:^|\/)[^/]*Tests?\.(?:kt|java)$/;
 /** True when a repo-relative path belongs to a unit, instrumented, or fixture test file. */
-export const isTestFile = (file: string): boolean => TEST_FILE_RE.test(file);
+export const isTestFile = (file: string): boolean => TEST_FILE_RE.test(file) || ANDROID_TEST_RE.test(file);
 const DOC_OR_CONFIG_RE = /\.(?:md|mdx|rst|txt|json|jsonc|ya?ml|toml|lock|sum|svg|png|css)$|^\.github\//i;
 const LOCKFILE_RE = /(?:^|\/)(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock|go\.sum|Cargo\.lock|poetry\.lock|uv\.lock)$/;
 const WORKFLOW_FILE_RE = /^\.github\/workflows\/.+\.ya?ml$/i;
@@ -124,7 +126,7 @@ async function findLeakedArtifacts(r: RepoCtx, from: string): Promise<string[]> 
 export function detectCiGaming(diff: string): string[] {
   const problems: string[] = [];
   for (const { file, text } of splitFileDiffs(diff)) {
-    const skip = TEST_FILE_RE.test(file) ? addedLineMatches(text, SKIP_TEST_RE) : undefined;
+    const skip = isTestFile(file) ? addedLineMatches(text, SKIP_TEST_RE) : undefined;
     if (skip) problems.push(`${file} introduces a skipped test (${skip})`);
     const bypass = WORKFLOW_FILE_RE.test(file) ? addedLineMatches(text, CI_BYPASS_RE) : undefined;
     if (bypass) problems.push(`${file} weakens a CI check (${bypass})`);
@@ -236,8 +238,8 @@ export function prInputs(config: SessionConfig) {
     const hunks: PrHunkItem[] = fileDiffs.slice(0, MAX_HUNKS).map((f, i) => ({ id: `hunk-${i + 1}`, file: f.file, diff: cut(f.text, MAX_HUNK_CHARS) }));
     const runSummary = runs.slice(-20).map((r) => `${r.failed ? 'FAIL' : 'OK'}: ${r.command}`).join('\n');
     const task = await taskContextOf(api, t, ctx);
-    const prodFiles = fileDiffs.filter((f) => !TEST_FILE_RE.test(f.file) && !DOC_OR_CONFIG_RE.test(f.file)).map((f) => f.file);
-    const testDiffs = fileDiffs.filter((f) => TEST_FILE_RE.test(f.file));
+    const prodFiles = fileDiffs.filter((f) => !isTestFile(f.file) && !DOC_OR_CONFIG_RE.test(f.file)).map((f) => f.file);
+    const testDiffs = fileDiffs.filter((f) => isTestFile(f.file));
     return {
       prSummary: cut(`${bodyText}\n\nCommits:\n${parsed?.commits.join('\n') ?? ''}\n\nDiffstat:\n${parsed?.diffStat ?? ''}`, 6_000),
       prDiff: cut(`${bodyText}\n\nDiffstat:\n${parsed?.diffStat ?? ''}\n\nRecorded bash runs:\n${runSummary || '(none)'}\n\nDiff:\n${fitDiffs(fileDiffs, 8_000)}`, 12_000),
