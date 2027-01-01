@@ -187,6 +187,12 @@ test('Tree mode collapses scopes by default, persists expansion, duplicates mult
   await userEvent.click(screen.getByRole('menuitemradio', { name: 'Title' }));
   expect(location.hash).toBe('#/sessions?sort=title');
   expect(fetchMock.mock.calls.filter(([u]) => String(u).startsWith('sessions?')).length).toBe(listCallsBefore);
+  // Title sort orders scopes alphabetically (home-server, lintdec, quack, Other).
+  const scopeNamesByTitle = ['home-server', 'lintdec', 'quack', 'Other'];
+  const scopeEls = scopeNamesByTitle.map((n) => screen.getByRole('region', { name: n }));
+  for (let i = 1; i < scopeEls.length; i++) {
+    expect(scopeEls[i - 1]!.compareDocumentPosition(scopeEls[i]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  }
 
   await userEvent.click(screen.getByRole('button', { name: 'Sort: Title' }));
   await userEvent.click(screen.getByRole('menuitem', { name: 'Collapse all scopes' }));

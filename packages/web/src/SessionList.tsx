@@ -369,8 +369,8 @@ function SessionsHeader({ activeCount, standalone, aiTriage, sort, onSort, onExp
   onOpenTriage: () => void;
 }) {
   return (
-    <div className={`mb-2.5 items-center gap-2 ${standalone ? 'flex pt-1 lg:pt-3' : 'flex'}`}>
-      <p className={`wordmark m-0 leading-tight text-ink ${standalone ? 'text-[22px]' : 'text-[18px]'}`}>Sessions</p>
+    <div className={`mb-2.5 flex items-center gap-2 ${standalone ? 'pt-0 lg:pt-3' : ''}`}>
+      <p className={`wordmark m-0 leading-tight text-ink ${standalone ? 'hidden text-[22px] lg:block' : 'text-[18px]'}`}>Sessions</p>
       {activeCount !== undefined && (
         <span className="text-xs font-medium tabular-nums text-muted">{activeCount} active</span>
       )}

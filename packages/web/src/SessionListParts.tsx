@@ -1,4 +1,5 @@
 import { useState, type MouseEvent } from 'react';
+import { EXTENSIONS } from './extensions/index.ts';
 import { look, type Look, type Tone } from './kinds.ts';
 import { age, type Row } from './sessions.ts';
 import {
@@ -38,29 +39,61 @@ function Chevron({ open, size = 13 }: { open: boolean; size?: number }) {
   );
 }
 
-function ScopeIcon({ id, isUntagged }: { id: string; isUntagged: boolean }) {
-  if (isUntagged) {
+const NAMESPACE_ICON_PATHS: Record<string, string> = {
+  briefing: 'M12 3v2M5.6 5.6l1.4 1.4M18.4 5.6l-1.4 1.4M3 16h18M7 16a5 5 0 0 1 10 0M5 20h14',
+  inbox: 'M4 6h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1ZM3.5 7.5 12 13l8.5-5.5',
+  watch: 'M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12ZM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z',
+};
+
+function extensionIconPath(id: string): string | undefined {
+  if (id === 'github') return undefined;
+  const probe = { key: `${id}:probe`, agent: 'quack', title: '' };
+  for (const ext of EXTENSIONS) {
+    if (ext.nav?.route === id) return ext.nav.icon;
+    if (ext.session?.match(probe)) return ext.session.icon;
+  }
+  return NAMESPACE_ICON_PATHS[id];
+}
+
+function ScopeIcon({ scope }: { scope: Pick<ScopeFolder, 'id' | 'isUntagged' | 'isRepo'> }) {
+  const cls = 'flex-none text-muted';
+  if (scope.isUntagged) {
     return (
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="flex-none text-muted">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
         <path d="M22 12h-6l-2 3h-4l-2-3H2M5 5h14l3 7v7H2v-7l3-7Z" />
       </svg>
     );
   }
-  if (id === 'homelab' || id === 'home-server') {
+  if (scope.id === 'home-server') {
     return (
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="flex-none text-muted">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
         <rect x="3" y="4" width="18" height="7" rx="2" />
         <rect x="3" y="13" width="18" height="7" rx="2" />
         <path d="M7 7.5h.01M7 16.5h.01" />
       </svg>
     );
   }
+  const extPath = extensionIconPath(scope.id);
+  if (extPath) {
+    return (
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+        <path d={extPath} />
+      </svg>
+    );
+  }
+  if (scope.isRepo) {
+    return (
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+        <circle cx="6" cy="6" r="2.4" />
+        <circle cx="6" cy="18" r="2.4" />
+        <circle cx="18" cy="8" r="2.4" />
+        <path d="M6 8.4v7.2M18 10.4c0 4-5 3-8.4 4.2" />
+      </svg>
+    );
+  }
   return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="flex-none text-muted">
-      <circle cx="6" cy="6" r="2.4" />
-      <circle cx="6" cy="18" r="2.4" />
-      <circle cx="18" cy="8" r="2.4" />
-      <path d="M6 8.4v7.2M18 10.4c0 4-5 3-8.4 4.2" />
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z" />
     </svg>
   );
 }
@@ -326,7 +359,7 @@ export function ScopeSection({ scope, autoExpand = false, isOpen, onToggle, ctx,
           className="focus-ring flex min-h-9 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg border-0 bg-transparent px-2 py-1.5 text-left text-[13.5px] font-semibold text-ink"
         >
           <Chevron open={open} />
-          <ScopeIcon id={scope.id} isUntagged={scope.isUntagged} />
+          <ScopeIcon scope={scope} />
           <span className="min-w-0 truncate">{scope.name}</span>{' '}
           <span className="font-mono text-[11.5px] font-normal tabular-nums text-muted">{scope.distinctCount}</span>
           {!open && scope.hasNeeds && (
