@@ -13,7 +13,7 @@ export type CheckupManagerDeps = {
 
 function buildCheckupPrompt(checkup: Checkup, checks: CheckItem[], signals: Signal[]): string {
   return [
-    `Load the doctor skill and run checkup \`${checkup.id}\` (trigger: ${checkup.trigger}).`,
+    `Run checkup \`${checkup.id}\` (trigger: ${checkup.trigger}).`,
     'Investigate each scoped issue below using `doctor_status`, `doctor_run_checks`, and `doctor_signals`.',
     `For every subject, call \`doctor_record_diagnosis\` with \`checkup_id: "${checkup.id}"\`, a reproducibility outcome ("still_failing", "cleared", or "inconclusive"), a 1-2 sentence plain-English summary, and a concrete recommendation.`,
     'Then seal a concise `doctor.report` artifact via `deliver_artifact`.',
@@ -87,6 +87,7 @@ export function createCheckupManager(deps: CheckupManagerDeps) {
         if (!targets.checks.length && !targets.signals.length) return finalize(checkup, []);
         const reply = await submitToSession(deps.distributorUrl, {
           key: sessionKey, agent: 'quack', title: 'Doctor Checkup', requestId: `doctor-checkup:${id}`,
+          skills: ['doctor'],
           input: buildCheckupPrompt(checkup, targets.checks, targets.signals),
         }, deps.fetch);
         if (!reply.ok) fail(checkup, `Could not start checkup session (HTTP ${reply.status}).`);

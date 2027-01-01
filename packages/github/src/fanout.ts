@@ -111,7 +111,7 @@ async function dispatchOne(
       return { status: 'skipped' };
     }
     if (parsed.dryRun) return { status: 'dispatched' };
-    const base = `Load the ${parsed.skill} skill for ${repo.fullName}.`;
+    const base = `Run ${parsed.skill} for ${repo.fullName}.`;
     const input = parsed.prompt ? `${base}\n\n${parsed.prompt}` : base;
     const trust = minTrust(repo.private ? 'private' : 'public', callerTrust) ?? 'public';
     const res = await submitToSession(
@@ -121,6 +121,7 @@ async function dispatchOne(
         agent: parsed.agent,
         trust,
         title: `${parsed.titlePrefix}: ${repo.fullName}`,
+        skills: [parsed.skill],
         input,
         requestId: `fanout:${parsed.skill}:${repo.fullName}:${todayIso}`,
         whenBusy: 'followUp',

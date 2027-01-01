@@ -133,7 +133,9 @@ test('agentic run dispatches news:curator session, polls merged candidates, publ
 
   assert.equal(sessionSubmissions.length, 1);
   assert.match(sessionSubmissions[0]!.url, /\/sessions\/news%3Acurator\/invocations\?agent=quack$/);
-  assert.match(String(sessionSubmissions[0]!.body.input), new RegExp(`news-curator.*${runStart.json.id}`));
+  assert.deepEqual(sessionSubmissions[0]!.body.skills, ['news-curator']);
+  assert.match(String(sessionSubmissions[0]!.body.input), new RegExp(`^Run a News Report curation pass for run_id="${runStart.json.id}"`));
+  assert.doesNotMatch(String(sessionSubmissions[0]!.body.input), /Load the/i);
 
   const polled = await callMcp<PollCandidatesResult>('news_poll_candidates', { run_id: runStart.json.id, force_all_sources: true });
   assert.equal(polled.isError, false);

@@ -218,6 +218,7 @@ export type SessionSubmission = {
   meta?: object;
   whenBusy?: 'followUp' | 'steer';
   wait?: boolean;
+  skills?: string[];
 };
 
 /** The distributor's invocation request for a session: the encoded-key URL and the JSON body. */

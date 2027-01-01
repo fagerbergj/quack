@@ -21,6 +21,7 @@ export type ServiceConfig = {
   subscribe?: AppContext['subscribe'];
   invokeAction?: AppContext['invokeAction'];
   manifests?: readonly ExtensionManifest[];
+  knownSkills?: ReadonlySet<string>;
   now?: () => Date;
   fetch?: typeof fetch;
   tickMs?: number;
@@ -88,6 +89,7 @@ export function createAutomationsService(config: ServiceConfig): App & {
     const submission: SessionSubmission = {
       key: s.sessionKey!, ...(s.workflow ? { workflow: s.workflow } : { agent: s.agent! }), ...(s.trust && { trust: s.trust }),
       input: s.input!, requestId: `schedule:${s.id}:${occIso}`, ...(s.title && { title: s.title }),
+      ...(s.skills?.length && { skills: s.skills }),
       ...(s.whenBusy === 'steer' && { whenBusy: 'steer' }),
     };
     const { res, durationMs } = await timedSubmit(submission);
@@ -312,7 +314,7 @@ export function createAutomationsService(config: ServiceConfig): App & {
     const target = s.workflow ? { workflow: s.workflow } : { agent: renderTemplate(s.agent!, vars).trim() || s.agent! };
     return {
       key: targetKey, ...target, trust: effectiveTrust, input: renderTemplate(s.input!, vars),
-      requestId: `trigger:${s.id}:${dedupeKey}`, ...(title && { title }), ...(s.whenBusy === 'steer' && { whenBusy: 'steer' }),
+      requestId: `trigger:${s.id}:${dedupeKey}`, ...(title && { title }), ...(s.skills?.length && { skills: s.skills }), ...(s.whenBusy === 'steer' && { whenBusy: 'steer' }),
     };
   }
 
@@ -469,6 +471,7 @@ export function createAutomationsService(config: ServiceConfig): App & {
       input: def.input!,
       requestId: `manual:${id}:${occurrence.slice('manual:'.length)}`,
       ...(def.title && { title: def.title }),
+      ...(def.skills?.length && { skills: def.skills }),
       whenBusy: def.whenBusy === 'steer' ? 'steer' : 'followUp',
     };
     const { res, durationMs } = await timedSubmit(submission);
@@ -508,7 +511,7 @@ export function createAutomationsService(config: ServiceConfig): App & {
     runAiTriageSuggestions(sessionClient, sessionKey, { aiTriageEnabled, suggestLabels: config.suggestLabels });
 
   const handle = createAutomationsRouter({
-    store, manifests: config.manifests, now, dispatchEvent, pause, resume, runNow,
+    store, manifests: config.manifests, knownSkills: config.knownSkills, now, dispatchEvent, pause, resume, runNow,
     listSessions: (args) => listSessionsForMcp(sessionClient, args),
     organizeSessions: (args) => organizeSessionsForMcp(sessionClient, args),
     getAiTriage, setAiTriage, suggestSessionLabels,

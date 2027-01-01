@@ -326,7 +326,8 @@ test('github.fanout_repos dispatches deterministic daily sessions, respects excl
   assert.equal(submitted[0]!.url, 'http://dist/sessions/test-audit%3Aacme%2Factive/invocations?agent=quack&trust=public');
   assert.deepEqual(submitted[0]!.body, {
     title: 'Test Audit: acme/active',
-    input: 'Load the test-audit skill for acme/active.\n\nKeep PRs small.',
+    skills: ['test-audit'],
+    input: 'Run test-audit for acme/active.\n\nKeep PRs small.',
     requestId: 'fanout:test-audit:acme/active:2026-05-03',
     whenBusy: 'followUp',
   });

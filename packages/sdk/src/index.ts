@@ -43,7 +43,7 @@ export { escapeTerm, unescapeTerm } from './query.ts';
 export { approvalOpenedData, artifactDeliveredData, artifactSealedData, assertSealFits, eventBytes, EVENT_MAX_BYTES } from './channel.ts';
 export { SessionTitle, setDefaultSessionTitle, type SessionTitleDoc } from './title.ts';
 export { appMcpCaller, appMcpExtension, createMcpClient, createMcpHandler, deferredFromConfig, deferTools, MCP_PROTOCOL_VERSION, mcpExtension, mcpToolsToRegistrations, type McpClientOptions, type McpExtensionOptions, type McpServerOptions, type McpToolAnnotations, type McpToolDef, type McpToolInfo } from './mcp.ts';
-export { createLoadSkillTool, loadSkillsDir, parseSkillMarkdown, skillsExtension, type SkillDef, type SkillsExtensionOptions } from './skills.ts';
+export { ActiveSkills, activateSkills, createLoadSkillTool, loadSkillsDir, parseSkillMarkdown, skillsExtension, skillsOf, type ActiveSkillsDoc, type SkillDef, type SkillsExtensionOptions } from './skills.ts';
 export { evalNow, evalNowMs } from './clock.ts';
 export { formatGraphMermaid, resolvePluginGraph, transitiveDependents, transitiveRequirements, type EdgeKind, type ExtensionGraphView, type ExtensionNodeView, type PluginGraphEdge, type PluginGraphNode, type PluginGraphResult } from './graph.ts';
 export { Alerts, raiseAlert, type Alert, type AlertInput, type AlertsDoc } from './alerts.ts';

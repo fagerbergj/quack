@@ -103,7 +103,7 @@ export function buildPlaytestPrompt(input: { url: string; game: string; notes?: 
     ].join('\n');
   }
   const lines = [
-    `Load the \`game-playtest\` skill and playtest **${input.game}** at \`${input.url}\`.`,
+    `Playtest **${input.game}** at \`${input.url}\`.`,
     '',
     `- Target URL: ${input.url}`,
     ...(input.preset ? [`- Starting viewport preset: ${input.preset}`] : []),
@@ -318,6 +318,7 @@ export function createComputerUseService(deps: ComputerUseServiceDeps): Computer
         agent: 'quack',
         trust: 'private',
         title,
+        ...(kind !== 'android' && { skills: ['game-playtest'] }),
         input: buildPlaytestPrompt({ url: validatedUrl, game, notes: input.notes, preset: input.preset, driver: kind }),
         requestId: `computer-use-playtest:${slug}:${now()}`,
       },

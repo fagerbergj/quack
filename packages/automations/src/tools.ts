@@ -4,7 +4,7 @@ import type { McpToolResult } from './sessions-lifecycle.ts';
 import type { PauseState } from './store.ts';
 
 export type AutomationsMcpDeps = {
-  list: () => Array<{ id: string; enabled?: boolean; agent?: string; workflow?: string; action?: string; trust?: string; sessionKey?: string; cron?: string; tz?: string; times?: string[]; on?: EventTrigger; nextRun: string | null; lastRun: string | null }>;
+  list: () => Array<{ id: string; enabled?: boolean; agent?: string; workflow?: string; action?: string; trust?: string; sessionKey?: string; skills?: string[]; cron?: string; tz?: string; times?: string[]; on?: EventTrigger; nextRun: string | null; lastRun: string | null }>;
   register: (id: string, body: Record<string, unknown>) => { status: number; body: unknown };
   remove: (id: string) => boolean;
   getPauseState: () => PauseState;
@@ -35,6 +35,7 @@ export const AUTOMATIONS_MCP_INFO: readonly McpToolInfo[] = [
         params: { type: 'object', description: 'Parameters object passed to action (string values support strict {{...}} templates)' },
         sessionKey: { type: 'string', description: 'Target session key (e.g. "home:main" or "briefing:morning")' },
         input: { type: 'string', description: 'Prompt message submitted when the automation fires' },
+        skills: { type: 'array', items: { type: 'string' }, description: 'Optional skill names to activate structurally on the target session before submitting input (mutually exclusive with action)' },
         cron: { type: 'string', description: '5-field cron expression (mutually exclusive with times and on)' },
         tz: { type: 'string', description: 'Optional IANA timezone for cron (e.g. "America/Chicago")' },
         times: { type: 'array', items: { type: 'string' }, description: 'Explicit ISO-8601 fire times (mutually exclusive with cron and on)' },
@@ -153,7 +154,7 @@ export function automationsMcpTools(deps: AutomationsMcpDeps): McpToolDef[] {
           const when = s.on ? `on="${s.on.event}"` : s.cron ? `cron="${s.cron}"${s.tz ? ` tz=${s.tz}` : ''}` : `times=${(s.times ?? []).join(',')}`;
           const target = s.action ? `action=${s.action}` : s.workflow ? `workflow=${s.workflow}` : `agent=${s.agent}`;
           const sessionPart = s.sessionKey ? ` | session=${s.sessionKey}` : '';
-          const flags = [...(s.enabled === false ? ['paused'] : []), ...(s.trust ? [`trust=${s.trust}`] : [])];
+          const flags = [...(s.enabled === false ? ['paused'] : []), ...(s.trust ? [`trust=${s.trust}`] : []), ...(s.skills?.length ? [`skills=${s.skills.join(',')}`] : [])];
           return `- ${s.id} | ${target}${sessionPart} | ${when}${flags.length ? ` | ${flags.join(' ')}` : ''} | next=${s.nextRun ?? 'none'} | last=${s.lastRun ?? 'never'}`;
         });
         return { text: header ? [header, ...lines].join('\n') : lines.join('\n') };

@@ -362,7 +362,9 @@ test('createComputerUseApp serves overview, sessions, binary frame proxy with de
   assert.equal(ptJson.sessionKey, 'playtest:quackstorm');
   assert.equal(ptJson.game, 'Quackstorm');
   assert.equal(submitted.length, 1);
-  assert.match(typeof submitted[0]?.body.input === 'string' ? submitted[0].body.input : '', /game-playtest/);
+  assert.deepEqual(submitted[0]?.body.skills, ['game-playtest']);
+  assert.match(typeof submitted[0]?.body.input === 'string' ? submitted[0].body.input : '', /^Playtest \*\*Quackstorm\*\* at `http:\/\/games:3000\/games\/quackstorm`\./);
+  assert.doesNotMatch(typeof submitted[0]?.body.input === 'string' ? submitted[0].body.input : '', /Load the/i);
 
   // Unconfigured app fails fast with 503 on POST /playtest without calling distributor
   let unconfiguredDistributorCalls = 0;
@@ -639,6 +641,7 @@ test('Android driver target validation, side-by-side multi-driver routing, APK p
   assert.equal(ptRes.status, 200);
   const ptJson = await ptRes.json() as { sessionKey: string; game: string };
   assert.equal(ptJson.sessionKey, 'playtest:nightsout');
+  assert.equal(submitted[0]?.skills, undefined);
   assert.match(typeof submitted[0]?.input === 'string' ? submitted[0].input : '', /Android/i);
 
   // DELETE /sessions closes sessions across BOTH browser and Android drivers.

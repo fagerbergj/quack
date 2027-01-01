@@ -75,7 +75,7 @@ function applyMaxRounds(merged: Record<string, unknown>, value: unknown) {
   merged.on = on;
 }
 
-function applyAutomationPatch(existing: Automation, raw: Record<string, unknown>): Automation {
+function applyAutomationPatch(existing: Automation, raw: Record<string, unknown>, knownSkills?: ReadonlySet<string>): Automation {
   const unknown = Object.keys(raw).filter((k) => !AUTOMATION_FIELDS.has(k) && k !== 'maxRounds');
   if (unknown.length) throw unprocessable(`unknown field: ${unknown.join(', ')}`);
   const merged = mergePatch(existing, raw);
@@ -83,7 +83,7 @@ function applyAutomationPatch(existing: Automation, raw: Record<string, unknown>
   if (isPlainObject(raw.on) && isPlainObject(existing.on)) merged.on = mergeEventTrigger(existing.on, raw.on);
   if ('maxRounds' in raw) applyMaxRounds(merged, raw.maxRounds);
   try {
-    return validate({ ...(merged as Omit<Automation, 'id'>), id: existing.id });
+    return validate({ ...(merged as Omit<Automation, 'id'>), id: existing.id }, knownSkills ? { knownSkills } : undefined);
   } catch (err) {
     throw unprocessable((err as Error).message);
   }
@@ -198,6 +198,7 @@ function parseRunNowParams(body: Record<string, unknown>): ActionParams | undefi
 export function createAutomationsRouter(deps: {
   store: AutomationsStore;
   manifests?: readonly ExtensionManifest[];
+  knownSkills?: ReadonlySet<string>;
   now: () => Date;
   dispatchEvent: (session: string, event: LoopEvent) => Promise<unknown>;
   pause: (reason?: string) => PauseState;
@@ -209,7 +210,7 @@ export function createAutomationsRouter(deps: {
   setAiTriage: (enabled: boolean) => boolean;
   suggestSessionLabels: (sessionKey: string) => Promise<AiTriageResult>;
 }) {
-  const { store, manifests, now, dispatchEvent, pause, resume, runNow, listSessions, organizeSessions, getAiTriage, setAiTriage, suggestSessionLabels } = deps;
+  const { store, manifests, knownSkills, now, dispatchEvent, pause, resume, runNow, listSessions, organizeSessions, getAiTriage, setAiTriage, suggestSessionLabels } = deps;
 
   const view = (r: AutomationRow) => {
     const s = JSON.parse(r.def) as Automation;
@@ -250,7 +251,7 @@ export function createAutomationsRouter(deps: {
     const unknown = Object.keys(raw).filter((k) => !AUTOMATION_FIELDS.has(k));
     if (unknown.length) throw badRequest(`unknown field: ${unknown.join(', ')}`);
     let s: Automation;
-    try { s = validate({ ...(raw as Omit<Automation, 'id'>), id }); } catch (err) { throw badRequest((err as Error).message); }
+    try { s = validate({ ...(raw as Omit<Automation, 'id'>), id }, knownSkills ? { knownSkills } : undefined); } catch (err) { throw badRequest((err as Error).message); }
     const existed = store.rowOf(id) !== undefined;
     store.upsert(id, 'api', s, now().toISOString());
     return { status: existed ? 200 : 201, body: view(store.rowOf(id)!) };
@@ -393,7 +394,7 @@ export function createAutomationsRouter(deps: {
       const raw = await http.jsonObject(req);
       const row = store.rowOf(id);
       if (!row) return sendProblem(res, 404, 'no such automation');
-      store.upsert(id, 'api', applyAutomationPatch(JSON.parse(row.def) as Automation, raw), row.created);
+      store.upsert(id, 'api', applyAutomationPatch(JSON.parse(row.def) as Automation, raw, knownSkills), row.created);
       return send(res, 200, view(store.rowOf(id)!));
     }
     if (method !== 'DELETE') return methodNotAllowed(res, 'DELETE, GET, PATCH, PUT');

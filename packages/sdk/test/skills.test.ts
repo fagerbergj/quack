@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { ToolExecutionApi, ToolRegistration } from '@earendil-works/pi-durable';
-import { duplicateTargetProblems, loadAgentBundles, loadSkillsDir, parseSkillMarkdown, resolveTargetBundle, skillsExtension, type WorkflowBundle } from '../src/index.ts';
+import { ActiveSkills, duplicateTargetProblems, loadAgentBundles, loadSkillsDir, parseSkillMarkdown, resolveTargetBundle, skillsExtension, skillsOf, type WorkflowBundle } from '../src/index.ts';
 import { tempDirs } from '../src/testing.ts';
 
 const dirs = tempDirs();
@@ -66,8 +66,10 @@ test('loadSkillsDir loads skills sorted by name, returns [] when missing, and re
 });
 
 test('skillsExtension renders a compact index and load_skill returns body + addTools for deferred tools only', async () => {
-  const ext = skillsExtension(SAMPLE_SKILLS()) as unknown as { tools: ToolRegistration[]; sections: Array<{ name: string; render: () => string }> };
-  const promptText = ext.sections[0]!.render();
+  const ext = skillsExtension(SAMPLE_SKILLS()) as unknown as { tools: ToolRegistration[]; sections: Array<{ key: string; render: (input?: unknown, ctx?: unknown) => string | undefined | Promise<string | undefined> }> };
+  const skillsSection = ext.sections.find((s) => s.key === 'skills')!;
+  const promptText = await skillsSection.render();
+  assert.ok(promptText);
   assert.match(promptText, /daily-briefing: Build a morning dashboard/);
   assert.match(promptText, /ui-mockup: Design interactive HTML\/CSS/);
   assert.doesNotMatch(promptText, /Check today's calendar events/);
@@ -91,27 +93,49 @@ test('skillsExtension renders a compact index and load_skill returns body + addT
   assert.match(JSON.stringify(missing.output), /daily-briefing/);
 });
 
-test('skillsExtension supports only, exclude, and preload options without leaking excluded skills or extra load_skill tools', () => {
+test('skillsExtension supports only, exclude, preload, and dynamic ActiveSkills rendering', async () => {
   const skills = SAMPLE_SKILLS();
-  type ExtShape = { tools: ToolRegistration[]; sections: Array<{ key: string; render: () => string }> };
+  type ExtShape = { tools: ToolRegistration[]; sections: Array<{ key: string; render: (input?: unknown, ctx?: unknown) => string | undefined | Promise<string | undefined> }> };
 
   const excluded = skillsExtension(skills, { exclude: ['ui-mockup'] }) as unknown as ExtShape;
-  assert.deepEqual([excluded.sections.length, excluded.tools.length], [1, 1]);
-  assert.match(excluded.sections[0]!.render(), /daily-briefing/);
-  assert.doesNotMatch(excluded.sections[0]!.render(), /ui-mockup/);
+  assert.equal(excluded.tools.length, 1);
+  assert.deepEqual(skillsOf([excluded as never]).map((s) => s.name), ['daily-briefing']);
+  const excludedIndex = await excluded.sections.find((s) => s.key === 'skills')!.render();
+  assert.match(excludedIndex!, /daily-briefing/);
+  assert.doesNotMatch(excludedIndex!, /ui-mockup/);
 
   const preloaded = skillsExtension(skills, { only: ['ui-mockup'], preload: ['ui-mockup'] }) as unknown as ExtShape;
   assert.deepEqual(preloaded.tools, []);
+  assert.deepEqual(skillsOf([preloaded as never]).map((s) => s.name), ['ui-mockup']);
   assert.deepEqual(preloaded.sections.map((s) => s.key), ['skill_ui-mockup']);
-  assert.match(preloaded.sections[0]!.render(), /Write self-contained HTML/);
-  assert.doesNotMatch(preloaded.sections[0]!.render(), /Available skills/);
+  assert.match((await preloaded.sections[0]!.render())!, /Write self-contained HTML/);
+  assert.doesNotMatch((await preloaded.sections[0]!.render())!, /Available skills/);
 
   const mixed = skillsExtension(skills, { preload: ['daily-briefing'] }) as unknown as ExtShape;
-  assert.deepEqual(mixed.sections.map((s) => s.key), ['skill_daily-briefing', 'skills']);
-  assert.match(mixed.sections[0]!.render(), /Check today's calendar events/);
-  assert.match(mixed.sections[1]!.render(), /ui-mockup/);
-  assert.doesNotMatch(mixed.sections[1]!.render(), /daily-briefing/);
+  assert.deepEqual(skillsOf([mixed as never]).map((s) => s.name), ['daily-briefing', 'ui-mockup']);
+  assert.match((await mixed.sections.find((s) => s.key === 'skill_daily-briefing')!.render())!, /Check today's calendar events/);
+  assert.match((await mixed.sections.find((s) => s.key === 'skills')!.render())!, /ui-mockup/);
+  assert.doesNotMatch((await mixed.sections.find((s) => s.key === 'skills')!.render())!, /daily-briefing/);
   assert.equal(mixed.tools.length, 1);
+
+  // Dynamic ActiveSkills rendering: activated skills emit their body and disappear from the index.
+  const dyn = skillsExtension(skills) as unknown as ExtShape;
+  const fakeInput = (activeNames: string[]) => ({
+    conversationId: 'conv-1',
+    read: {
+      snapshot: async (token: unknown) => (token === ActiveSkills ? { names: activeNames } : undefined),
+    },
+  });
+  const oneActive = fakeInput(['daily-briefing']);
+  assert.match((await dyn.sections.find((s) => s.key === 'skill_daily-briefing')!.render(oneActive, BACKGROUND_CONTEXT))!, /Check today's calendar events/);
+  assert.equal(await dyn.sections.find((s) => s.key === 'skill_ui-mockup')!.render(oneActive, BACKGROUND_CONTEXT), undefined);
+  const partialIdx = await dyn.sections.find((s) => s.key === 'skills')!.render(oneActive, BACKGROUND_CONTEXT);
+  assert.match(partialIdx!, /ui-mockup/);
+  assert.doesNotMatch(partialIdx!, /daily-briefing/);
+
+  // When every indexed skill is active, the index section is omitted cleanly.
+  const allActive = fakeInput(['daily-briefing', 'ui-mockup']);
+  assert.equal(await dyn.sections.find((s) => s.key === 'skills')!.render(allActive, BACKGROUND_CONTEXT), undefined);
 });
 
 test('loadAgentBundles, resolveTargetBundle, and duplicateTargetProblems share one resolution model', async () => {

@@ -117,6 +117,9 @@ test('skill-prefixed review, re-review, Dependabot, and URL-only openings all pa
   const parsedHome = parseOpening(fromHome)!;
   expect(parsedHome).toMatchObject({ repo: 'o/r', number: '7', why: 'requested from home', title: '', head: undefined, body: '' });
 
+  const cleanFromHome = 'Review pull request o/r#7 (requested from home).\nURL: https://github.com/o/r/pull/7';
+  expect(parseOpening(cleanFromHome)).toEqual(parsedHome);
+
   const withMeta = render(<PrCard o={parsedHome} meta={{ id: 'h1', title: 'Meta title' }} />);
   expect(within(withMeta.container).getByRole('heading', { name: 'Meta title' })).toBeInTheDocument();
   withMeta.unmount();
