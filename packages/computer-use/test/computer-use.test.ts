@@ -195,6 +195,85 @@ test('createPlaywrightDriver sends Bearer auth (except /health) and resolves fut
   assert.match(androidRes.reason ?? '', /Android \(ADB\)/);
 });
 
+test('createPlaywrightDriver normalizes live sidecar payloads (viewport, lastActiveAt, errorCount, flat actions, failure/at)', async () => {
+  const sidecarSession = {
+    id: 'bj-p1',
+    url: 'http://games:3000/games/blackjack',
+    title: 'Blackjack',
+    viewport: { width: 1280, height: 720 },
+    preset: 'desktop',
+    lastActiveAt: '2026-11-01T12:00:00Z',
+    actionCount: 2,
+    errorCount: 3,
+  };
+  const sidecarUrl = await listen((req, res) => {
+    if (req.url === '/sessions' && req.method === 'GET') {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ sessions: [sidecarSession], maxSessions: 4 }));
+      return;
+    }
+    if (req.url === '/sessions/bj-p1/logs' && req.method === 'GET') {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+        session: sidecarSession,
+        console: [{ at: '2026-11-01T12:00:01Z', type: 'error', text: 'Failed to join table' }],
+        pageErrors: [{ at: '2026-11-01T12:00:02Z', message: 'TypeError: cannot read hand' }],
+        networkErrors: [{ at: '2026-11-01T12:00:03Z', url: 'http://games:3000/ws', method: 'GET', failure: 'net::ERR_CONNECTION_REFUSED' }],
+        actions: [
+          { at: '2026-11-01T12:00:00Z', type: 'click', x: 640, y: 360, durationMs: 15 },
+          { at: '2026-11-01T12:00:04Z', action: { type: 'press', key: 'Space' }, durationMs: 8 },
+        ],
+      }));
+      return;
+    }
+    if (req.url === '/sessions/bj-p1/action' && req.method === 'POST') {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+        session: sidecarSession,
+        screenshot: { mimeType: 'image/jpeg', base64: TINY_JPEG_B64 },
+        newErrors: {
+          consoleErrors: [{ at: '2026-11-01T12:00:05Z', type: 'error', text: 'Audio blocked' }],
+          pageErrors: [],
+          networkErrors: [{ at: '2026-11-01T12:00:06Z', url: 'http://games:3000/api', method: 'POST', failure: 'timeout' }],
+        },
+      }));
+      return;
+    }
+    res.writeHead(404, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'not found' }));
+  });
+
+  const driver = createPlaywrightDriver({ baseUrl: sidecarUrl });
+  const list = await driver.listSessions();
+  const s = list.sessions[0]!;
+  assert.equal(s.width, 1280);
+  assert.equal(s.height, 720);
+  assert.deepEqual(s.viewport, { width: 1280, height: 720 });
+  assert.equal(s.lastActivityAt, '2026-11-01T12:00:00Z');
+  assert.equal(s.lastActiveAt, '2026-11-01T12:00:00Z');
+  assert.equal(s.errorCount, 3);
+  assert.deepEqual(s.errorCounts, { console: 3, page: 0, network: 0 });
+
+  const logs = await driver.getLogs('bj-p1');
+  assert.equal(logs.session.width, 1280);
+  assert.equal(logs.session.height, 720);
+  assert.equal(logs.console[0]?.timestamp, '2026-11-01T12:00:01Z');
+  assert.equal(logs.pageErrors[0]?.timestamp, '2026-11-01T12:00:02Z');
+  assert.equal(logs.networkErrors[0]?.failureText, 'net::ERR_CONNECTION_REFUSED');
+  assert.equal(logs.networkErrors[0]?.timestamp, '2026-11-01T12:00:03Z');
+  assert.deepEqual(logs.actions[0], {
+    at: '2026-11-01T12:00:00Z',
+    action: { type: 'click', x: 640, y: 360 },
+    durationMs: 15,
+  });
+  assert.deepEqual(logs.actions[1], {
+    at: '2026-11-01T12:00:04Z',
+    action: { type: 'press', key: 'Space' },
+    durationMs: 8,
+  });
+
+  const act = await driver.runActions('bj-p1', { actions: [{ type: 'click', x: 10, y: 20 }] });
+  assert.equal(act.session.width, 1280);
+  assert.equal(act.newErrors.consoleErrors[0]?.timestamp, '2026-11-01T12:00:05Z');
+  assert.equal(act.newErrors.networkErrors[0]?.failureText, 'timeout');
+});
+
 test('createComputerUseApp serves overview, sessions, binary frame proxy with defaultGrid, actions, and playtest launch', async () => {
   const openPayloads: unknown[] = [];
   const frameOpts: unknown[] = [];

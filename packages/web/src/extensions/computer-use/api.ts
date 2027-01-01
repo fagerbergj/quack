@@ -12,12 +12,15 @@ export type ComputerSessionSummary = {
   title?: string;
   width: number;
   height: number;
+  viewport?: { width: number; height: number };
   preset?: ComputerViewportPreset;
   colorScheme?: 'light' | 'dark';
   hasTouch?: boolean;
   createdAt?: string;
   lastActivityAt?: string;
+  lastActiveAt?: string;
   actionCount?: number;
+  errorCount?: number;
   errorCounts?: { console?: number; page?: number; network?: number };
 };
 
@@ -106,6 +109,47 @@ export function sessionFrameUrl(id: string, opts: { grid: boolean; tick: number 
   return `apps/computer-use/sessions/${encodeURIComponent(id)}/frame?${q}`;
 }
 
+export function sessionDimensions(s: ComputerSessionSummary): { width: number; height: number } {
+  const width = Number.isFinite(s.width) && s.width > 0 ? s.width : (s.viewport?.width ?? 0);
+  const height = Number.isFinite(s.height) && s.height > 0 ? s.height : (s.viewport?.height ?? 0);
+  return { width, height };
+}
+
 export function sessionErrorCount(s: ComputerSessionSummary): number {
-  return (s.errorCounts?.console ?? 0) + (s.errorCounts?.page ?? 0) + (s.errorCounts?.network ?? 0);
+  if (s.errorCounts) {
+    return (s.errorCounts.console ?? 0) + (s.errorCounts.page ?? 0) + (s.errorCounts.network ?? 0);
+  }
+  return typeof s.errorCount === 'number' && Number.isFinite(s.errorCount) ? Math.max(0, s.errorCount) : 0;
+}
+
+const strField = (rec: Record<string, unknown>, key: string): string =>
+  typeof rec[key] === 'string' ? rec[key] : '';
+const numField = (rec: Record<string, unknown>, key: string): number | undefined =>
+  typeof rec[key] === 'number' ? rec[key] : undefined;
+
+const ACTION_FORMATTERS: Record<string, (a: Record<string, unknown>) => string> = {
+  drag: (a) => `drag (${numField(a, 'fromX') ?? 0}, ${numField(a, 'fromY') ?? 0}) → (${numField(a, 'toX') ?? 0}, ${numField(a, 'toY') ?? 0})`,
+  type: (a) => `type "${strField(a, 'text').slice(0, 40)}"`,
+  press: (a) => `press ${strField(a, 'key')}`,
+  key_hold: (a) => `key_hold ${strField(a, 'key')}`,
+  navigate: (a) => `navigate ${strField(a, 'url')}`,
+  wait: (a) => `wait ${numField(a, 'ms') ?? 0}ms`,
+};
+
+function actionPayload(entry: ComputerActionLogEntry | Record<string, unknown>): Record<string, unknown> {
+  const raw = entry as Record<string, unknown>;
+  return raw.action && typeof raw.action === 'object' && !Array.isArray(raw.action)
+    ? (raw.action as Record<string, unknown>)
+    : raw;
+}
+
+/** Formats a canonical or flat sidecar action log entry for the session inspector. */
+export function formatActionSummary(entry: ComputerActionLogEntry | Record<string, unknown>): string {
+  const a = actionPayload(entry);
+  const type = strField(a, 'type') || 'action';
+  const custom = ACTION_FORMATTERS[type];
+  if (custom) return custom(a);
+  const x = numField(a, 'x');
+  const y = numField(a, 'y');
+  return x !== undefined && y !== undefined ? `${type} (${x}, ${y})` : type;
 }
