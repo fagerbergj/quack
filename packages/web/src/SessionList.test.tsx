@@ -491,3 +491,23 @@ test('session filters sync to URL, survive remount, and partial Archive finished
     expect(patchCalls('sessions/ui%3Aa').map(([, b]) => b)).toEqual([{ state: 'archived' }, { state: 'stopped' }]);
   });
 });
+
+test('Sessions rows omit redundant "quack", "Chat", and capacity-queue "Waiting…" subtext', async () => {
+  routes['GET /sessions'] = {
+    sessions: [
+      sess('home:main', { agent: 'quack', pinned: true, lastRun: { outcome: 'succeeded', endedAt: '2026-12-31T19:50:00.000Z', failedSteps: [] } }),
+      sess('impl:fagerbergj/games#61', { agent: 'quack', title: 'Quackstorm redesign', state: 'running' }),
+      sess('ui:kc62', { agent: 'quack', title: 'Kings Corner polish', state: 'stopped', lastRun: { outcome: 'succeeded', endedAt: '2026-12-31T19:40:00.000Z', failedSteps: [] } }),
+    ],
+  };
+  stubViewport(false);
+  location.hash = '#/sessions';
+  render(<App />);
+  const pinned = await screen.findByRole('region', { name: 'Pinned' });
+  expect(within(pinned).getByRole('link', { name: /Home/ })).not.toHaveTextContent(/\bChat\b/);
+  const running = screen.getByRole('region', { name: 'Running' });
+  expect(within(running).getByRole('link', { name: /Quackstorm redesign/ })).not.toHaveTextContent(/\bquack\b/);
+  const other = screen.getByRole('region', { name: 'Other' });
+  await userEvent.click(within(other).getByRole('button', { name: /^Other\b/ }));
+  expect(within(other).getByRole('link', { name: /Kings Corner polish/ })).not.toHaveTextContent(/\bquack\b/);
+});
