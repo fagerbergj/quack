@@ -34,12 +34,15 @@ export type ComputerSessionSummary = {
   title?: string;
   width: number;
   height: number;
+  viewport?: { width: number; height: number };
   preset?: ComputerViewportPreset;
   colorScheme?: ComputerColorScheme;
   hasTouch?: boolean;
   createdAt?: string;
   lastActivityAt?: string;
+  lastActiveAt?: string;
   actionCount?: number;
+  errorCount?: number;
   errorCounts?: ComputerSessionErrorCounts;
 };
 

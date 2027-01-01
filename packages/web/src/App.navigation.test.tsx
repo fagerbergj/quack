@@ -138,6 +138,25 @@ test('nav routes accept query strings and Google shows and clears the OAuth call
   expect(location.hash).toBe('#/google');
 });
 
+test('hyphenated extension nav routes like #/computer-use render their page instead of falling back to sessions', async () => {
+  routes['GET /apps/computer-use/overview'] = {
+    configured: true,
+    driver: 'browser',
+    reachable: true,
+    health: { ok: true, driver: 'playwright', activeSessions: 0, maxSessions: 4 },
+    sessions: [],
+    maxSessions: 4,
+    allowedHosts: ['games:3000'],
+    allowPublicUrls: false,
+    defaultGrid: false,
+  };
+  mountAt('#/computer-use');
+  expect(await screen.findByText('No active browser sessions')).toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: 'Computer Use' })).toBeInTheDocument();
+  const rail = screen.getAllByRole('navigation', { name: 'Main' })[0]!;
+  expect(within(rail).getByRole('link', { name: 'Computer Use' })).toHaveAttribute('aria-current', 'page');
+});
+
 describe('bottom bar', () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => vi.restoreAllMocks());

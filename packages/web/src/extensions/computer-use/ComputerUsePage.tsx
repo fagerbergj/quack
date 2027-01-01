@@ -1,30 +1,20 @@
-import { useCallback, useState, type MouseEvent, type SyntheticEvent } from 'react';
-import { errMsg, plural, relativeTime, useNow, usePoll } from '../../format.ts';
+import { useState, type SyntheticEvent } from 'react';
+import { errMsg, usePoll } from '../../format.ts';
 import {
-  Alert, Badge, Button, Card, EmptyState, Field, PageHeader, Segmented, StatusStrip, TabBar, ToggleChip,
+  Alert, Badge, Button, Card, EmptyState, Field, PageHeader, Segmented, StatusStrip, ToggleChip,
 } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
 import {
-  getComputerSessionLogs,
   getComputerUseOverview,
-  sessionErrorCount,
-  sessionFrameUrl,
   startPlaytest,
-  stopComputerSession,
-  type ComputerActionLogEntry,
-  type ComputerLogs,
   type ComputerOverview,
-  type ComputerSessionSummary,
   type ComputerViewportPreset,
 } from './api.ts';
+import { ActiveSessionsView, OVERVIEW_POLL_MS, type ViewportNotice } from './LiveViewport.tsx';
 
 type ConfiguredOverview = Extract<ComputerOverview, { configured: true }>;
-type InspectorTab = 'actions' | 'logs';
-type Notice = { tone: 'success' | 'info' | 'danger'; text: string };
 
 const PAGE_SHELL = 'mx-auto flex w-full max-w-[960px] flex-col gap-4 px-4 pt-3 pb-16 sm:px-6 lg:pt-8';
-const FRAME_POLL_MS = 1_200;
-const OVERVIEW_POLL_MS = 5_000;
 
 const GAME_PRESETS: ReadonlyArray<{ name: string; url: string }> = [
   { name: 'Quackstorm', url: 'http://games:3000/games/quackstorm' },
@@ -37,27 +27,6 @@ const PRESET_OPTIONS: ReadonlyArray<readonly [ComputerViewportPreset, string]> =
   ['desktop', 'Desktop'],
   ['mobile', 'Mobile'],
 ];
-
-const strField = (rec: Record<string, unknown>, key: string): string =>
-  typeof rec[key] === 'string' ? rec[key] : '';
-const numField = (rec: Record<string, unknown>, key: string): number | undefined =>
-  typeof rec[key] === 'number' ? rec[key] : undefined;
-
-function formatActionSummary(entry: ComputerActionLogEntry): string {
-  const a = entry.action;
-  const type = strField(a, 'type') || 'action';
-  if (type === 'drag') {
-    return `drag (${numField(a, 'fromX') ?? 0}, ${numField(a, 'fromY') ?? 0}) → (${numField(a, 'toX') ?? 0}, ${numField(a, 'toY') ?? 0})`;
-  }
-  if (type === 'type') return `type "${strField(a, 'text').slice(0, 40)}"`;
-  if (type === 'press' || type === 'key_hold') return `${type} ${strField(a, 'key')}`;
-  if (type === 'navigate') return `navigate ${strField(a, 'url')}`;
-  if (type === 'wait') return `wait ${numField(a, 'ms') ?? 0}ms`;
-  const x = numField(a, 'x');
-  const y = numField(a, 'y');
-  if (x !== undefined && y !== undefined) return `${type} (${x}, ${y})`;
-  return type;
-}
 
 function ComputerUseLead({ data }: { data: ConfiguredOverview }) {
   const driverLabel = data.driver === 'browser' ? 'Playwright Browser' : data.driver;
@@ -165,211 +134,18 @@ function StartPlaytestPanel({ onClose, onError }: {
   );
 }
 
-function SessionInspector({ logs, tab, onTab, now }: {
-  logs: ComputerLogs | undefined;
-  tab: InspectorTab;
-  onTab: (next: InspectorTab) => void;
-  now: number;
-}) {
-  const actions = logs?.actions ?? [];
-  const consoleEntries = logs?.console ?? [];
-  const pageErrors = logs?.pageErrors ?? [];
-  const networkErrors = logs?.networkErrors ?? [];
-  const errorTotal = consoleEntries.filter((c) => c.type === 'error').length + pageErrors.length + networkErrors.length;
-
-  const logsTabLabel = (
-    <span className="inline-flex items-center gap-1.5">
-      <span>Console &amp; Network</span>
-      {errorTotal > 0 && <Badge tone="danger">{errorTotal}</Badge>}
-    </span>
-  );
-
-  return (
-    <Card padding="none" className="overflow-hidden">
-      <div className="px-4 pt-2">
-        <TabBar
-          label="Session diagnostics"
-          value={tab}
-          onChange={onTab}
-          options={[
-            ['actions', `Actions (${actions.length})`],
-            ['logs', logsTabLabel],
-          ]}
-        />
-      </div>
-
-      <div className="max-h-72 overflow-y-auto p-4">
-        {tab === 'actions' ? (
-          actions.length === 0 ? (
-            <p className="m-0 text-xs text-muted">No actions recorded in this session yet.</p>
-          ) : (
-            <ol className="m-0 flex list-none flex-col divide-y divide-line p-0 text-xs">
-              {[...actions].reverse().map((entry, idx) => (
-                <li key={`${entry.at ?? ''}-${idx}`} className="flex items-start justify-between gap-3 py-2 first:pt-0 last:pb-0">
-                  <div className="min-w-0 flex-1">
-                    <span className="font-mono text-ink">{formatActionSummary(entry)}</span>
-                    {entry.error && <p className="m-0 mt-0.5 text-danger">{entry.error}</p>}
-                  </div>
-                  <div className="flex flex-none items-center gap-2 tabular-nums text-muted">
-                    {entry.durationMs !== undefined && <span>{`${entry.durationMs}ms`}</span>}
-                    {entry.at && <span>{relativeTime(entry.at, now)}</span>}
-                  </div>
-                </li>
-              ))}
-            </ol>
-          )
-        ) : (
-          <div className="flex flex-col gap-3 text-xs">
-            {pageErrors.length === 0 && networkErrors.length === 0 && consoleEntries.length === 0 ? (
-              <p className="m-0 text-muted">No console or network messages recorded.</p>
-            ) : (
-              <>
-                {pageErrors.length > 0 && (
-                  <div className="flex flex-col gap-1">
-                    <h3 className="m-0 text-[11px] font-semibold tracking-wider text-danger uppercase">Page errors</h3>
-                    <ul className="m-0 flex list-none flex-col gap-1 p-0 font-mono">
-                      {pageErrors.map((e, i) => (
-                        <li key={i} className="rounded-[8px] bg-danger-bg px-2.5 py-1.5 text-danger">{e.message}</li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-                {networkErrors.length > 0 && (
-                  <div className="flex flex-col gap-1">
-                    <h3 className="m-0 text-[11px] font-semibold tracking-wider text-danger uppercase">Network errors</h3>
-                    <ul className="m-0 flex list-none flex-col gap-1 p-0 font-mono">
-                      {networkErrors.map((e, i) => (
-                        <li key={i} className="rounded-[8px] bg-danger-bg px-2.5 py-1.5 text-danger">
-                          {`${e.method ?? 'GET'} ${e.url} (${e.status ? `HTTP ${e.status}` : (e.failureText || 'failed')})`}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-                {consoleEntries.length > 0 && (
-                  <div className="flex flex-col gap-1">
-                    <h3 className="m-0 text-[11px] font-semibold tracking-wider text-muted uppercase">Console</h3>
-                    <ul className="m-0 flex list-none flex-col divide-y divide-line p-0 font-mono">
-                      {consoleEntries.slice(-50).map((c, i) => (
-                        <li key={i} className="flex items-start gap-2 py-1.5">
-                          <Badge tone={c.type === 'error' ? 'danger' : c.type === 'warning' ? 'warning' : 'neutral'}>
-                            {c.type}
-                          </Badge>
-                          <span className="min-w-0 flex-1 break-words text-ink-2">{c.text}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-              </>
-            )}
-          </div>
-        )}
-      </div>
-    </Card>
-  );
-}
-
-function LiveViewportViewer({ session, grid, live, tick, stopping, onToggleGrid, onToggleLive, onStop }: {
-  session: ComputerSessionSummary;
-  grid: boolean;
-  live: boolean;
-  tick: number;
-  stopping: boolean;
-  onToggleGrid: () => void;
-  onToggleLive: () => void;
-  onStop: () => void;
-}) {
-  const [coords, setCoords] = useState<{ x: number; y: number } | null>(null);
-
-  const handleMouseMove = (e: MouseEvent<HTMLImageElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const x = Math.max(0, Math.min(session.width, Math.round(((e.clientX - rect.left) / rect.width) * session.width)));
-    const y = Math.max(0, Math.min(session.height, Math.round(((e.clientY - rect.top) / rect.height) * session.height)));
-    setCoords({ x, y });
-  };
-
-  return (
-    <Card padding="none" className="overflow-hidden">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-2.5">
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <div className="flex items-center gap-2">
-            <span className="font-mono text-[13.5px] font-semibold text-ink">{session.id}</span>
-            <Badge tone="neutral">{`${session.width}×${session.height}`}</Badge>
-            {coords && (
-              <span className="font-mono text-xs tabular-nums text-muted" aria-label="Cursor coordinates">
-                {`(${coords.x}, ${coords.y})`}
-              </span>
-            )}
-          </div>
-          <span className="truncate font-mono text-xs text-muted" title={session.url}>{session.url}</span>
-        </div>
-
-        <div className="flex flex-none flex-wrap items-center gap-1.5">
-          <ToggleChip active={grid} onToggle={onToggleGrid}>Grid</ToggleChip>
-          <Button size="sm" variant="secondary" onClick={onToggleLive}>
-            {live ? 'Pause Live' : 'Resume Live'}
-          </Button>
-          <Button size="sm" variant="danger" disabled={stopping} onClick={onStop}>
-            {stopping ? 'Stopping…' : 'Stop Session'}
-          </Button>
-        </div>
-      </div>
-
-      <div className="flex justify-center bg-canvas p-3">
-        <img
-          src={sessionFrameUrl(session.id, { grid, tick })}
-          alt={`Live viewport for ${session.id}`}
-          onMouseMove={handleMouseMove}
-          onMouseLeave={() => setCoords(null)}
-          className="max-h-[68vh] max-w-full cursor-crosshair rounded-[12px] border border-line object-contain"
-        />
-      </div>
-    </Card>
-  );
-}
-
 function ComputerUseBody({ data, loadError, onRefresh }: {
   data: ConfiguredOverview;
   loadError: string;
   onRefresh: () => void;
 }) {
-  const now = useNow(30_000);
-  const [selectedId, setSelectedId] = useState<string>('');
-  const [live, setLive] = useState(true);
-  const [grid, setGrid] = useState(data.defaultGrid);
-  const [tick, setTick] = useState(0);
-  const [tab, setTab] = useState<InspectorTab>('actions');
+  const [refreshNonce, setRefreshNonce] = useState(0);
   const [showPlaytest, setShowPlaytest] = useState(false);
-  const [stoppingId, setStoppingId] = useState<string | null>(null);
-  const [notice, setNotice] = useState<Notice | null>(null);
+  const [notice, setNotice] = useState<ViewportNotice | null>(null);
 
-  const activeSession = data.sessions.find((s) => s.id === selectedId) ?? data.sessions[0];
-
-  const bumpFrame = useCallback(() => setTick((t) => t + 1), []);
-  usePoll(true, onRefresh, OVERVIEW_POLL_MS);
-  usePoll(live && Boolean(activeSession), bumpFrame, FRAME_POLL_MS);
-
-  const { data: logs } = useLoad(
-    () => (activeSession ? getComputerSessionLogs(activeSession.id) : Promise.resolve(undefined)),
-    [activeSession?.id, tick],
-    undefined,
-  );
-
-  const handleStop = async (id: string) => {
-    setStoppingId(id);
-    setNotice(null);
-    try {
-      await stopComputerSession(id);
-      setNotice({ tone: 'success', text: `Stopped session "${id}".` });
-      onRefresh();
-    } catch (err) {
-      setNotice({ tone: 'danger', text: errMsg(err) });
-    } finally {
-      setStoppingId(null);
-    }
-  };
+  usePoll(true, () => {
+    if (!document.hidden) onRefresh();
+  }, OVERVIEW_POLL_MS);
 
   return (
     <main className={PAGE_SHELL}>
@@ -382,7 +158,14 @@ function ComputerUseBody({ data, loadError, onRefresh }: {
             <Button size="sm" variant="primary" onClick={() => setShowPlaytest((v) => !v)}>
               Start Playtest
             </Button>
-            <Button size="sm" variant="secondary" onClick={() => { onRefresh(); bumpFrame(); }}>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                onRefresh();
+                setRefreshNonce((n) => n + 1);
+              }}
+            >
               Refresh
             </Button>
           </>
@@ -417,43 +200,13 @@ function ComputerUseBody({ data, loadError, onRefresh }: {
           }
         />
       ) : (
-        <>
-          <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Active sessions">
-            {data.sessions.map((s) => {
-              const errs = sessionErrorCount(s);
-              const isSelected = activeSession?.id === s.id;
-              return (
-                <button
-                  key={s.id}
-                  type="button"
-                  aria-pressed={isSelected}
-                  onClick={() => setSelectedId(s.id)}
-                  className={`focus-ring inline-flex min-h-9 cursor-pointer items-center gap-2 rounded-[12px] border px-3 py-1.5 text-[13px] transition ${isSelected ? 'border-accent bg-soft font-semibold text-ink' : 'border-line bg-surface font-medium text-ink-2 hover:bg-soft hover:text-ink'}`}
-                >
-                  <span className="font-mono">{s.id}</span>
-                  <Badge tone="neutral">{`${s.width}×${s.height}`}</Badge>
-                  {errs > 0 && <Badge tone="danger">{plural(errs, 'error')}</Badge>}
-                </button>
-              );
-            })}
-          </div>
-
-          {activeSession && (
-            <>
-              <LiveViewportViewer
-                session={activeSession}
-                grid={grid}
-                live={live}
-                tick={tick}
-                stopping={stoppingId === activeSession.id}
-                onToggleGrid={() => { setGrid((g) => !g); bumpFrame(); }}
-                onToggleLive={() => setLive((v) => !v)}
-                onStop={() => void handleStop(activeSession.id)}
-              />
-              <SessionInspector logs={logs} tab={tab} onTab={setTab} now={now} />
-            </>
-          )}
-        </>
+        <ActiveSessionsView
+          sessions={data.sessions}
+          defaultGrid={data.defaultGrid}
+          refreshNonce={refreshNonce}
+          onRefresh={onRefresh}
+          onNotice={setNotice}
+        />
       )}
     </main>
   );

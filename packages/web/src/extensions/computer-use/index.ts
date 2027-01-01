@@ -5,6 +5,7 @@ import { getComputerUseOverview, parsePlaytestReport } from './api.ts';
 
 const ComputerUsePage = lazy(() => import('./ComputerUsePage.tsx').then((m) => ({ default: m.ComputerUsePage })));
 const PlaytestReportCard = lazyPick(() => import('./PlaytestReportCard.tsx'), 'PlaytestReportCard');
+const PlaytestStudio = lazyPick(() => import('./PlaytestStudio.tsx'), 'PlaytestStudio');
 
 export const COMPUTER_USE_ICON_PATH = 'M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5Zm5 16h8m-4-4v4';
 
@@ -32,6 +33,13 @@ export const computerUseExtension: Extension = {
     tint: 'bg-accent/10 text-accent',
     name: (r) => plain(r.title ?? r.key),
     words: () => ({ run: 'Playtesting', done: 'Playtested', none: 'Game playtest' }),
+  },
+  studio: {
+    match: (key) => key.startsWith('playtest:'),
+    kinds: ['playtest.report'],
+    label: 'Live View',
+    owns: () => false,
+    Pane: PlaytestStudio,
   },
   nav: {
     route: 'computer-use',
