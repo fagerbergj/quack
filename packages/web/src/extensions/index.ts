@@ -10,9 +10,10 @@ import { mockupsExtension } from './mockups/index.ts';
 import { newsExtension } from './news/index.ts';
 import { remarkable } from './remarkable/index.ts';
 import { research } from './research.tsx';
+import { sentryExtension } from './sentry/index.ts';
 import { automations } from './automations/index.ts';
 import { sleeper } from './sleeper/index.ts';
 import { subagent } from './subagent.tsx';
 
 // A new extension adds one import and one entry; session kinds match in this order.
-export const EXTENSIONS: Extension[] = [github, research, sleeper, remarkable, automations, contracts, mockupsExtension, newsExtension, evalExt, memoryExtension, googleExtension, doctorExtension, homelabExtension, subagent];
+export const EXTENSIONS: Extension[] = [github, research, sleeper, remarkable, automations, contracts, mockupsExtension, newsExtension, evalExt, memoryExtension, googleExtension, doctorExtension, homelabExtension, sentryExtension, subagent];

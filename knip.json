@@ -46,6 +46,7 @@
         "@quack/news",
         "@quack/remarkable",
         "@quack/research",
+        "@quack/sentry",
         "@quack/sleeper",
         "@quack/subagent",
         "@quack/traces",
