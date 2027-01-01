@@ -11,7 +11,7 @@ import { MOCKUP_APPROVED_KIND as PACKAGE_MOCKUP_APPROVED_KIND, MOCKUP_KIND } fro
 import { Artifacts, latestSealed, pendingApprovals, type ArtifactsView, type SealedArtifact } from '@quack/sdk';
 import { detectCiGaming, detectLeakedArtifacts, PLAN_KIND, PR_KIND, prCodeVerdict, prDescriptionProblems } from '../src/index.ts';
 import type { IssueWork } from '../src/issue.ts';
-import { CONTRACT_APPROVED_KIND, CONTRACT_SPEC_KIND, MOCKUP_APPROVED_KIND, MOCKUP_SPEC_KIND, type PrDeliveryTarget, taskContextOf } from '../src/pr-rubric.ts';
+import { CONTRACT_APPROVED_KIND, CONTRACT_SPEC_KIND, isTestFile, MOCKUP_APPROVED_KIND, MOCKUP_SPEC_KIND, type PrDeliveryTarget, prDeclaration, taskContextOf } from '../src/pr-rubric.ts';
 import { answerApproval, call, cleanup, fakeClef, fauxJudge, openGithubSession, sh } from './fixtures.ts';
 
 after(cleanup);
@@ -41,6 +41,13 @@ test('detectCiGaming and prDescriptionProblems catch skipped tests, CI bypasses,
   assert.equal(detectLeakedArtifacts(['Artifacts/pr.md'], true).length, 1);
   assert.equal(detectLeakedArtifacts(['Artifacts/scratch.md'], false).length, 1);
   assert.deepEqual(detectLeakedArtifacts(['Artifacts/existing.md'], true), []);
+
+  assert.equal(isTestFile('app/src/androidTest/java/com/example/ShellNavigationTest.kt'), true);
+  assert.equal(isTestFile('app/src/test/java/com/example/ThemeTest.kt'), true);
+  assert.equal(isTestFile('app/src/main/java/com/example/Theme.kt'), false);
+  assert.equal(detectCiGaming(['diff --git a/app/src/androidTest/java/ShellTest.kt b/app/src/androidTest/java/ShellTest.kt', '--- a/app/src/androidTest/java/ShellTest.kt', '+++ b/app/src/androidTest/java/ShellTest.kt', '@@ -1,1 +1,2 @@', '+@Ignore', ' @Test fun works() {}'].join('\n')).length, 1);
+  assert.match(prDeclaration.checks.logic_tested!.question.instructions, /sandbox|KVM|emulator/i);
+  assert.match(prDeclaration.checks.task_fulfilled!.question.instructions, /sandbox|KVM|emulator/i);
 
   const codeFail = prCodeVerdict({ commitProblems: [], dirtyTree: false, descriptionProblems: [], claimProblems: [], ciGamingProblems: gaming }, '{}');
   assert.deepEqual([codeFail.passed, codeFail.gatesFailed], [false, ['ci_and_test_integrity.no_ci_gaming']]);
