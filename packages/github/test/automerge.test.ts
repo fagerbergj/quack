@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
-import type { GithubApp } from '../src/app.ts';
+import type { DomainEvent } from '@quack/sdk';
+import { GithubError, type GithubApp } from '../src/app.ts';
 import { createGithubService } from '../src/service.ts';
 import type { AutoMergeSettings } from '../src/settings.ts';
 
@@ -8,6 +9,7 @@ const cleanups: Array<() => void> = [];
 after(() => { for (const fn of cleanups.reverse()) fn(); });
 
 const SHA = 'a'.repeat(40);
+const BASE_SHA = '1'.repeat(40);
 
 type FakeGithubState = {
   pr?: Record<string, unknown>;
@@ -15,9 +17,11 @@ type FakeGithubState = {
   checkRuns?: Array<Record<string, unknown>>;
   commitStatus?: { state: string; statuses: Array<Record<string, unknown>> };
   mergeStatus?: number;
+  mergeMessage?: string;
+  mergeThrow?: Error;
 };
 
-function makeHarness(state: FakeGithubState, autoMerge?: AutoMergeSettings) {
+function makeHarness(state: FakeGithubState, autoMerge?: AutoMergeSettings, opts?: { emit?: (ev: DomainEvent) => void }) {
   const calls: Array<{ method: string; path: string; body?: unknown }> = [];
   const app: GithubApp = {
     slug: async () => 'quack-jason',
@@ -40,14 +44,15 @@ function makeHarness(state: FakeGithubState, autoMerge?: AutoMergeSettings) {
       }
       if (method === 'GET' && path.endsWith('/status')) return { status: 200, json: state.commitStatus ?? { state: 'pending', statuses: [] }, link: '' };
       if (method === 'PUT' && /\/pulls\/\d+\/merge$/.test(path)) {
+        if (state.mergeThrow) throw state.mergeThrow;
         const status = state.mergeStatus ?? 200;
-        return { status, json: status === 200 ? { merged: true, sha: SHA } : { message: 'not mergeable' }, link: '' };
+        return { status, json: status === 200 ? { merged: true, sha: SHA } : { message: state.mergeMessage ?? 'not mergeable' }, link: '' };
       }
       if (method === 'DELETE' && /\/git\/refs\/heads\//.test(path)) return { status: 204, json: undefined, link: '' };
       return { status: 404, json: undefined, link: '' };
     },
   };
-  const svc = createGithubService(app, { webhookSecret: 'sec', distributorUrl: 'http://d', autoMerge });
+  const svc = createGithubService(app, { webhookSecret: 'sec', distributorUrl: 'http://d', autoMerge, emit: opts?.emit });
   cleanups.push(() => svc.stop());
   return { svc, calls };
 }
@@ -56,9 +61,12 @@ const basePr = {
   number: 50,
   state: 'open',
   draft: false,
+  title: 'build(deps): bump zod',
+  html_url: 'https://github.com/acme/widgets/pull/50',
+  labels: [{ name: 'dependencies' }],
   user: { login: 'dependabot[bot]' },
   head: { sha: SHA, ref: 'dependabot/npm/zod', repo: { full_name: 'acme/widgets' } },
-  base: { ref: 'main', repo: { full_name: 'acme/widgets' } },
+  base: { ref: 'main', sha: BASE_SHA, repo: { full_name: 'acme/widgets', private: false } },
 };
 
 const greenState = (): FakeGithubState => ({
@@ -154,4 +162,59 @@ test('merge_pull_request paginates reviews and check runs past page 1 and reject
 
   const badNum = makeHarness(greenState(), defaultPolicy);
   assert.equal((await badNum.svc.invokeAction!('merge_pull_request', { ...mergeParams, number: true }, { trust: 'public' })).status, 400);
+});
+
+test('merge_pull_request emits github.pr.conflicting when PR is dirty/unmergeable or PUT merge fails with conflict 405/409', async () => {
+  const dirtyEvents: DomainEvent[] = [];
+  const dirty = makeHarness(
+    { ...greenState(), pr: { ...basePr, mergeable: false, mergeable_state: 'dirty' } },
+    defaultPolicy,
+    { emit: (ev) => dirtyEvents.push(ev) },
+  );
+  const dirtyRes = await dirty.svc.invokeAction!('merge_pull_request', mergeParams, { trust: 'public' });
+  assert.equal(dirtyRes.ok, false);
+  assert.equal(dirtyRes.status, 409);
+  assert.equal(dirty.calls.some((c) => c.method === 'PUT'), false);
+  assert.equal(dirtyEvents.length, 1);
+  assert.deepEqual(
+    [dirtyEvents[0]!.type, dirtyEvents[0]!.id, dirtyEvents[0]!.trust, dirtyEvents[0]!.data.number, dirtyEvents[0]!.data.headSha, dirtyEvents[0]!.data.baseSha],
+    ['github.pr.conflicting', `github:conflict:acme/widgets#50:${BASE_SHA}:${SHA}`, 'public', 50, SHA, BASE_SHA],
+  );
+
+  const status405Events: DomainEvent[] = [];
+  const status405 = makeHarness(
+    { ...greenState(), mergeStatus: 405, mergeMessage: 'Pull Request is not mergeable' },
+    defaultPolicy,
+    { emit: (ev) => status405Events.push(ev) },
+  );
+  assert.equal((await status405.svc.invokeAction!('merge_pull_request', mergeParams, { trust: 'public' })).status, 405);
+  assert.equal(status405Events.length, 1);
+  assert.equal(status405Events[0]!.type, 'github.pr.conflicting');
+
+  const thrown405Events: DomainEvent[] = [];
+  const thrown405 = makeHarness(
+    { ...greenState(), mergeThrow: new GithubError(405, 'github PUT /repos/acme/widgets/pulls/50/merge: 405 {"message":"Pull Request is not mergeable"}') },
+    defaultPolicy,
+    { emit: (ev) => thrown405Events.push(ev) },
+  );
+  assert.equal((await thrown405.svc.invokeAction!('merge_pull_request', mergeParams, { trust: 'public' })).status, 405);
+  assert.equal(thrown405Events.length, 1);
+
+  const thrown409ConflictEvents: DomainEvent[] = [];
+  const thrown409Conflict = makeHarness(
+    { ...greenState(), mergeThrow: new GithubError(409, 'github PUT /repos/acme/widgets/pulls/50/merge: 409 {"message":"Merge conflict"}') },
+    defaultPolicy,
+    { emit: (ev) => thrown409ConflictEvents.push(ev) },
+  );
+  assert.equal((await thrown409Conflict.svc.invokeAction!('merge_pull_request', mergeParams, { trust: 'public' })).status, 409);
+  assert.equal(thrown409ConflictEvents.length, 1);
+
+  const headModifiedEvents: DomainEvent[] = [];
+  const headModified = makeHarness(
+    { ...greenState(), mergeThrow: new GithubError(409, 'github PUT /repos/acme/widgets/pulls/50/merge: 409 {"message":"Head branch was modified. Review and try the merge again."}') },
+    defaultPolicy,
+    { emit: (ev) => headModifiedEvents.push(ev) },
+  );
+  assert.equal((await headModified.svc.invokeAction!('merge_pull_request', mergeParams, { trust: 'public' })).status, 409);
+  assert.equal(headModifiedEvents.length, 0);
 });
