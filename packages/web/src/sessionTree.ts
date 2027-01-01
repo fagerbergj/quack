@@ -89,10 +89,13 @@ export function repoScopeOf(key: string): string | undefined {
 
 const shortRepoName = (full: string): string => full.slice(full.indexOf('/') + 1);
 
-const activityMs = (r: Pick<Row, 'lastActivity'>): number => {
-  const ms = Date.parse(r.lastActivity);
+const parseMs = (iso: string): number => {
+  const ms = Date.parse(iso);
   return Number.isNaN(ms) ? 0 : ms;
 };
+
+const activityMs = (r: Pick<Row, 'lastActivity'>): number => parseMs(r.lastActivity);
+const createdMs = (r: Pick<Row, 'createdAt'>): number => parseMs(r.createdAt);
 
 const needsAttention = (r: Pick<Row, 'pendingAsks' | 'failures'>): boolean => r.pendingAsks > 0 || r.failures.length > 0;
 
@@ -316,12 +319,24 @@ export function sortRows(
   return [...rows].sort((a, b) => {
     const pinDiff = Number(isPinnedLead(b)) - Number(isPinnedLead(a));
     if (pinDiff !== 0) return pinDiff;
-    if (mode === 'title') return labelOf(a).localeCompare(labelOf(b)) || activityMs(b) - activityMs(a);
+    if (mode === 'title') return labelOf(a).localeCompare(labelOf(b)) || activityMs(b) - activityMs(a) || a.key.localeCompare(b.key);
     if (mode === 'needs') {
       const rankDiff = statusRank(a) - statusRank(b);
       if (rankDiff !== 0) return rankDiff;
     }
-    return activityMs(b) - activityMs(a);
+    return activityMs(b) - activityMs(a) || a.key.localeCompare(b.key);
+  });
+}
+
+/** Stably orders running rows by creation time (newest first) or title, ignoring live `lastActivity` churn. */
+export function sortRunningRows(
+  rows: readonly Row[],
+  mode: SortMode = 'activity',
+  labelOf: (r: Row) => string = (r) => r.title ?? r.key,
+): Row[] {
+  return [...rows].sort((a, b) => {
+    if (mode === 'title') return labelOf(a).localeCompare(labelOf(b)) || createdMs(b) - createdMs(a) || a.key.localeCompare(b.key);
+    return createdMs(b) - createdMs(a) || a.key.localeCompare(b.key);
   });
 }
 
@@ -575,7 +590,7 @@ export function buildSessionTree(
   return {
     pinned: sortRows(pinnedRaw, sortMode, labelOf, () => true),
     needs: sortRows(needsRaw, sortMode, labelOf, () => false),
-    running: sortRows(runningRaw, sortMode, labelOf, () => false),
+    running: sortRunningRows(runningRaw, sortMode, labelOf),
     scopes,
     untaggedCount,
     allLabels: [...labelSet].sort((a, b) => a.localeCompare(b)),

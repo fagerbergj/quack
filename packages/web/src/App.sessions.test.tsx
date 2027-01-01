@@ -30,7 +30,7 @@ const menu = async (label: string) => {
   fireEvent.click(screen.getByRole('menuitem', { name: label }));
 };
 
-test('the list asks for last-activity order and shows rows as the server ordered them, labelled by activity', async () => {
+test('the list asks for last-activity order, keeps Running stably ordered by creation time, and labels rows by activity', async () => {
   const row = (key: string, title: string, over: object) => sess(key, { title, ...over });
   routes['GET /sessions'] = { sessions: [
     row('gh:old', 'Older', { state: 'running', createdAt: '2026-11-01T01:00:00.000Z', lastActivity: '2026-11-01T09:00:00.000Z' }),
@@ -40,7 +40,7 @@ test('the list asks for last-activity order and shows rows as the server ordered
   ] };
   mountAt('#/sessions', false);
   const running = await screen.findByRole('region', { name: 'Running' });
-  expect(within(running).getAllByRole('link').map((l) => l.getAttribute('href'))).toEqual(['#/s/gh%3Aold', '#/s/gh%3Aa']);
+  expect(within(running).getAllByRole('link').map((l) => l.getAttribute('href'))).toEqual(['#/s/gh%3Aa', '#/s/gh%3Aold']);
   const untagged = await expandScope('Other');
   expect(within(untagged).getAllByRole('link').map((l) => l.getAttribute('href'))).toEqual(['#/s/gh%3Aold', '#/s/gh%3Aa', '#/s/gh%3Anew', '#/s/gh%3Az']);
   const time = within(running).getByRole('link', { name: /Older/ }).querySelector('time');

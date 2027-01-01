@@ -15,6 +15,7 @@ import {
   repoScopeOf,
   rowCueOf,
   safeHttpUrl,
+  sortRunningRows,
   staleOrganizableCount,
   storedLabelsOf,
 } from './sessionTree.ts';
@@ -374,4 +375,36 @@ test('storedLabelsOf returns only stored row.labels and ancestor prefixes, exclu
   ];
   expect(storedLabelsOf(rows)).toEqual(['home-server', 'home-server/ops', 'home-server/ops/gpu', 'quack', 'quack/prs']);
   expect(storedLabelsOf([row('ui:legacy-group', { group: 'Web UI' })])).toEqual([]);
+});
+
+test('running sessions stay stably ordered by createdAt (and key tie-break) regardless of lastActivity churn or queue state', () => {
+  const initial = [
+    row('impl:fagerbergj/games#61', { title: 'Quackstorm', state: 'running', createdAt: ago(4), lastActivity: ago(0.5) }),
+    row('impl:fagerbergj/games#63', { title: 'Battleship', state: 'running', createdAt: ago(2), lastActivity: ago(2), waiting: { since: NOW, ahead: 1, provider: 'local' } }),
+    row('impl:fagerbergj/games#62', { title: 'Kings Corner', state: 'running', createdAt: ago(2), lastActivity: ago(1) }),
+    row('impl:fagerbergj/games#64', { title: 'Blackjack', state: 'running', createdAt: ago(1), lastActivity: ago(1) }),
+  ];
+  const expected = [
+    'impl:fagerbergj/games#64',
+    'impl:fagerbergj/games#62',
+    'impl:fagerbergj/games#63',
+    'impl:fagerbergj/games#61',
+  ];
+  expect(buildSessionTree(initial, 'activity').running.map((r) => r.key)).toEqual(expected);
+  expect(buildSessionTree(initial, 'needs').running.map((r) => r.key)).toEqual(expected);
+
+  // Flipping lastActivity and waiting states on a subsequent refresh must not reorder Running rows.
+  const refreshed = [
+    row('impl:fagerbergj/games#61', { title: 'Quackstorm', state: 'running', createdAt: ago(4), lastActivity: ago(0.01), waiting: { since: NOW, ahead: 0, provider: 'local' } }),
+    row('impl:fagerbergj/games#63', { title: 'Battleship', state: 'running', createdAt: ago(2), lastActivity: ago(0.02) }),
+    row('impl:fagerbergj/games#62', { title: 'Kings Corner', state: 'running', createdAt: ago(2), lastActivity: ago(0.5) }),
+    row('impl:fagerbergj/games#64', { title: 'Blackjack', state: 'running', createdAt: ago(1), lastActivity: ago(0.9) }),
+  ];
+  expect(buildSessionTree(refreshed, 'activity').running.map((r) => r.key)).toEqual(expected);
+  expect(sortRunningRows(refreshed, 'title').map((r) => r.key)).toEqual([
+    'impl:fagerbergj/games#63',
+    'impl:fagerbergj/games#64',
+    'impl:fagerbergj/games#62',
+    'impl:fagerbergj/games#61',
+  ]);
 });
