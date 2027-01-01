@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useId, useRef, useState, type MouseEvent, type SubmitEvent } from 'react';
-import type { SessionDeliverable, SessionLabel, SessionLabelSuggestion, SessionMetadataPatch } from './api.ts';
+import type { SessionLabel, SessionLabelSuggestion, SessionMetadataPatch } from './api.ts';
 import { errMsg } from './format.ts';
-import { formatDeliverableRef, isDeliverableResolved, normalizeLabelPath, safeHttpUrl } from './sessionTree.ts';
+import { normalizeLabelPath } from './sessionTree.ts';
 import { Button } from './ui/index.ts';
 import { useMenu } from './useMenu.ts';
 
@@ -77,28 +77,6 @@ function useOptimisticMeta(
   };
 
   return { working, mutate };
-}
-
-function deliverableTone(d: SessionDeliverable): string {
-  if (d.status === 'merged') return 'bg-merged-bg text-merged';
-  if (isDeliverableResolved(d)) return 'bg-accent-soft text-accent-ink';
-  return 'bg-soft text-ink-2';
-}
-
-function DeliverablePill({ item }: { item: SessionDeliverable }) {
-  const done = isDeliverableResolved(item);
-  const href = safeHttpUrl(item.url);
-  const statusText = item.status ?? (done ? 'delivered' : 'open');
-  const text = `${done ? '✓' : '○'} ${formatDeliverableRef(item)} ${statusText}`;
-  const cls = `inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-mono text-[11.5px] leading-tight no-underline ${deliverableTone(item)}`;
-  if (href) {
-    return (
-      <a href={href} target="_blank" rel="noopener noreferrer" className={`${cls} hover:underline`}>
-        {text}
-      </a>
-    );
-  }
-  return <span className={cls}>{text}</span>;
 }
 
 function LabelBreadcrumbs({ labels }: { labels: SessionLabel[] }) {
@@ -257,99 +235,89 @@ function LabelPopover({
   );
 }
 
-function SuggestionCards({
-  suggestions,
-  onAccept,
-  onDismiss,
-}: {
+/** Shared serialized optimistic label & AI-suggestion controls so the Details rail and suggestion strip never race. */
+export type SessionMetaControl = {
+  labels: SessionLabel[];
   suggestions: SessionLabelSuggestion[];
+  knownLabels: string[];
+  onToggle: (path: string) => void;
+  onAdd: (path: string) => void;
   onAccept: (s: SessionLabelSuggestion) => void;
   onDismiss: (s: SessionLabelSuggestion) => void;
-}) {
-  if (!suggestions.length) return null;
+};
+
+export function useSessionMetaControl({
+  labels = [],
+  dismissedLabels = [],
+  labelSuggestions = [],
+  knownLabels = [],
+  onPatch,
+  onError,
+}: {
+  labels?: SessionLabel[];
+  dismissedLabels?: string[];
+  labelSuggestions?: SessionLabelSuggestion[];
+  knownLabels?: string[];
+  onPatch: (patch: SessionMetadataPatch) => Promise<unknown>;
+  onError?: (msg: string) => void;
+}): SessionMetaControl {
+  const { working, mutate } = useOptimisticMeta({ labels, dismissedLabels, labelSuggestions }, onPatch, onError);
+  return {
+    labels: working.labels,
+    suggestions: working.labelSuggestions,
+    knownLabels,
+    onToggle: (path) =>
+      mutate((cur) => (cur.labels.some((l) => l.path === path)
+        ? removeLabelPatch(cur.labels, cur.dismissedLabels, path)
+        : addLabelPatch(cur.labels, cur.dismissedLabels, path))),
+    onAdd: (path) => mutate((cur) => addLabelPatch(cur.labels, cur.dismissedLabels, path)),
+    onAccept: (s) =>
+      mutate((cur) => {
+        const remaining = cur.labelSuggestions.filter((item) => item.path !== s.path);
+        return {
+          ...addLabelPatch(cur.labels, cur.dismissedLabels, s.path),
+          labelSuggestions: remaining.length ? remaining : null,
+        };
+      }),
+    onDismiss: (s) =>
+      mutate((cur) => {
+        const remaining = cur.labelSuggestions.filter((item) => item.path !== s.path);
+        const nextDismissed = cur.dismissedLabels.includes(s.path) ? cur.dismissedLabels : [...cur.dismissedLabels, s.path];
+        return {
+          labelSuggestions: remaining.length ? remaining : null,
+          dismissedLabels: nextDismissed,
+        };
+      }),
+  };
+}
+
+/** Label breadcrumbs + editor popover for the session Details rail/sheet (keeps labels off the main chat header). */
+export function SessionLabelsControl({ control }: { control: SessionMetaControl }) {
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      <LabelBreadcrumbs labels={control.labels} />
+      <LabelPopover applied={control.labels} knownLabels={control.knownLabels} onToggle={control.onToggle} onAdd={control.onAdd} />
+    </div>
+  );
+}
+
+/** Opt-in AI label suggestion strip; renders nothing unless pending suggestions exist. */
+export function SessionSuggestionBanners({ control }: { control: SessionMetaControl }) {
+  if (!control.suggestions.length) return null;
   return (
     <div className="flex flex-col gap-2 px-4 pt-3 sm:px-5">
-      {suggestions.map((s) => (
+      {control.suggestions.map((s) => (
         <div key={s.path} className="mx-auto flex w-full max-w-[860px] flex-col gap-1.5 rounded-xl border border-dashed border-line-strong bg-soft/70 px-3.5 py-2.5">
           <div className="text-[13px] font-semibold text-ink">
             AI suggestion: <span className="font-mono font-medium">+ {s.path}</span>
           </div>
           <p className="m-0 text-xs text-muted">{s.reason}</p>
           <div className="mt-0.5 flex items-center gap-2">
-            <Button variant="primary" size="sm" onClick={() => onAccept(s)}>Accept</Button>
-            <Button variant="ghost" size="sm" onClick={() => onDismiss(s)}>Dismiss</Button>
+            <Button variant="primary" size="sm" onClick={() => control.onAccept(s)}>Accept</Button>
+            <Button variant="ghost" size="sm" onClick={() => control.onDismiss(s)}>Dismiss</Button>
           </div>
         </div>
       ))}
     </div>
-  );
-}
-
-/** Session header metadata strip (label breadcrumbs, + label popover, deliverables, provenance) and opt-in AI suggestion strip with serialized optimistic updates. */
-export function SessionMetaBanners({
-  labels = [],
-  expectedDeliverables = [],
-  dismissedLabels = [],
-  labelSuggestions = [],
-  knownLabels,
-  onPatch,
-  onError,
-}: {
-  labels?: SessionLabel[];
-  expectedDeliverables?: SessionDeliverable[];
-  dismissedLabels?: string[];
-  labelSuggestions?: SessionLabelSuggestion[];
-  knownLabels: string[];
-  onPatch: (patch: SessionMetadataPatch) => Promise<unknown>;
-  onError?: (msg: string) => void;
-}) {
-  const { working, mutate } = useOptimisticMeta({ labels, dismissedLabels, labelSuggestions }, onPatch, onError);
-  const rules = [...new Set(working.labels.filter((l) => l.source === 'rule').map((l) => l.rule?.trim() || 'deterministic rules'))];
-
-  const handleToggle = (path: string) =>
-    mutate((cur) => (cur.labels.some((l) => l.path === path)
-      ? removeLabelPatch(cur.labels, cur.dismissedLabels, path)
-      : addLabelPatch(cur.labels, cur.dismissedLabels, path)));
-
-  const handleAdd = (path: string) =>
-    mutate((cur) => addLabelPatch(cur.labels, cur.dismissedLabels, path));
-
-  const handleAccept = (s: SessionLabelSuggestion) =>
-    mutate((cur) => {
-      const remaining = cur.labelSuggestions.filter((item) => item.path !== s.path);
-      return {
-        ...addLabelPatch(cur.labels, cur.dismissedLabels, s.path),
-        labelSuggestions: remaining.length ? remaining : null,
-      };
-    });
-
-  const handleDismiss = (s: SessionLabelSuggestion) =>
-    mutate((cur) => {
-      const remaining = cur.labelSuggestions.filter((item) => item.path !== s.path);
-      const nextDismissed = cur.dismissedLabels.includes(s.path) ? cur.dismissedLabels : [...cur.dismissedLabels, s.path];
-      return {
-        labelSuggestions: remaining.length ? remaining : null,
-        dismissedLabels: nextDismissed,
-      };
-    });
-
-  return (
-    <>
-      <div className="flex flex-col gap-1.5 border-b border-line bg-canvas/50 px-3 py-2 lg:px-4">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <LabelBreadcrumbs labels={working.labels} />
-          <LabelPopover applied={working.labels} knownLabels={knownLabels} onToggle={handleToggle} onAdd={handleAdd} />
-        </div>
-        {expectedDeliverables.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5">
-            {expectedDeliverables.map((d, i) => <DeliverablePill key={`${d.kind}-${d.ref ?? i}`} item={d} />)}
-          </div>
-        )}
-        {rules.length > 0 && (
-          <p className="m-0 text-[11.5px] leading-snug text-muted">Auto-labeled via {rules.join(', ')}</p>
-        )}
-      </div>
-      <SuggestionCards suggestions={working.labelSuggestions} onAccept={handleAccept} onDismiss={handleDismiss} />
-    </>
   );
 }

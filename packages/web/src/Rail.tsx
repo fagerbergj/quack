@@ -6,6 +6,7 @@ import { describe } from './Needs.tsx';
 import { compact, needId, spendLabel } from './sessions.ts';
 import { deliverableLine, isDeliverableResolved, safeHttpUrl } from './sessionTree.ts';
 import { DeliverableStatusDot } from './SessionOrgDialogs.tsx';
+import { SessionLabelsControl, type SessionMetaControl } from './SessionMetaStrip.tsx';
 import { SpendChip } from './SpendChip.tsx';
 import { Dialog } from './Dialog.tsx';
 import { useLoad } from './useLoad.ts';
@@ -188,15 +189,22 @@ export type RailData = {
   sessionKey: string; title: string; view: View; meta: readonly Record<string, unknown>[];
   items: SealedArtifact[]; approvals: Approval[]; questions: Question[]; spend?: Spend;
   agent?: string; about?: { agent: string; created: string; activity: string; group?: string; ticket?: SessionTicket; expectedDeliverables?: SessionDeliverable[] };
+  labelsControl?: SessionMetaControl;
   /** Each version's mark; its verdict when absent. */ markOf?: MarkOf;
 };
 
-/** The session's context: its pull request, tracking, versions, what waits on the person, cost and identity. */
+/** The session's context: its pull request, tracking, labels, versions, what waits on the person, cost and identity. */
 export function RailBody(d: RailData) {
   return (
     <div className="flex flex-col gap-7">
       <RailSections sessionKey={d.sessionKey} title={d.title} opening={openingOf(d.view)} meta={d.meta} />
       <Tracking ticket={d.about?.ticket} expectedDeliverables={d.about?.expectedDeliverables} />
+      {d.labelsControl && (
+        <section aria-labelledby="rail-labels">
+          <h2 id="rail-labels" className={head}>Labels</h2>
+          <SessionLabelsControl control={d.labelsControl} />
+        </section>
+      )}
       <Versions items={d.items} markOf={d.markOf ?? byVerdict} />
       <NeedsYou approvals={d.approvals} questions={d.questions} />
       <Cost spend={d.spend} />

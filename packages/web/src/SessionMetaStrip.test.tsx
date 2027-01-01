@@ -12,7 +12,7 @@ const patchesFor = (key: string) =>
     .filter(([u, init]) => String(u) === `sessions/${encodeURIComponent(key)}` && init?.method === 'PATCH')
     .map(([, init]) => JSON.parse(typeof init?.body === 'string' ? init.body : '{}'));
 
-test('SessionView renders breadcrumbs, deliverables, provenance, and serializes rapid remove/add/accept without resurrecting removed labels', async () => {
+test('SessionView keeps labels out of the main header, edits them in Details, and serializes rapid remove/add/accept without resurrecting removed labels', async () => {
   const row = sess('ui:cross', {
     title: 'Cross-repo voice & ASR rollout',
     state: 'running',
@@ -37,25 +37,25 @@ test('SessionView renders breadcrumbs, deliverables, provenance, and serializes 
   FakeSocket.all[0]!.open();
   FakeSocket.all[0]!.frame(snapshot());
 
+  // Main chat view stays uncluttered: no top label strip or auto-labeled provenance banner.
+  expect(await screen.findByText('+ home-server/ops')).toBeInTheDocument();
+  expect(screen.queryByRole('link', { name: 'quack / prs' })).toBeNull();
+  expect(screen.queryByText(/Auto-labeled via/)).toBeNull();
+
+  // Open the Details sheet to view and edit labels.
+  await userEvent.click(screen.getByRole('button', { name: 'Details' }));
+  const details = await screen.findByRole('dialog', { name: 'Details' });
+
   // Nested label breadcrumbs link directly to the catalog label filter.
-  const quackCrumb = await screen.findByRole('link', { name: 'quack / prs' });
+  const quackCrumb = within(details).getByRole('link', { name: 'quack / prs' });
   expect(quackCrumb).toHaveAttribute('href', '#/sessions?label=quack%2Fprs');
-  expect(screen.getByRole('link', { name: 'home-server / prs' })).toHaveAttribute('href', '#/sessions?label=home-server%2Fprs');
-
-  // Deliverable pills: safe http(s) URL renders link, unsafe URL falls back to plain span.
-  const mergedLink = screen.getByRole('link', { name: '✓ PR #2880 merged' });
-  expect(mergedLink).toHaveAttribute('href', 'https://github.com/fagerbergj/quack/pull/2880');
-  expect(screen.getByText('○ PR #412 open')).toBeInTheDocument();
-  expect(screen.queryByRole('link', { name: /PR #412/ })).toBeNull();
-
-  // Rule provenance is surfaced cleanly on its own quiet line.
-  expect(screen.getByText('Auto-labeled via github PR tools')).toBeInTheDocument();
+  expect(within(details).getByRole('link', { name: 'home-server / prs' })).toHaveAttribute('href', '#/sessions?label=home-server%2Fprs');
 
   // Remove rule-added label quack/prs -> records dismissedLabels and updates optimistically.
-  await userEvent.click(screen.getByRole('button', { name: '+ label' }));
-  const pop = screen.getByRole('dialog', { name: 'Edit labels' });
+  await userEvent.click(within(details).getByRole('button', { name: '+ label' }));
+  const pop = within(details).getByRole('dialog', { name: 'Edit labels' });
   await userEvent.click(within(pop).getByRole('button', { name: 'quack/prs' }));
-  expect(screen.queryByRole('link', { name: 'quack / prs' })).toBeNull();
+  expect(within(details).queryByRole('link', { name: 'quack / prs' })).toBeNull();
   await waitFor(() => expect(patchesFor('ui:cross')).toHaveLength(1));
   expect(patchesFor('ui:cross')[0]).toEqual({
     labels: [{ path: 'home-server/prs', source: 'rule', rule: 'github PR tools' }],
@@ -73,9 +73,9 @@ test('SessionView renders breadcrumbs, deliverables, provenance, and serializes 
     ],
   });
 
-  // Accepting the AI suggestion immediately afterwards also keeps quack/prs removed and quack/audio present.
+  // Close the label popover and Details sheet, then accept the AI suggestion; quack/prs stays removed and quack/audio stays present.
   await userEvent.keyboard('{Escape}');
-  expect(screen.getByText('+ home-server/ops')).toBeInTheDocument();
+  await userEvent.click(within(details).getByRole('button', { name: 'Close' }));
   expect(screen.getByText('Voice and ASR work is mentioned in the latest messages.')).toBeInTheDocument();
   await userEvent.click(screen.getByRole('button', { name: 'Accept' }));
   await waitFor(() => expect(patchesFor('ui:cross')).toHaveLength(3));
@@ -116,11 +116,13 @@ test('dismissing an AI suggestion records dismissedLabels, and a failed label PA
     dismissedLabels: ['home-server/ops'],
   });
 
-  // A failed PATCH surfaces an alert and rolls the breadcrumb back to server state.
+  // A failed PATCH in Details surfaces an alert and rolls the breadcrumb back to server state.
   routes['PATCH /sessions/ui%3As1'] = new Fail(500, { detail: 'write failed' });
-  await userEvent.click(screen.getByRole('button', { name: '+ label' }));
-  const pop = screen.getByRole('dialog', { name: 'Edit labels' });
+  await userEvent.click(screen.getByRole('button', { name: 'Details' }));
+  const details = await screen.findByRole('dialog', { name: 'Details' });
+  await userEvent.click(within(details).getByRole('button', { name: '+ label' }));
+  const pop = within(details).getByRole('dialog', { name: 'Edit labels' });
   await userEvent.click(within(pop).getByRole('button', { name: 'quack/prs' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('write failed');
-  expect(await screen.findByRole('link', { name: 'quack / prs' })).toBeInTheDocument();
+  expect(await within(details).findByRole('link', { name: 'quack / prs' })).toBeInTheDocument();
 });
