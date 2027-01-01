@@ -16,7 +16,7 @@ export const DEFAULT_EXEC_TIMEOUT_SECONDS = 600;
 export const DEFAULT_EXEC_LIMITS = { maxFileSizeMb: 1024 };
 
 // A session's own proxy settings name its only way out (the docker driver's egress proxy) and carry no secret.
-const PROXY_ENV = ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'NODE_USE_ENV_PROXY'];
+const PROXY_ENV = ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'NODE_USE_ENV_PROXY', 'GRADLE_OPTS', 'JAVA_OPTS'];
 const SHELL_ENV = new Set(['PATH', 'HOME', 'TMPDIR', 'TZ', 'LANG', 'LANGUAGE', 'GOPATH', 'GOMODCACHE', 'GOCACHE', 'GOFLAGS', 'CARGO_HOME', 'RUSTUP_HOME', 'NVM_DIR']);
 
 /** The variables a shell gets from the session process: a fixed toolchain set, LC_*, and what the policy names. */

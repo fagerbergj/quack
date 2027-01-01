@@ -408,6 +408,9 @@ test('a session reaches everything but the distributor through the egress proxy,
   const { env } = containerEnv({}, { key: 'k', token: 't', broker, distributorUrl: 'http://172.30.0.2:8081', egressProxy: 'http://172.30.0.3:3128', passthrough: [], proxiedServices: [], dir: '/data/x' });
   for (const name of ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy']) assert.equal(env[name], 'http://172.30.0.3:3128', name);
   assert.equal(env.NODE_USE_ENV_PROXY, '1');
+  const expectedJvm = '-Dhttp.proxyHost=172.30.0.3 -Dhttp.proxyPort=3128 -Dhttps.proxyHost=172.30.0.3 -Dhttps.proxyPort=3128 -Dhttp.nonProxyHosts=172.30.0.2|localhost|127.0.0.1';
+  assert.equal(env.GRADLE_OPTS, expectedJvm);
+  assert.equal(env.JAVA_OPTS, expectedJvm);
   for (const name of ['NO_PROXY', 'no_proxy']) assert.deepEqual(env[name].split(','), ['172.30.0.2', 'localhost', '127.0.0.1'], name);
   const bare = containerEnv({ HTTPS_PROXY: 'http://host-proxy:1' }, { key: 'k', token: 't', broker, distributorUrl: 'http://d', passthrough: [], proxiedServices: [], dir: '/data/x' }).env;
   assert.ok(!Object.keys(bare).some((n) => /proxy/i.test(n)), 'the distributor\'s own proxy settings never reach a session');
