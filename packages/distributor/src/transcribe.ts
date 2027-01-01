@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { isPlainObject, methodNotAllowed, sendProblem, serviceHttp, tooLarge, type Principal } from '@quack/sdk';
-import { firstHeader, readBoundedText } from './http-utils.ts';
+import { isPlainObject, methodNotAllowed, sendProblem, serviceHttp, type Principal } from '@quack/sdk';
+import { firstHeader, readBoundedBody, readBoundedText } from './http-utils.ts';
 import type { SessionModels, TranscriptionTarget } from './models.ts';
 
 const DEFAULT_MAX_BYTES = 16 * 1024 * 1024;
@@ -44,20 +44,6 @@ function parseTranscript(res: Response, raw: string): string | undefined {
     return isPlainObject(parsed) && typeof parsed.text === 'string' ? parsed.text.trim() : undefined;
   } catch {
     return undefined;
-  }
-}
-
-async function readAudioBody(req: IncomingMessage, readBody: (r: IncomingMessage) => Promise<Buffer>, maxBytes: number): Promise<Buffer | { status: number; detail: string }> {
-  const declared = Number(firstHeader(req.headers['content-length']) ?? 0);
-  if (Number.isFinite(declared) && declared > maxBytes) {
-    req.resume();
-    return { status: 413, detail: 'audio body exceeds size limit' };
-  }
-  try {
-    const bytes = await readBody(req);
-    return bytes.length ? bytes : { status: 400, detail: 'audio body is required' };
-  } catch (err) {
-    return tooLarge(err) ? { status: 413, detail: 'audio body exceeds size limit' } : { status: 400, detail: 'could not read audio body' };
   }
 }
 
@@ -117,8 +103,9 @@ export function transcribeRoutes(models: SessionModels, opts: { fetch?: typeof f
     const audio = audioFormatOf(req);
     if (!audio) return sendProblem(res, 415, 'Content-Type must be audio/wav, audio/mpeg, or audio/flac'), true;
 
-    const body = await readAudioBody(req, readBody, maxBytes);
+    const body = await readBoundedBody(req, readBody, maxBytes, 'audio body');
     if (!Buffer.isBuffer(body)) return sendProblem(res, body.status, body.detail), true;
+    if (!body.length) return sendProblem(res, 400, 'audio body is required'), true;
 
     const target = await models.transcriptionTarget();
     if (!target) return sendProblem(res, 503, 'No speech-to-text model is available'), true;

@@ -25,7 +25,7 @@ type SessionAuth = { sessionOf(token: string): string | undefined; crossSession(
 type Ping = { status: string; waitingOnHuman?: boolean; wake?: { at?: number }; waiting?: ModelWait | null };
 
 // `now` and `setTimer` are injectable so tests run the idle sweep and wake timers on a fake clock.
-export function createDistributor(driver: HostDriver, opts: { idleMs?: number; webDir?: string; /** Routes beside the sessions': web push, mounted apps, the credential broker. */ routes?: (req: IncomingMessage, res: ServerResponse, who?: Principal) => Promise<boolean>; /** The proxy's secret: an identity header counts only beside it in PROXY_PROOF, and without one it never does. */ proxySecret?: string; /** Who a launch credential on the session listener belongs to, whether that session may reach others, and the lifecycle channel it reports on. */ sessions?: SessionAuth; /** The session catalog the Sessions API serves. */ catalog?: Catalog; /** The models sessions run: the Sessions API's `model`, and `/models` and `/settings`. */ models?: SessionModels; /** Peers the public listener drops at connect, such as session containers' network. */ refuse?: (address: string | undefined) => boolean; /** Inputs pages sent while their session had no process; default: kept in memory. */ outbox?: Outbox; now?: () => number; setTimer?: SetTimer } = {}) {
+export function createDistributor(driver: HostDriver, opts: { idleMs?: number; webDir?: string; /** Routes beside the sessions': web push, mounted apps, the credential broker. */ routes?: (req: IncomingMessage, res: ServerResponse, who?: Principal) => Promise<boolean>; /** Called for 5xx errors caught in route() so deployments can report server failures. */ onError?: (err: unknown, context: { method: string; path: string; status: number }) => void; /** The proxy's secret: an identity header counts only beside it in PROXY_PROOF, and without one it never does. */ proxySecret?: string; /** Who a launch credential on the session listener belongs to, whether that session may reach others, and the lifecycle channel it reports on. */ sessions?: SessionAuth; /** The session catalog the Sessions API serves. */ catalog?: Catalog; /** The models sessions run: the Sessions API's `model`, and `/models` and `/settings`. */ models?: SessionModels; /** Peers the public listener drops at connect, such as session containers' network. */ refuse?: (address: string | undefined) => boolean; /** Inputs pages sent while their session had no process; default: kept in memory. */ outbox?: Outbox; now?: () => number; setTimer?: SetTimer } = {}) {
   const now = opts.now ?? Date.now;
   const setTimer = opts.setTimer ?? unrefTimer;
   const outbox = opts.outbox ?? openOutbox(':memory:');
@@ -434,7 +434,9 @@ export function createDistributor(driver: HostDriver, opts: { idleMs?: number; w
         await forward(url + path + search, req.method ?? 'GET', body, res, upstream(key, service ? undefined : who));
       }, trust, model);
     } catch (err) {
-      sendProblem(res, errorStatus(err), err instanceof Error ? err.message : String(err));
+      const status = errorStatus(err);
+      if (status >= 500) opts.onError?.(err, { method: req.method ?? 'GET', path: req.url ?? '', status });
+      sendProblem(res, status, err instanceof Error ? err.message : String(err));
     }
   }
 

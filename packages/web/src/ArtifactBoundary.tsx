@@ -1,6 +1,7 @@
 import { Component, type ReactNode } from 'react';
 import type { SealedArtifact } from './api.ts';
 import { JsonView, parseJson } from './JsonView.tsx';
+import { captureWebError } from './sentry.ts';
 
 /** Draws an extension's rendering of an artifact; if it throws, a plain fallback shows instead of taking the session view down. */
 export class ArtifactBoundary extends Component<{ artifact: SealedArtifact; children: ReactNode }, { failed: boolean; artifact: SealedArtifact }> {
@@ -10,6 +11,9 @@ export class ArtifactBoundary extends Component<{ artifact: SealedArtifact; chil
   }
   static getDerivedStateFromProps(props: { artifact: SealedArtifact }, state: { failed: boolean; artifact: SealedArtifact }) {
     return props.artifact !== state.artifact ? { failed: false, artifact: props.artifact } : null;
+  }
+  override componentDidCatch(error: Error, info: { componentStack?: string | null }) {
+    captureWebError(error, { artifactKind: this.props.artifact.kind, componentStack: info.componentStack });
   }
   override render() {
     if (!this.state.failed) return this.props.children;
