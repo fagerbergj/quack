@@ -149,6 +149,7 @@ test('sweepAutoArchive archives completed deliverables past grace and idle ephem
     { key: 'test-audit:acme/app', state: 'stopped', pinned: false, pendingAsks: 0, lastActivity: '2026-12-01T00:00:00.000Z', expectedDeliverables: [{ kind: 'github.pr', deliveredAt: '2026-12-01T00:00:00.000Z' }] },
     { key: 'doc-audit:acme/app', state: 'stopped', pinned: false, pendingAsks: 0, lastActivity: '2026-12-01T00:00:00.000Z' },
     { key: 'code-hygiene:acme/app', state: 'stopped', pinned: false, pendingAsks: 0, lastActivity: '2026-12-01T00:00:00.000Z' },
+    { key: 'dep-adopt:acme/app', state: 'stopped', pinned: false, pendingAsks: 0, lastActivity: '2026-12-01T00:00:00.000Z', expectedDeliverables: [{ kind: 'github.pr', deliveredAt: '2026-12-01T00:00:00.000Z' }] },
     { key: 'maint:deps', state: 'stopped', pinned: false, pendingAsks: 0, lastActivity: '2026-12-01T00:00:00.000Z' },
     { key: 'custom:routine-labeled', state: 'stopped', pinned: false, pendingAsks: 0, lastActivity: '2026-12-01T00:00:00.000Z', labels: [{ path: 'quack/routines', source: 'rule' }], expectedDeliverables: [{ kind: 'github.pr', status: 'merged', deliveredAt: '2026-12-01T00:00:00.000Z' }] },
     { key: 'impl:acme/app#5', state: 'stopped', pinned: false, pendingAsks: 0, lastActivity: '2026-12-01T00:00:00.000Z' },
