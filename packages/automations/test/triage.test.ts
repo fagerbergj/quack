@@ -24,7 +24,7 @@ test('deriveDeterministicTriage derives labels and deliverables from session key
     deliverables: [{ kind: 'github.issue', ref: 'acme/lintdec#7', url: 'https://github.com/acme/lintdec/issues/7', status: 'open' }],
   });
 
-  for (const prefix of ['test-audit', 'doc-audit', 'code-hygiene', 'maint']) {
+  for (const prefix of ['test-audit', 'doc-audit', 'code-hygiene', 'dep-adopt', 'maint']) {
     assert.deepEqual(deriveDeterministicTriage({ sessionKey: `${prefix}:acme/quack` }), {
       labels: [{ path: 'github/quack/routines', source: 'rule', rule: 'session key (repo routine)' }],
       deliverables: [],

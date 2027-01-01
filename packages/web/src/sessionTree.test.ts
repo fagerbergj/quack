@@ -255,7 +255,9 @@ test('legacy sessions without labels fall back to group, github/<repo>/*, extens
   expect(effectiveLabelsOf(row('sentry:triage'))).toEqual(['sentry']);
   expect(effectiveLabelsOf(row('playtest:quackstorm'))).toEqual(['playtest']);
   expect(effectiveLabelsOf(row('computer-use:demo'))).toEqual(['computer-use']);
+  expect(effectiveLabelsOf(row('dep-adopt:fagerbergj/quack'))).toEqual(['github/quack/routines']);
   expect(repoScopeOf('dependabot-alert:org/repo#9')).toBe('org/repo');
+  expect(repoScopeOf('dep-adopt:fagerbergj/quack')).toBe('fagerbergj/quack');
   expect(repoScopeOf('maint:fagerbergj/lintdec')).toBe('fagerbergj/lintdec');
   expect(repoScopeOf('ui:plain')).toBeUndefined();
 });
@@ -269,6 +271,7 @@ test('archivableInBranch excludes running, archived, pinned, pending-ask, standi
     row('ui:pin', { pinned: true }),
     row('ui:ask', { pendingAsks: 1 }),
     row('test-audit:fagerbergj/quack', { state: 'idle' }),
+    row('dep-adopt:fagerbergj/quack', { state: 'idle' }),
     row('ui:routine-lbl', { state: 'idle', labels: [{ path: 'quack/routines', source: 'rule' }] }),
   ];
   expect(archivableInBranch(rows).map((r) => r.key)).toEqual(['ui:ok', 'ui:idle']);
