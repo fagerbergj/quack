@@ -55,10 +55,30 @@ export function containerEnv(inherited: NodeJS.ProcessEnv, o: { key: string; tok
   return { env, dropped };
 }
 
-// git and curl read the lower-case names, Node and Go the upper-case ones; Node's fetch and http only with NODE_USE_ENV_PROXY.
+// git and curl read the lower-case names, Node and Go the upper-case ones; Node's fetch and http only with NODE_USE_ENV_PROXY;
+// Gradle wrapper, Gradle daemon, and Android SDK tools ignore HTTP(S)_PROXY and read -D proxy flags from GRADLE_OPTS / JAVA_OPTS.
+function jvmProxyOptions(proxy: string, direct: string): string | undefined {
+  let u: URL;
+  try { u = new URL(proxy); } catch { return undefined; }
+  if (!u.hostname) return undefined;
+  const port = u.port || (u.protocol === 'https:' ? '443' : '80');
+  const nonProxy = direct.split(',').filter(Boolean).join('|');
+  return `-Dhttp.proxyHost=${u.hostname} -Dhttp.proxyPort=${port} -Dhttps.proxyHost=${u.hostname} -Dhttps.proxyPort=${port} -Dhttp.nonProxyHosts=${nonProxy}`;
+}
+
 function proxyEnv(proxy: string, distributorHost: string): Record<string, string> {
   const direct = `${distributorHost},localhost,127.0.0.1`;
-  return { HTTP_PROXY: proxy, HTTPS_PROXY: proxy, http_proxy: proxy, https_proxy: proxy, NO_PROXY: direct, no_proxy: direct, NODE_USE_ENV_PROXY: '1' };
+  const jvm = jvmProxyOptions(proxy, direct);
+  return {
+    HTTP_PROXY: proxy,
+    HTTPS_PROXY: proxy,
+    http_proxy: proxy,
+    https_proxy: proxy,
+    NO_PROXY: direct,
+    no_proxy: direct,
+    NODE_USE_ENV_PROXY: '1',
+    ...(jvm ? { GRADLE_OPTS: jvm, JAVA_OPTS: jvm } : {}),
+  };
 }
 
 async function readConfig(path: string) {

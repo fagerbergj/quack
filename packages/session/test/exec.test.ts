@@ -33,10 +33,10 @@ test('the policy names extra variables, and a caller passes its own to one comma
 });
 
 test("an agent shell keeps the session's proxy variables, so git in a docker-driver session reaches the egress proxy", async () => {
-  const proxied = new PolicyExecutionEnv({ cwd, source: { ...source, HTTPS_PROXY: 'http://10.0.0.3:3128', no_proxy: '10.0.0.2', NODE_USE_ENV_PROXY: '1' } });
+  const proxied = new PolicyExecutionEnv({ cwd, source: { ...source, HTTPS_PROXY: 'http://10.0.0.3:3128', no_proxy: '10.0.0.2', NODE_USE_ENV_PROXY: '1', GRADLE_OPTS: '-Dhttps.proxyHost=10.0.0.3 -Dhttps.proxyPort=3128' } });
   let output = '';
-  await proxied.exec('echo "$HTTPS_PROXY|$no_proxy|$NODE_USE_ENV_PROXY|$QUACK_GH_SERVICE_TOKEN"', { onOutput: (t) => { output += t; } }, ctx);
-  assert.equal(output.trim(), 'http://10.0.0.3:3128|10.0.0.2|1|');
+  await proxied.exec('echo "$HTTPS_PROXY|$no_proxy|$NODE_USE_ENV_PROXY|$GRADLE_OPTS|$QUACK_GH_SERVICE_TOKEN"', { onOutput: (t) => { output += t; } }, ctx);
+  assert.equal(output.trim(), 'http://10.0.0.3:3128|10.0.0.2|1|-Dhttps.proxyHost=10.0.0.3 -Dhttps.proxyPort=3128|');
   // shellEnv itself stays scrubbed: the docker driver builds a container's environment from it and sets its own proxy.
   assert.deepEqual(Object.keys(shellEnv({ HTTPS_PROXY: 'x', PATH: 'p' })), ['PATH']);
 });
