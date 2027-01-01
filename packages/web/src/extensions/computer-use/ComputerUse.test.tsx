@@ -193,7 +193,7 @@ describe('ComputerUsePage', () => {
   it('renders idle state when connected with 0 active sessions', async () => {
     mockComputerUseApi({ ...SAMPLE_OVERVIEW, sessions: [] });
     render(<ComputerUsePage />);
-    expect(await screen.findByText('No active browser sessions')).toBeInTheDocument();
+    expect(await screen.findByText('No active sessions')).toBeInTheDocument();
   });
 
   it('shows side-by-side Browser + Android driver badges, Android session pill, and NightsOut preset', async () => {
@@ -344,7 +344,7 @@ describe('PlaytestStudio', () => {
     expect(screen.getByText('Issues found')).toBeInTheDocument();
 
     rerender(<PlaytestStudio {...makeStudioProps({ running: false, artifacts: [] })} />);
-    expect(await screen.findByText('No active browser sessions')).toBeInTheDocument();
+    expect(await screen.findByText('No active sessions')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Open Computer Use' })).toHaveAttribute('href', '#/computer-use');
   });
 });

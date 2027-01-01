@@ -219,7 +219,7 @@ function ComputerUseBody({ data, loadError, onRefresh }: {
 
       {data.sessions.length === 0 ? (
         <EmptyState
-          title="No active browser sessions"
+          title="No active sessions"
           detail="Start a game playtest or let Quack open a Computer Use session to watch it live here."
           action={
             !showPlaytest && (
