@@ -26,7 +26,39 @@ test('extractPlanPaths and hasConcreteVerification parse paths outside fences/UR
   assert.deepEqual(extractPlanPaths(md), ['packages/github/src/plan.ts', 'packages/github/test/plan.test.ts', 'Dockerfile', 'deploy/Makefile']);
   assert.equal(hasConcreteVerification('Run `npm test` after making changes.'), true);
   assert.equal(hasConcreteVerification('Add unit tests in `packages/github/test/plan.test.ts`.'), true);
+  assert.equal(hasConcreteVerification('Run `./gradlew testDebugUnitTest` and `./gradlew lintDebug`.'), true);
+  assert.equal(hasConcreteVerification('Run `detekt-cli --config detekt.yml` and `lintdec check`.'), true);
+  assert.equal(hasConcreteVerification('```bash\n./gradlew connectedDebugAndroidTest\n```'), true);
+  assert.equal(hasConcreteVerification('Add `app/src/androidTest/java/com/example/HomeLogSessionTest.kt`.'), true);
+  assert.equal(hasConcreteVerification('Keep `Latest.kt` and `Contest.kt` compiling.'), false);
   assert.equal(hasConcreteVerification('Make sure everything works and passes.'), false);
+});
+
+test('planInputs treats new Android/Kotlin test files as non-wiring and accepts Gradle verification', async () => {
+  const api = { conversationId: 'conv-android', snapshot: async () => undefined };
+  const plan = [
+    '# Home: expose Log Session',
+    '',
+    '## Goal',
+    'Expose Log Session on Home.',
+    '',
+    '## Approach',
+    'Add button to HomeScreen.',
+    '',
+    '## Files & Changes',
+    '- `app/src/main/java/com/example/HomeScreen.kt`: add Log Session button.',
+    '- `app/src/androidTest/java/com/example/HomeLogSessionTest.kt` (new): verify logging and overwrite dialog.',
+    '',
+    '## Verification',
+    '```bash',
+    './gradlew testDebugUnitTest',
+    './gradlew connectedDebugAndroidTest',
+    '```',
+  ].join('\n');
+  const inputs = await planInputs('repo')(api as never, { content: plan }, ctx);
+  const facts = JSON.parse(inputs.facts!) as { unwiredNewFiles: string[]; hasConcreteVerification: boolean };
+  assert.deepEqual(facts.unwiredNewFiles, []);
+  assert.equal(facts.hasConcreteVerification, true);
 });
 
 test('planInputs renders Branch <branch> instead of Issue #0 for standalone branch work', async () => {

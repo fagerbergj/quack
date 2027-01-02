@@ -60,7 +60,7 @@ const PATH = /^[\w@.-]+(\/[\w@.-]+)*(\/|\.[A-Za-z]{1,5})$/;
 const CODE = /^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*$/;
 const proseFree = (text: string) => text.replace(/^```[\s\S]*?^```/gm, '');
 
-const FILE = /\.(?:json|jsonc|ya?ml|toml|mdx?|tsx?|[cm]?js|go|mod|sum|py|sh|lock|txt|css|html|svg|png)$/i;
+const FILE = /\.(?:json|jsonc|ya?ml|toml|mdx?|tsx?|[cm]?js|go|mod|sum|py|sh|lock|txt|css|html|svg|png|kts?|java|xml|gradle|rs|swift|rb|php)$/i;
 
 // A span names a path when it has a slash and ends in an extension or a slash; a code name when it reads as camelCase, snake_case, Capitalized, dotted or called. A bare file name is neither.
 function nameOf(span: string): { path?: string; code?: string } {
