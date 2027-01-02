@@ -164,7 +164,7 @@ test('merge_pull_request paginates reviews and check runs past page 1 and reject
   assert.equal((await badNum.svc.invokeAction!('merge_pull_request', { ...mergeParams, number: true }, { trust: 'public' })).status, 400);
 });
 
-test('merge_pull_request emits github.pr.conflicting when PR is dirty/unmergeable or PUT merge fails with conflict 405/409', async () => {
+test('merge_pull_request emits deduplicated github.pr.mergeability_changed (conflicting) when PR is dirty or PUT merge fails with conflict 405/409', async () => {
   const dirtyEvents: DomainEvent[] = [];
   const dirty = makeHarness(
     { ...greenState(), pr: { ...basePr, mergeable: false, mergeable_state: 'dirty' } },
@@ -177,9 +177,21 @@ test('merge_pull_request emits github.pr.conflicting when PR is dirty/unmergeabl
   assert.equal(dirty.calls.some((c) => c.method === 'PUT'), false);
   assert.equal(dirtyEvents.length, 1);
   assert.deepEqual(
-    [dirtyEvents[0]!.type, dirtyEvents[0]!.id, dirtyEvents[0]!.trust, dirtyEvents[0]!.data.number, dirtyEvents[0]!.data.headSha, dirtyEvents[0]!.data.baseSha],
-    ['github.pr.conflicting', `github:conflict:acme/widgets#50:${BASE_SHA}:${SHA}`, 'public', 50, SHA, BASE_SHA],
+    [
+      dirtyEvents[0]!.type,
+      dirtyEvents[0]!.id,
+      dirtyEvents[0]!.trust,
+      dirtyEvents[0]!.data.number,
+      dirtyEvents[0]!.data.headSha,
+      dirtyEvents[0]!.data.baseSha,
+      dirtyEvents[0]!.data.mergeability,
+      dirtyEvents[0]!.data.previousMergeability,
+    ],
+    ['github.pr.mergeability_changed', `github:mergeability:acme/widgets#50:${BASE_SHA}:${SHA}:conflicting`, 'public', 50, SHA, BASE_SHA, 'conflicting', ''],
   );
+  // Repeating merge_pull_request on the same dirty PR does NOT re-emit a duplicate event.
+  assert.equal((await dirty.svc.invokeAction!('merge_pull_request', mergeParams, { trust: 'public' })).status, 409);
+  assert.equal(dirtyEvents.length, 1);
 
   const status405Events: DomainEvent[] = [];
   const status405 = makeHarness(
@@ -189,7 +201,7 @@ test('merge_pull_request emits github.pr.conflicting when PR is dirty/unmergeabl
   );
   assert.equal((await status405.svc.invokeAction!('merge_pull_request', mergeParams, { trust: 'public' })).status, 405);
   assert.equal(status405Events.length, 1);
-  assert.equal(status405Events[0]!.type, 'github.pr.conflicting');
+  assert.deepEqual([status405Events[0]!.type, status405Events[0]!.data.mergeability], ['github.pr.mergeability_changed', 'conflicting']);
 
   const thrown405Events: DomainEvent[] = [];
   const thrown405 = makeHarness(
@@ -199,6 +211,7 @@ test('merge_pull_request emits github.pr.conflicting when PR is dirty/unmergeabl
   );
   assert.equal((await thrown405.svc.invokeAction!('merge_pull_request', mergeParams, { trust: 'public' })).status, 405);
   assert.equal(thrown405Events.length, 1);
+  assert.equal(thrown405Events[0]!.data.mergeability, 'conflicting');
 
   const thrown409ConflictEvents: DomainEvent[] = [];
   const thrown409Conflict = makeHarness(
@@ -208,6 +221,7 @@ test('merge_pull_request emits github.pr.conflicting when PR is dirty/unmergeabl
   );
   assert.equal((await thrown409Conflict.svc.invokeAction!('merge_pull_request', mergeParams, { trust: 'public' })).status, 409);
   assert.equal(thrown409ConflictEvents.length, 1);
+  assert.equal(thrown409ConflictEvents[0]!.data.mergeability, 'conflicting');
 
   const headModifiedEvents: DomainEvent[] = [];
   const headModified = makeHarness(
@@ -218,7 +232,7 @@ test('merge_pull_request emits github.pr.conflicting when PR is dirty/unmergeabl
   assert.equal((await headModified.svc.invokeAction!('merge_pull_request', mergeParams, { trust: 'public' })).status, 409);
   assert.equal(headModifiedEvents.length, 0);
 
-  // Dirty PR with failing CI and missing approval still emits github.pr.conflicting after eligibility passes.
+  // Dirty PR with failing CI and missing approval still emits github.pr.mergeability_changed (conflicting) after eligibility passes.
   const dirtyRedCiEvents: DomainEvent[] = [];
   const dirtyRedCi = makeHarness(
     {
@@ -232,10 +246,10 @@ test('merge_pull_request emits github.pr.conflicting when PR is dirty/unmergeabl
   const dirtyRedCiRes = await dirtyRedCi.svc.invokeAction!('merge_pull_request', mergeParams, { trust: 'public' });
   assert.equal(dirtyRedCiRes.status, 409);
   assert.equal(dirtyRedCiEvents.length, 1);
-  assert.equal(dirtyRedCiEvents[0]!.type, 'github.pr.conflicting');
+  assert.deepEqual([dirtyRedCiEvents[0]!.type, dirtyRedCiEvents[0]!.data.mergeability], ['github.pr.mergeability_changed', 'conflicting']);
   assert.equal(dirtyRedCi.calls.some((c) => c.path.includes('/reviews') || c.path.includes('/check-runs')), false);
 
-  // Ineligible dirty PR (disallowed author or draft) must NOT emit github.pr.conflicting.
+  // Ineligible dirty PR (disallowed author or draft) must NOT emit github.pr.mergeability_changed.
   const dirtyIneligibleEvents: DomainEvent[] = [];
   const dirtyIneligible = makeHarness(
     { ...greenState(), pr: { ...basePr, user: { login: 'stranger' }, mergeable: false, mergeable_state: 'dirty' } },

@@ -3,10 +3,17 @@ import { isPlainObject, sendProblem, serviceHttp, tooLarge, type App, type AppCo
 import { alertRoute } from './alerts.ts';
 import { GithubError, listOpenPulls, NoInstallation, RateLimited, type GithubApp } from './app.ts';
 import { mergePullRequest } from './automerge.ts';
-import { checkPrConflicts } from './conflicts.ts';
+import { checkPrMergeability } from './conflicts.ts';
 import { fanoutRepos } from './fanout.ts';
 import { allCheckRuns, allReviews, reviewFeedback, type GithubReview } from './feedback.ts';
 import { pullEventStream } from './events.ts';
+import {
+  aggregateCheckRuns,
+  emitMergeabilityIfChanged,
+  FAILURE_CONCLUSIONS,
+  PASSING_CONCLUSIONS,
+  type MergeabilityPrPayload,
+} from './mergeability.ts';
 import { MIRROR_PATH, pullOf, pullStates } from './pulls.ts';
 import type { AutoMergeSettings } from './settings.ts';
 import { closedIssues, stripMentions, verifySignature } from './webhook.ts';
@@ -90,16 +97,51 @@ function prEnrichmentFields(pr: Record<string, unknown>): Record<string, unknown
   };
 }
 
-async function enrichChecksCompleted(app: GithubApp, event: DomainEvent): Promise<DomainEvent> {
+async function enrichChecksCompleted(app: GithubApp, event: DomainEvent): Promise<{ event: DomainEvent; pr?: MergeabilityPrPayload }> {
   const { owner, repo, number } = event.data;
-  if (!nonEmpty(owner) || !nonEmpty(repo) || typeof number !== 'number') return event;
+  if (!nonEmpty(owner) || !nonEmpty(repo) || typeof number !== 'number') return { event };
   try {
     const pr = (await app.asInstallation(owner, repo, 'GET', `/repos/${owner}/${repo}/pulls/${number}`)).json;
-    return isPlainObject(pr) ? { ...event, data: { ...event.data, ...prEnrichmentFields(pr) } } : event;
+    if (!isPlainObject(pr)) return { event };
+    return { event: { ...event, data: { ...event.data, ...prEnrichmentFields(pr) } }, pr: pr as MergeabilityPrPayload };
   } catch (err) {
     console.warn(`github: could not enrich check_suite for ${owner}/${repo}#${number}: ${String(err)}`);
-    return event;
+    return { event };
   }
+}
+
+async function resolveSuiteChecksConclusion(
+  app: GithubApp,
+  owner: string,
+  repo: string,
+  headSha: string,
+  suiteConclusion: string,
+): Promise<string | undefined> {
+  if (FAILURE_CONCLUSIONS.has(suiteConclusion)) return suiteConclusion;
+  if (!PASSING_CONCLUSIONS.has(suiteConclusion)) return undefined;
+  try {
+    return aggregateCheckRuns(await allCheckRuns(app, owner, repo, headSha));
+  } catch (err) {
+    console.warn(`github: could not aggregate check runs for ${owner}/${repo}@${headSha}: ${String(err)}`);
+    return undefined;
+  }
+}
+
+async function emitSuiteMergeability(
+  app: GithubApp,
+  config: ServiceConfig,
+  states: States,
+  event: DomainEvent,
+  pr: MergeabilityPrPayload | undefined,
+): Promise<void> {
+  if (!config.emit || !pr || (pr.state && pr.state !== 'open')) return;
+  const { owner, repo, headSha: suiteHeadSha, conclusion: rawConclusion, isPrivate } = event.data;
+  const prHeadSha = typeof pr.head?.sha === 'string' ? pr.head.sha : '';
+  if (!nonEmpty(owner) || !nonEmpty(repo) || !prHeadSha) return;
+  if (nonEmpty(suiteHeadSha) && prHeadSha.toLowerCase() !== suiteHeadSha.toLowerCase()) return;
+  const checksConclusion = await resolveSuiteChecksConclusion(app, owner, repo, prHeadSha, typeof rawConclusion === 'string' ? rawConclusion.toLowerCase() : '');
+  if (!checksConclusion) return;
+  emitMergeabilityIfChanged(states, config.emit, owner, repo, pr, { checksConclusion, isPrivate: Boolean(isPrivate) });
 }
 
 async function webhook(req: IncomingMessage, res: ServerResponse, app: GithubApp, config: ServiceConfig, states: States) {
@@ -108,10 +150,12 @@ async function webhook(req: IncomingMessage, res: ServerResponse, app: GithubApp
   const event = req.headers['x-github-event'] as string | undefined;
   const hook = JSON.parse(body.toString('utf8'));
   const rawEvent = webhookEventFor(event, hook, String(req.headers['x-github-delivery'] ?? ''));
-  const domainEvent = config.emit && rawEvent?.type === 'github.pr.checks_completed' ? await enrichChecksCompleted(app, rawEvent) : rawEvent;
+  const enriched = config.emit && rawEvent?.type === 'github.pr.checks_completed' ? await enrichChecksCompleted(app, rawEvent) : { event: rawEvent, pr: undefined };
+  const domainEvent = enriched.event;
   const planDecision = await resolvePendingPlanFromWebhook(app, config, domainEvent);
   if (planDecision) return send(res, 202, { session: planDecision.session, planDecision: planDecision.choice });
   if (domainEvent) config.emit?.(domainEvent);
+  if (domainEvent?.type === 'github.pr.checks_completed') await emitSuiteMergeability(app, config, states, domainEvent, enriched.pr);
   if (recordState(states, event, hook)) return send(res, 200, { recorded: true });
   send(res, domainEvent ? 202 : 200, domainEvent ? { emitted: domainEvent.type } : { ignored: true });
 }
@@ -354,9 +398,9 @@ export function createGithubService(app: GithubApp, config: ServiceConfig): Omit
   return {
     stop: () => { events.stop(); },
     invokeAction: async (name, params, ctx) => {
-      if (name === 'merge_pull_request') return mergePullRequest(app, config.autoMerge, params, config.emit);
+      if (name === 'merge_pull_request') return mergePullRequest(app, config.autoMerge, params, { emit: config.emit, states });
       if (name === 'fanout_repos') return fanoutRepos(app, { distributorUrl: config.distributorUrl, fetch: config.fetch, now: config.now }, params, ctx?.trust);
-      if (name === 'check_pr_conflicts') return checkPrConflicts(app, { emit: config.emit, sleep: config.sleep }, params);
+      if (name === 'check_pr_mergeability' || name === 'check_pr_conflicts') return checkPrMergeability(app, { emit: config.emit, sleep: config.sleep, states }, params);
       return { ok: false, status: 404, detail: `unknown github trigger action: ${name}` };
     },
     handle: async (req, res) => {

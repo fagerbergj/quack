@@ -78,3 +78,44 @@ test('closed entries older than 30 days are dropped on save, open ones stay; a p
   await pullStates(old, () => t).read(fake(reads), 'a', 'b', 1);
   assert.equal(reads.length, 1);
 });
+
+test('recordMergeability persists across reload, deduplicates unchanged snapshots, re-emits on headSha or conflicting baseSha, and resets on close', async () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'pulls-merge-')), 'p.json');
+  let t = 0;
+  const s = pullStates(file, () => t);
+  const H1 = '1'.repeat(40);
+  const H2 = '2'.repeat(40);
+  const B1 = 'a'.repeat(40);
+  const B2 = 'b'.repeat(40);
+
+  // First observation emits with empty previousState.
+  assert.deepEqual(s.recordMergeability('Acme/Widgets', 7, { state: 'ready', headSha: H1, baseSha: B1 }), { changed: true, previousState: '' });
+  // Same state + same headSha is deduped, even if baseSha advances on a non-conflicting PR.
+  assert.deepEqual(s.recordMergeability('acme/widgets', 7, { state: 'ready', headSha: H1, baseSha: B1 }), { changed: false, previousState: 'ready' });
+  assert.deepEqual(s.recordMergeability('acme/widgets', 7, { state: 'ready', headSha: H1, baseSha: B2 }), { changed: false, previousState: 'ready' });
+
+  // Reloading from disk preserves the recorded snapshot.
+  const reloaded = pullStates(file, () => t);
+  assert.deepEqual(reloaded.recordMergeability('acme/widgets', 7, { state: 'ready', headSha: H1, baseSha: B1 }), { changed: false, previousState: 'ready' });
+
+  // State transition emits with previousState.
+  assert.deepEqual(reloaded.recordMergeability('acme/widgets', 7, { state: 'checks_failed', headSha: H1, baseSha: B1 }), { changed: true, previousState: 'ready' });
+  // New headSha with same state re-emits once, then deduplicates.
+  assert.deepEqual(reloaded.recordMergeability('acme/widgets', 7, { state: 'checks_failed', headSha: H2, baseSha: B1 }), { changed: true, previousState: 'checks_failed' });
+  assert.deepEqual(reloaded.recordMergeability('acme/widgets', 7, { state: 'checks_failed', headSha: H2, baseSha: B1 }), { changed: false, previousState: 'checks_failed' });
+
+  // Conflicting state re-emits when baseSha advances, deduplicates when baseSha stays the same.
+  assert.deepEqual(reloaded.recordMergeability('acme/widgets', 7, { state: 'conflicting', headSha: H2, baseSha: B1 }), { changed: true, previousState: 'checks_failed' });
+  assert.deepEqual(reloaded.recordMergeability('acme/widgets', 7, { state: 'conflicting', headSha: H2, baseSha: B1 }), { changed: false, previousState: 'conflicting' });
+  assert.deepEqual(reloaded.recordMergeability('acme/widgets', 7, { state: 'conflicting', headSha: H2, baseSha: B2 }), { changed: true, previousState: 'conflicting' });
+
+  // Mirroring the PR for the first time still emits 'opened' and preserves mergeability; closing clears mergeability.
+  const events = watch(reloaded);
+  const gh = fake([], { ...open, number: 7, html_url: 'https://github.com/Acme/Widgets/pull/7', base: { repo: { full_name: 'Acme/Widgets' } } });
+  await reloaded.read(gh, 'Acme', 'Widgets', 7);
+  assert.deepEqual(events.map((e) => e.action), ['opened']);
+  assert.deepEqual(reloaded.recordMergeability('acme/widgets', 7, { state: 'conflicting', headSha: H2, baseSha: B2 }), { changed: false, previousState: 'conflicting' });
+
+  reloaded.write('Acme/Widgets', { ...open, number: 7, state: 'closed', closed_at: 'c' } as never, 'closed');
+  assert.deepEqual(reloaded.recordMergeability('acme/widgets', 7, { state: 'conflicting', headSha: H2, baseSha: B2 }), { changed: true, previousState: '' });
+});
