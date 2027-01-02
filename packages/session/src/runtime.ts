@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { contentText, type ImageContent, type MutableModels, type ThinkingLevel } from '@earendil-works/pi-ai';
-import { AssistantEntry, createRegistry, defineExtension, GenerationTask, Harness, hook, InboxDoc, LiveDoc, section, type Conversation, type ConversationRetryPolicy, type Extension, type Report, type SetTimer, type UserInput } from '@earendil-works/pi-durable';
+import { AssistantEntry, createRegistry, defineDoc, defineExtension, GenerationTask, Harness, hook, InboxDoc, LiveDoc, section, type Conversation, type ConversationRetryPolicy, type Extension, type Report, type SetTimer, type UserInput } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
@@ -54,6 +54,11 @@ export function reportLine({ error, ...info }: Report): string | null {
   const where = [at.task && `task=${at.task.kind}`, at.extension && `extension=${at.extension}`, at.callback && `callback=${at.callback}`, at.reason && `reason=${at.reason}`].filter(Boolean);
   return `session: ${[info.kind, ...where].join(' ')}: ${error instanceof Error ? error.message : String(error)}`;
 }
+
+/** Maps each active coalesceKey to the queued follow-up submission id it last created, so a newer status update replaces an unread older one. */
+const QueuedCoalesce = defineDoc<{ keys: Record<string, { id: string; requestId?: string }> }>({
+  kind: 'quack.queued-coalesce', version: 1, scope: 'conversation', history: 'latest', fork: 'initial', initial: () => ({ keys: {} }), checkpointWhen: (v) => Object.keys(v.keys).length === 0,
+});
 
 // One process owns one session: its SQLite log is the only source of truth.
 /** The follow-ups waiting for the run to answer, with their text: the inbox item itself is the durable queue. */
@@ -205,10 +210,24 @@ export async function openSession(opts: { dir: string; models: MutableModels; ag
 
   // A steer, or a person's follow-up, queued behind a waiting approval withdraws it in the commit that queues it, so a later verdict is refused.
   // `by` is the principal the distributor named; a service's follow-up names none and queues as before.
-  async function admit(content: UserInput, requestId?: string, whenBusy?: 'steer' | 'followUp', by?: Principal) {
+  // When `coalesceKey` is set on a follow-up, any older unread follow-up queued under the same key (from a different requestId) is withdrawn first.
+  async function admit(content: UserInput, requestId?: string, whenBusy?: 'steer' | 'followUp', by?: Principal, coalesceKey?: string) {
+    if (coalesceKey && whenBusy !== 'steer') {
+      const prev = (await harness.snapshot(QueuedCoalesce, root.id, ctx))?.keys[coalesceKey];
+      if (prev && (!requestId || prev.requestId !== requestId) && (await queuedOf(harness, root)).some((q) => q.id === prev.id)) {
+        await (await harness.submission(prev.id as never, ctx))?.abort(ctx);
+      }
+    }
     const at = +(opts.now?.() ?? Date.now());
     const [id, gone] = await root.commit(async (tx) => {
       const sid = await root.admit(tx, { type: 'input', content, requestId, whenBusy });
+      if (coalesceKey) {
+        const inbox = await tx.doc(InboxDoc, root.id);
+        const queuedIds = new Set(inbox.items.filter((i) => i.mode === 'followUp').map((i) => String(i.id)));
+        const coal = await tx.doc(QueuedCoalesce, root.id);
+        for (const k of Object.keys(coal.keys)) if (!queuedIds.has(coal.keys[k]!.id)) delete coal.keys[k];
+        if (queuedIds.has(String(sid))) coal.keys[coalesceKey] = { id: String(sid), ...(requestId && { requestId }) };
+      }
       return [sid, await withdrawForMessages(tx, root.id, await tx.doc(Approvals, root.id), at, { person: by ? String(sid) : undefined })] as const;
     }, ctx);
     if (gone.length) note('withdraw-approvals', { reason: 'steered', approvals: gone });
@@ -310,19 +329,47 @@ export async function openSession(opts: { dir: string; models: MutableModels; ag
       note(steer ? 'steer' : 'withdraw', { caller, submission: id, queue: removed ? 'removed' : 'not queued', ...(steered && { steered }) });
       return removed;
     },
+    // With `steer`, promotes every queued follow-up to a steer in one atomic commit (withdrawing any waiting approval and starting if idle) so all reach the next step together; otherwise withdraws every queued follow-up.
+    async unqueueAll(steer = false, caller: Caller = 'service'): Promise<number> {
+      if (!steer) {
+        const items = await this.queuedItems();
+        let removed = 0;
+        for (const item of items) {
+          const submission = await harness.submission(item.id as never, ctx);
+          if (submission && (await submission.abort(ctx)) === 'aborted') removed++;
+        }
+        note('withdraw-all', { caller, count: removed });
+        return removed;
+      }
+      const at = +(opts.now?.() ?? Date.now());
+      const [count, gone] = await root.commit(async (tx) => {
+        const inbox = await tx.doc(InboxDoc, root.id);
+        let promoted = 0;
+        for (const item of inbox.items) {
+          if (item.mode === 'followUp') { item.mode = 'steer'; promoted++; }
+        }
+        if (!promoted) return [0, [] as string[]] as const;
+        const approvalsGone = await withdrawForMessages(tx, root.id, await tx.doc(Approvals, root.id), at);
+        if (!(await tx.doc(LiveDoc, root.id)).run) await root.admit(tx, { type: 'continue' });
+        return [promoted, approvalsGone] as const;
+      }, ctx);
+      if (gone.length) note('withdraw-approvals', { reason: 'steered', approvals: gone });
+      note('steer-all', { caller, count });
+      return count;
+    },
     // Images ride in the user message, so the transcript shows them after a reload; a model without image input is refused.
     // `by` is the principal the distributor named on the request; none means a service sent it.
     activateSkills: (names: readonly string[]) => activateSkills(root, sessionSkills, names, ctx),
-    async submit(input: string, requestId?: string, wait = false, whenBusy?: 'steer' | 'followUp', images: ImageContent[] = [], by?: Principal, skills?: readonly string[]): Promise<SubmitResult> {
-      if (!images.length) return this.submitContent(input, requestId, wait, whenBusy, by, skills);
+    async submit(input: string, requestId?: string, wait = false, whenBusy?: 'steer' | 'followUp', images: ImageContent[] = [], by?: Principal, skills?: readonly string[], coalesceKey?: string): Promise<SubmitResult> {
+      if (!images.length) return this.submitContent(input, requestId, wait, whenBusy, by, skills, coalesceKey);
       if (!sees) throw new Error(CANNOT_SEE_IMAGES);
-      return this.submitContent([...(input ? [{ type: 'text' as const, text: input }] : []), ...images], requestId, wait, whenBusy, by, skills);
+      return this.submitContent([...(input ? [{ type: 'text' as const, text: input }] : []), ...images], requestId, wait, whenBusy, by, skills, coalesceKey);
     },
-    async submitContent(content: UserInput, requestId?: string, wait = false, whenBusy?: 'steer' | 'followUp', by?: Principal, skills?: readonly string[]): Promise<SubmitResult> {
+    async submitContent(content: UserInput, requestId?: string, wait = false, whenBusy?: 'steer' | 'followUp', by?: Principal, skills?: readonly string[], coalesceKey?: string): Promise<SubmitResult> {
       if (skills?.length) await activateSkills(root, sessionSkills, skills, ctx);
       const taken = typeof content === 'string' ? await dispatch?.({ harness, root }, content, requestId, wait) : undefined;
       if (taken) return taken;
-      const submission = (await harness.submission(await admit(content, requestId, whenBusy, by), ctx))!;
+      const submission = (await harness.submission(await admit(content, requestId, whenBusy, by, coalesceKey), ctx))!;
       const record = wait ? await submission.wait(ctx) : await submission.status(ctx);
       const submissionId = String(record.id);
       if (record.status === 'done') return { submissionId, status: 'done', answer: await answerText(record.answer) };

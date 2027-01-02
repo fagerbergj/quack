@@ -234,7 +234,8 @@ export function createAutomationsService(config: ServiceConfig): App & {
     }
     const busy = !res || res.status >= 500 || (await isRetryableConflict(res));
     if (busy && (s.whenBusy ?? 'queue') === 'queue') {
-      store.enqueuePending(`${s.id}:${dedupeKey}`, s.id, submission.key, { submission, dedupeKey, ...(roundKey && { roundKey }) }, atIso);
+      const pendingId = submission.coalesceKey ? `${s.id}:coalesce:${submission.coalesceKey}` : `${s.id}:${dedupeKey}`;
+      store.enqueuePending(pendingId, s.id, submission.key, { submission, dedupeKey, ...(roundKey && { roundKey }) }, atIso, Boolean(submission.coalesceKey));
       store.recordRun(s.id, dedupeKey, 'queued', atIso, { sessionKey: submission.key, title: submission.title, detail: 'queued while session busy', durationMs });
       out.queued++;
       return 'queued';
@@ -275,7 +276,9 @@ export function createAutomationsService(config: ServiceConfig): App & {
 
   function enqueuePausedTrigger(s: Automation, sessionKey: string, dedupeKey: string, payload: PendingPayload, out: EventDispatchResult, meta?: { sessionKey?: string; title?: string }) {
     const atIso = now().toISOString();
-    store.enqueuePending(`${s.id}:${dedupeKey}`, s.id, sessionKey, payload, atIso);
+    const coalesceKey = payload.kind === 'action' ? undefined : payload.submission.coalesceKey;
+    const pendingId = coalesceKey ? `${s.id}:coalesce:${coalesceKey}` : `${s.id}:${dedupeKey}`;
+    store.enqueuePending(pendingId, s.id, sessionKey, payload, atIso, Boolean(coalesceKey));
     store.recordRun(s.id, dedupeKey, 'queued', atIso, { ...meta, detail: 'queued while automations paused' });
     out.queued++;
   }
@@ -311,10 +314,11 @@ export function createAutomationsService(config: ServiceConfig): App & {
     const effectiveTrust = minTrust(eventTrust, s.trust);
     const vars = effectiveTrust ? { ...scopedVars, trust: effectiveTrust } : scopedVars;
     const title = s.title ? renderTemplate(s.title, vars) : undefined;
+    const coalesceKey = s.coalesceKey ? renderStrictTemplate(s.coalesceKey, vars)?.trim() || undefined : undefined;
     const target = s.workflow ? { workflow: s.workflow } : { agent: renderTemplate(s.agent!, vars).trim() || s.agent! };
     return {
       key: targetKey, ...target, trust: effectiveTrust, input: renderTemplate(s.input!, vars),
-      requestId: `trigger:${s.id}:${dedupeKey}`, ...(title && { title }), ...(s.skills?.length && { skills: s.skills }), ...(s.whenBusy === 'steer' && { whenBusy: 'steer' }),
+      requestId: `trigger:${s.id}:${dedupeKey}`, ...(title && { title }), ...(s.skills?.length && { skills: s.skills }), ...(coalesceKey && { coalesceKey }), ...(s.whenBusy === 'steer' && { whenBusy: 'steer' }),
     };
   }
 

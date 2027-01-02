@@ -179,7 +179,7 @@ const backLink = (key: string) => (key.startsWith('home:') ? { href: '#/', label
 const chatClass = (live: Live) => [live.paneOpen && 'lg:w-(--chat-w) lg:max-w-[calc(100%-360px)] lg:min-w-[320px] lg:flex-none', live.label && live.tab !== 'chat' && 'max-lg:hidden'].filter(Boolean).join(' ');
 
 export function SessionView({ sessionKey, agent, name, spend, manage, about }: { sessionKey: string; agent?: string; name: SessionTitle; spend?: Spend; manage?: Manage; about?: About }) {
-  const { view, state, error, setError, standing, artifacts: items, queued, wait, send, unqueue, load } = useSessionSocket(sessionKey, agent);
+  const { view, state, error, setError, standing, artifacts: items, queued, wait, send, unqueue, unqueueAll, load } = useSessionSocket(sessionKey, agent);
   const [dialog, setDialog] = useState<ManageDialogKind>(null);
   const stopRun = useCallback(() => abortRun(sessionKey), [sessionKey]);
   const abort = () => stopRun().catch((e) => setError(errMsg(e)));
@@ -226,7 +226,7 @@ export function SessionView({ sessionKey, agent, name, spend, manage, about }: {
           <div className="pointer-events-none absolute inset-x-0 bottom-0 max-lg:group-has-[[data-answer]]/pane:hidden bg-linear-to-b from-canvas/0 via-canvas/90 via-40% to-canvas px-3 pt-10 pb-[max(0.75rem,var(--safe-b))] sm:px-4">
             <div className="mx-auto flex max-w-[860px] flex-col gap-2">
               <JumpToLatest away={bottom.away} onClick={bottom.jump} />
-              <Composer sessionKey={sessionKey} state={state} busy={live.busy} send={live.send} queued={queued} unqueue={unqueue} onStop={stopRun} />
+              <Composer sessionKey={sessionKey} state={state} busy={live.busy} send={live.send} queued={queued} unqueue={unqueue} unqueueAll={unqueueAll} onStop={stopRun} />
             </div>
           </div>
         </div>

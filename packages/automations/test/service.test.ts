@@ -702,3 +702,37 @@ test('session event triggers skip unresolved dedupeKey/roundKey templates, omit 
   await stopping;
   assert.equal(out.fired, 1);
 });
+
+test('coalesceKey forwards to session submissions and replaces pending triggers while paused', async () => {
+  const sent: Array<{ input: string; coalesceKey?: string; requestId: string }> = [];
+  const { svc, api } = h.start({
+    now: () => new Date('2026-12-12T00:00:00Z'),
+    fetch: (async (_url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') sent.push(JSON.parse(typeof init.body === 'string' ? init.body : '{}'));
+      return jsonRes({}, 202);
+    }) as typeof fetch,
+    jobs: {
+      'sdlc/pr-mergeability': {
+        agent: 'quack',
+        on: { event: 'github.pr.mergeability_changed' },
+        sessionKey: 'impl:{{fullRepo}}#{{number}}',
+        dedupeKey: '{{fullRepo}}#{{number}}:{{state}}',
+        coalesceKey: 'mergeability:{{fullRepo}}#{{number}}',
+        input: 'state={{state}}',
+      },
+    },
+  });
+
+  await svc.dispatchEvent('', ev('github.pr.mergeability_changed', { fullRepo: 'o/r', number: 7, state: 'checks_failed' }, { id: 'e-1' }));
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0]!.coalesceKey, 'mergeability:o/r#7');
+
+  // While paused, a newer event with the same coalesceKey replaces the older pending trigger instead of stacking.
+  await api('POST', '/pause', { reason: 'maint' });
+  await svc.dispatchEvent('', ev('github.pr.mergeability_changed', { fullRepo: 'o/r', number: 7, state: 'conflicting' }, { seq: 2, id: 'e-2', at: 2 }));
+  await svc.dispatchEvent('', ev('github.pr.mergeability_changed', { fullRepo: 'o/r', number: 7, state: 'ready' }, { seq: 3, id: 'e-3', at: 3 }));
+  await api('POST', '/resume');
+  await svc.tick();
+
+  assert.deepEqual(sent.slice(1).map((s) => s.input), ['state=ready']);
+});

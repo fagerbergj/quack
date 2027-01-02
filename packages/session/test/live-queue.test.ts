@@ -79,3 +79,89 @@ test('a follow-up sent during a run is queued on the server: a reload sees it, t
   assert.match(text, /now please/);
   assert.doesNotMatch(text, /later/);
 });
+
+test('steer_all sends every queued follow-up together at the next tool boundary and withdraw_all clears the whole queue', async (t) => {
+  const calls: string[][] = [];
+  const answer = (text: string) => (context: { messages: Array<{ role: string; content: unknown }> }) => {
+    calls.push(userTexts(context));
+    return text === 'tool' ? fauxAssistantMessage(fauxToolCall('escalate', {}), { stopReason: 'toolUse' }) : fauxAssistantMessage(text);
+  };
+  const live = await openLive({
+    dir: dirs.make('quack-live-'),
+    responses: ['tool', 'after-steer', 'tool', 'done'].map(answer) as never,
+    extensions: [defineExtension({ name: 'demo', tools: [escalateTool(['Pollard'])] })],
+  });
+  t.after(() => live.stop());
+
+  const asked = nextFrame(live.ws, (f) => f.type === 'standing' && f.questions.length === 1);
+  const invoke = (input: string, extra: Record<string, unknown> = {}) =>
+    fetch(`${live.base}/invocations`, { method: 'POST', body: JSON.stringify({ input, whenBusy: 'followUp', ...extra }) }).then((r) => r.json());
+  await invoke('start');
+  const [question] = (await asked).questions;
+
+  const three = nextFrame(live.ws, (f) => f.type === 'queued' && f.items.length === 3);
+  await invoke('alpha');
+  await invoke('beta');
+  await invoke('gamma');
+  await three;
+
+  const cleared = nextFrame(live.ws, (f) => f.type === 'queued' && f.items.length === 0);
+  live.ws.send(JSON.stringify({ type: 'steer_all' }));
+  await cleared;
+
+  const ended = nextFrame(live.ws, runEnded());
+  await fetch(`${live.base}/questions/${encodeURIComponent(question.id)}`, { method: 'POST', body: JSON.stringify({ choice: 'Pollard', by: 'jf' }) });
+  await ended;
+
+  // All three steered messages reached the model in the very next step after the tool, not after the turn ended.
+  assert.equal(calls.length, 2, `steered all three at postTools without waiting for end of turn: ${JSON.stringify(calls)}`);
+  assert.ok(calls[1]!.some((u) => u.includes('alpha')) && calls[1]!.some((u) => u.includes('beta')) && calls[1]!.some((u) => u.includes('gamma')));
+
+  // Now verify withdraw_all drops every queued follow-up without sending any of them.
+  const asked2 = nextFrame(live.ws, (f) => f.type === 'standing' && f.questions.length === 1);
+  await invoke('start2');
+  const [q2] = (await asked2).questions;
+  const two = nextFrame(live.ws, (f) => f.type === 'queued' && f.items.length === 2);
+  await invoke('drop-1');
+  await invoke('drop-2');
+  await two;
+
+  const empty = nextFrame(live.ws, (f) => f.type === 'queued' && f.items.length === 0);
+  live.ws.send(JSON.stringify({ type: 'withdraw_all' }));
+  await empty;
+
+  const ended2 = nextFrame(live.ws, runEnded());
+  await fetch(`${live.base}/questions/${encodeURIComponent(q2.id)}`, { method: 'POST', body: JSON.stringify({ choice: 'Pollard', by: 'jf' }) });
+  await ended2;
+  assert.equal(calls.length, 4);
+  assert.ok(!calls.flat().some((u) => u.includes('drop-1') || u.includes('drop-2')));
+});
+
+test('coalesceKey replaces an unread queued follow-up with the same key while keeping distinct keys and idempotent requestIds', async (t) => {
+  const live = await openLive({
+    dir: dirs.make('quack-live-'),
+    responses: [fauxAssistantMessage(fauxToolCall('escalate', {}), { stopReason: 'toolUse' }), fauxAssistantMessage('A'), fauxAssistantMessage('B')],
+    extensions: [defineExtension({ name: 'demo', tools: [escalateTool(['Pollard'])] })],
+  });
+  t.after(() => live.stop());
+
+  const asked = nextFrame(live.ws, (f) => f.type === 'standing' && f.questions.length === 1);
+  const invoke = (input: string, extra: Record<string, unknown> = {}) =>
+    fetch(`${live.base}/invocations`, { method: 'POST', body: JSON.stringify({ input, whenBusy: 'followUp', ...extra }) }).then((r) => r.json());
+  await invoke('go');
+  const [question] = (await asked).questions;
+
+  const first = await invoke('mergeability: checks_failed', { requestId: 'r-1', coalesceKey: 'mergeability:o/r#1' });
+  const retry = await invoke('mergeability: checks_failed', { requestId: 'r-1', coalesceKey: 'mergeability:o/r#1' });
+  assert.equal(retry.submissionId, first.submissionId, 'idempotent retry keeps the same submission');
+
+  await invoke('mergeability: ready', { requestId: 'r-2', coalesceKey: 'mergeability:o/r#1' });
+  await invoke('review comment', { requestId: 'r-3', coalesceKey: 'comment:o/r#1' });
+
+  const items = await live.session.queued();
+  assert.deepEqual(items.map((i) => i.text), ['mergeability: ready', 'review comment']);
+
+  const ended = nextFrame(live.ws, runEnded());
+  await fetch(`${live.base}/questions/${encodeURIComponent(question.id)}`, { method: 'POST', body: JSON.stringify({ choice: 'Pollard', by: 'jf' }) });
+  await ended;
+});

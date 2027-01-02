@@ -133,8 +133,8 @@ export function openAutomationsStore(dbPath: string) {
       const raw = (triggerId ? q(sql).all(triggerId) : q(sql).all()) as Array<{ trigger_id: string; round_key: string; count: number; updated: string }>;
       return raw.map((r) => ({ triggerId: r.trigger_id, roundKey: r.round_key, count: r.count, updated: r.updated }));
     },
-    enqueuePending: (id: string, triggerId: string, sessionKey: string, payload: Record<string, unknown>, at: string) =>
-      q('INSERT OR IGNORE INTO pending_triggers (id, trigger_id, session_key, payload, at) VALUES (?, ?, ?, ?, ?)').run(id, triggerId, sessionKey, JSON.stringify(payload), at),
+    enqueuePending: (id: string, triggerId: string, sessionKey: string, payload: Record<string, unknown>, at: string, replace = false) =>
+      q(`INSERT OR ${replace ? 'REPLACE' : 'IGNORE'} INTO pending_triggers (id, trigger_id, session_key, payload, at) VALUES (?, ?, ?, ?, ?)`).run(id, triggerId, sessionKey, JSON.stringify(payload), at),
     getPending: (id: string): PendingTrigger | undefined => {
       const r = q('SELECT id, trigger_id, session_key, payload, at FROM pending_triggers WHERE id = ?').get(id) as RawPending | undefined;
       return r ? mapPending(r) : undefined;

@@ -44,6 +44,7 @@ export const AUTOMATIONS_MCP_INFO: readonly McpToolInfo[] = [
         enabled: { type: 'boolean', description: 'Set false to pause without deleting (default true)' },
         title: { type: 'string', description: 'Optional session title template' },
         whenBusy: { type: 'string', description: 'Busy-session behavior for event triggers: queue | steer | drop' },
+        coalesceKey: { type: 'string', description: 'Optional coalescing key template for event triggers; replaces an older unread queued follow-up on the target session with the same key' },
         deadline: { type: 'string', description: 'Optional ISO-8601 timestamp after which delayed occurrences are skipped as missed' },
       },
       required: ['id'],

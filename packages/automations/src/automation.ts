@@ -84,13 +84,15 @@ export type Automation = {
   whenBusy?: 'queue' | 'steer' | 'drop';
   /** Optional idempotency key template for event triggers (default: `event.id`). */
   dedupeKey?: string;
+  /** Optional coalescing key template for event triggers; replaces an older unread queued follow-up on the target session with the same key. */
+  coalesceKey?: string;
   /** An occurrence stays useful until the deadline. Default: until the next occurrence, or ONE_SHOT_GRACE_MS past the last of `times`. */
   deadline?: string;
 };
 
 export const AUTOMATION_FIELDS = new Set([
   'enabled', 'agent', 'workflow', 'action', 'params', 'trust', 'cron', 'tz', 'times', 'on',
-  'sessionKey', 'input', 'skills', 'title', 'whenBusy', 'dedupeKey', 'deadline',
+  'sessionKey', 'input', 'skills', 'title', 'whenBusy', 'dedupeKey', 'coalesceKey', 'deadline',
 ]);
 
 const MAX_BACKLOG = 1000;
@@ -131,6 +133,7 @@ function validateOptionalMeta(s: Automation) {
   if (s.whenBusy !== undefined && s.whenBusy !== 'queue' && s.whenBusy !== 'steer' && s.whenBusy !== 'drop') throw new Error('whenBusy must be queue, steer, or drop');
   if (s.title !== undefined && typeof s.title !== 'string') throw new Error('title must be a string');
   if (s.dedupeKey !== undefined && typeof s.dedupeKey !== 'string') throw new Error('dedupeKey must be a string');
+  if (s.coalesceKey !== undefined && (typeof s.coalesceKey !== 'string' || !s.coalesceKey.trim())) throw new Error('coalesceKey must be a non-empty string');
 }
 
 function validateWindow(s: Automation) {

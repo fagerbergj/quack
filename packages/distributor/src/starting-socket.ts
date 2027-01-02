@@ -185,12 +185,28 @@ export function sessionOutbox(d: OutboxDeps) {
       dropped = true;
     }
 
+    function unqueueAll(kind: 'withdraw_all' | 'steer_all') {
+      const rows = d.outbox.rows(key);
+      if (kind === 'steer_all') {
+        let retried = 0;
+        for (const r of rows) if (r.failed !== undefined && d.outbox.retry(key, r.requestId)) retried++;
+        if (retried) { changed(key); flush(key); }
+      } else {
+        let removed = 0;
+        for (const r of rows) if (inFlight.get(key) !== r.requestId && d.outbox.remove(key, r.requestId)) removed++;
+        if (removed) changed(key);
+      }
+      if (session) session.send(JSON.stringify({ type: kind }));
+      else if (recorded.length) hold(Buffer.from(JSON.stringify({ type: kind })), false);
+    }
+
     function fromPage(data: RawData, binary: boolean) {
       if (session && !d.outbox.pending(key)) return session.send(data, { binary });
       const raw = rawText(data);
       const input = parseClient(raw);
       if (typeof input === 'string') return send({ type: 'error', error: input, requestId: requestIdOf(raw) });
       if (input.type === 'input') return queue(input);
+      if (input.type === 'withdraw_all' || input.type === 'steer_all') return unqueueAll(input.type);
       if ((input.type === 'withdraw' || input.type === 'steer') && input.id.startsWith(ROW)) return unqueue(input.type, input.id.slice(ROW.length));
       if (session) session.send(data, { binary });
       else hold(data, binary);

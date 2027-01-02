@@ -149,14 +149,34 @@ test('a send while a run works is a server-side follow-up shown as a chip; Send 
   await waitFor(() => expect(box()).toHaveValue(''));
   expect(screen.queryByText('Queued')).toBeNull();
 
-  ws.frame({ type: 'queued', items: [{ id: 's1', text: 'turn left' }, { id: 's2', text: 'never mind' }] });
+  ws.frame({ type: 'queued', items: [{ id: 's1', text: 'turn left' }] });
   expect(screen.getByText('turn left')).toBeInTheDocument();
-  fireEvent.click(screen.getAllByRole('button', { name: 'Send now' })[0]!);
+  fireEvent.click(screen.getByRole('button', { name: 'Send now' }));
   expect(ws.sent[2]).toEqual({ type: 'steer', id: 's1' });
+  fireEvent.click(screen.getByRole('button', { name: 'Remove queued message' }));
+  expect(ws.sent[3]).toEqual({ type: 'withdraw', id: 's1' });
+
+  // Multiple queued messages collapse into a single summary bar with Send all, Show/Hide, and Clear all.
+  ws.frame({ type: 'queued', items: [{ id: 's1', text: 'turn left' }, { id: 's2', text: 'never mind' }, { id: 's3', text: 'third note' }] });
+  expect(screen.getByText('3 queued')).toBeInTheDocument();
+  expect(screen.getByText('turn left')).toBeInTheDocument();
+  expect(screen.queryByText('never mind')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Send all' }));
+  expect(ws.sent[4]).toEqual({ type: 'steer_all' });
+  fireEvent.click(screen.getByRole('button', { name: 'Clear all queued messages' }));
+  expect(ws.sent[5]).toEqual({ type: 'withdraw_all' });
+
+  fireEvent.click(screen.getByRole('button', { name: 'Show' }));
+  expect(screen.getByText('never mind')).toBeInTheDocument();
+  expect(screen.getByText('third note')).toBeInTheDocument();
   fireEvent.click(screen.getAllByRole('button', { name: 'Remove queued message' })[1]!);
-  expect(ws.sent[3]).toEqual({ type: 'withdraw', id: 's2' });
+  expect(ws.sent[6]).toEqual({ type: 'withdraw', id: 's2' });
+  fireEvent.click(screen.getByRole('button', { name: 'Hide' }));
+  expect(screen.queryByText('never mind')).toBeNull();
+
   ws.frame({ type: 'queued', items: [] });
   expect(screen.queryByText('Queued')).toBeNull();
+  expect(screen.queryByText(/queued/i)).toBeNull();
 });
 
 test('the first message of a review session is the PR card, with the files and checks the service attached', async () => {

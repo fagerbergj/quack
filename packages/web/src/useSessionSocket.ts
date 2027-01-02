@@ -9,6 +9,7 @@ export type Standing = { questions: Question[]; failures: Failure[]; approvals: 
 export type Queued = { id: string; text: string; failed?: string };
 export type SocketState = 'connecting' | 'open' | 'reconnecting';
 export type Unqueue = (type: 'withdraw' | 'steer', id: string) => void;
+export type UnqueueAll = (type: 'withdraw_all' | 'steer_all') => void;
 export type Send = (i: string, w?: 'steer' | 'followUp', images?: Img[]) => Promise<boolean>;
 
 type Frame =
@@ -109,9 +110,12 @@ export function useSessionSocket(key: string, agent: string | undefined) {
   const unqueue = useCallback((type: 'withdraw' | 'steer', id: string) => {
     if (ws.current?.readyState === WebSocket.OPEN) ws.current.send(JSON.stringify({ type, id }));
   }, []);
+  const unqueueAll = useCallback((type: 'withdraw_all' | 'steer_all') => {
+    if (ws.current?.readyState === WebSocket.OPEN) ws.current.send(JSON.stringify({ type }));
+  }, []);
   // An earlier or gap row asks the server for the entries the window does not hold.
   const load = useCallback((req: { type: 'earlier' } | { type: 'gap'; after: number; upTo: number }) => {
     if (ws.current?.readyState === WebSocket.OPEN) ws.current.send(JSON.stringify(req));
   }, []);
-  return { view, state, error, setError, standing, artifacts, queued, wait, send, unqueue, load };
+  return { view, state, error, setError, standing, artifacts, queued, wait, send, unqueue, unqueueAll, load };
 }
