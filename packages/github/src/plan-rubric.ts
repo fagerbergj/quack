@@ -4,19 +4,24 @@ import { factsOf, registerSplitter, type Chunk, type CodeResult, type Declaratio
 import { PullRequestDoc } from './checkout.ts';
 import { IssueDoc } from './issue.ts';
 import { parsePlan, type ParsedPlan } from './plan.ts';
+import { isTestFile } from './pr-rubric.ts';
 import { resolveCitedPath, trackedFiles } from './review.ts';
 
 const FENCED_RE = /^(```|~~~)[^\n]*\n[\s\S]*?^\1[ \t]*$/gm;
 const ROOT_FILE_ALT = String.raw`(?:Dockerfile|Makefile|Procfile|Justfile|Brewfile|Vagrantfile|Jenkinsfile|LICENSE|CODEOWNERS)`;
 const PATH_RE = new RegExp(
-  String.raw`(?<![\w./@+-])((?:[\w.@-]+\/)+(?:[\w.@-]+\.[a-zA-Z0-9]{1,6}|${ROOT_FILE_ALT})|\b[\w.-]+\.(?:[cm]?[jt]sx?|json|jsonc|mdx?|ya?ml|toml|go|py|rs|sh|sql|css|html)|\b${ROOT_FILE_ALT})\b(?![\w./@+-])`,
+  String.raw`(?<![\w./@+-])((?:[\w.@-]+\/)+(?:[\w.@-]+\.[a-zA-Z0-9]{1,6}|${ROOT_FILE_ALT})|\b[\w.-]+\.(?:[cm]?[jt]sx?|json|jsonc|mdx?|ya?ml|toml|go|py|rs|sh|sql|css|html|kts?|java|xml|gradle)|\b${ROOT_FILE_ALT})\b(?![\w./@+-])`,
   'g',
 );
 const CREATE_CUE_RE = /\b(?:new|create[ds]?|creating|add(?:s|ed|ing)?|introduc(?:e|es|ed|ing)|scaffold(?:s|ed|ing)?)\b/i;
 const DELETE_CUE_RE = /\b(?:delete[ds]?|deleting|remov(?:e|es|ed|ing)|drop(?:s|ped)?)\b/i;
-const BACKTICK_CMD_RE = /`(?:[A-Z_]+=[^\s`]+\s+)*(?:npm|pnpm|yarn|bun|npx|node|tsx|vitest|jest|pytest|go|cargo|make|oxlint|tsc|eslint|ruff|uv|poetry|git|quack)(?:\s+[^`\n]+)?`/i;
+const CMD_LEAD = String.raw`(?:[A-Z_]+=[^\s\`]+\s+)*(?:\.\/[\w./-]+|(?:npm|pnpm|yarn|bun|npx|node|tsx|vitest|jest|pytest|python3?|go|cargo|make|oxlint|tsc|eslint|ruff|uv|poetry|git|quack|gradlew?|mvnw?|detekt(?:-cli)?|ktlint|adb|lintdec|docker|just|bazel|swift|dotnet|cmake|ctest|mix|bundle|rspec|phpunit|bash|sh|curl))(?:\s+[^\`\n]+)?`;
+const BACKTICK_CMD_RE = new RegExp(`\`${CMD_LEAD}\``, 'i');
+const FENCE_CMD_RE = new RegExp(`^\\s*(?:\\$\\s+)?${CMD_LEAD}\\s*$`, 'im');
 const TEST_FILE_RE = /(?:^|[\s/`(])(?:[\w.@-]+\/)*(?:[\w.@-]+\.(?:test|spec)\.[a-zA-Z0-9]+|[\w.@-]+_test\.go|test_[\w.@-]+\.py)\b/;
-const NON_WIRING_FILE_RE = /\.(?:test|spec)\.[a-z0-9]+$|_test\.go$|(?:^|\/)(?:tests?|__tests__|docs|migrations)\/|\.(?:md|json|jsonc|ya?ml|toml|sql|css|html|svg|txt)$/i;
+// Case-sensitive: Kotlin/Java test classes end in capital-T Test(s), not lowercase tails like Latest.kt.
+const JVM_TEST_FILE_RE = /(?:^|[\s/`(])(?:[\w.@-]+\/)*(?:(?:androidTest|tests?|__tests__)\/[\w.@/-]+\.[a-zA-Z0-9]+|[\w.@-]*Tests?\.(?:kt|java))\b/;
+const NON_WIRING_FILE_RE = /(?:^|\/)(?:docs|migrations)\/|\.(?:md|json|jsonc|ya?ml|toml|sql|css|html|svg|txt)$/i;
 const MAX_EXCERPT_LINES = 60;
 const MAX_EXCERPT_CHARS = 3_500;
 const MAX_CITED_FILES = 12;
@@ -66,7 +71,7 @@ function parseFileEntries(filesBody: string): Array<{ path: string; action: Plan
 function findUnwiredNewFiles(entries: Array<{ path: string; action: PlanFileAction; text: string }>, approach: string): string[] {
   if (entries.length < 2) return [];
   return entries.flatMap((entry, idx) => {
-    if (entry.action !== 'create' || NON_WIRING_FILE_RE.test(entry.path)) return [];
+    if (entry.action !== 'create' || isTestFile(entry.path) || NON_WIRING_FILE_RE.test(entry.path)) return [];
     const stem = (entry.path.split('/').at(-1) ?? entry.path).replace(/\.[^.]+$/, '');
     if (stem.length < 3 || stem === 'index') return [];
     const others = [approach, ...entries.filter((_, i) => i !== idx).map((e) => e.text)].join('\n');
@@ -108,9 +113,15 @@ async function issueContext(api: ToolExecutionApi, ctx: Context): Promise<string
   return cut([`PR #${pr.number}: ${pr.title}\n${pr.body}`, linked].filter(Boolean).join('\n\n'), 4_000);
 }
 
+const fencedBody = (text: string): string =>
+  [...text.matchAll(FENCED_RE)].map((m) => m[0].replace(/^[^\n]*\n/, '').replace(/\n[^\n]*$/, '')).join('\n');
+
 /** Deterministic check verifying whether a plan's `## Verification` section names a runnable command or test file. */
 export const hasConcreteVerification = (verificationBody: string): boolean =>
-  BACKTICK_CMD_RE.test(verificationBody) || TEST_FILE_RE.test(verificationBody);
+  BACKTICK_CMD_RE.test(verificationBody)
+  || FENCE_CMD_RE.test(fencedBody(verificationBody))
+  || TEST_FILE_RE.test(verificationBody)
+  || JVM_TEST_FILE_RE.test(verificationBody);
 
 /** Gathers structured inputs for `planRubric` against the checked-out repository and linked issue/PR. */
 export function planInputs(repoDir = 'repo') {
