@@ -80,22 +80,27 @@ test('a follow-up sent during a run is queued on the server: a reload sees it, t
   assert.doesNotMatch(text, /later/);
 });
 
+async function openEscalateLive(t: { after: (fn: () => Promise<void> | void) => void }, responses: unknown[]) {
+  const live = await openLive({
+    dir: dirs.make('quack-live-'),
+    responses: responses as never,
+    extensions: [defineExtension({ name: 'demo', tools: [escalateTool(['Pollard'])] })],
+  });
+  t.after(() => live.stop());
+  const invoke = (input: string, extra: Record<string, unknown> = {}) =>
+    fetch(`${live.base}/invocations`, { method: 'POST', body: JSON.stringify({ input, whenBusy: 'followUp', ...extra }) }).then((r) => r.json());
+  return { live, invoke };
+}
+
 test('steer_all sends every queued follow-up together at the next tool boundary and withdraw_all clears the whole queue', async (t) => {
   const calls: string[][] = [];
   const answer = (text: string) => (context: { messages: Array<{ role: string; content: unknown }> }) => {
     calls.push(userTexts(context));
     return text === 'tool' ? fauxAssistantMessage(fauxToolCall('escalate', {}), { stopReason: 'toolUse' }) : fauxAssistantMessage(text);
   };
-  const live = await openLive({
-    dir: dirs.make('quack-live-'),
-    responses: ['tool', 'after-steer', 'tool', 'done'].map(answer) as never,
-    extensions: [defineExtension({ name: 'demo', tools: [escalateTool(['Pollard'])] })],
-  });
-  t.after(() => live.stop());
+  const { live, invoke } = await openEscalateLive(t, ['tool', 'after-steer', 'tool', 'done'].map(answer));
 
   const asked = nextFrame(live.ws, (f) => f.type === 'standing' && f.questions.length === 1);
-  const invoke = (input: string, extra: Record<string, unknown> = {}) =>
-    fetch(`${live.base}/invocations`, { method: 'POST', body: JSON.stringify({ input, whenBusy: 'followUp', ...extra }) }).then((r) => r.json());
   await invoke('start');
   const [question] = (await asked).questions;
 
@@ -138,16 +143,9 @@ test('steer_all sends every queued follow-up together at the next tool boundary 
 });
 
 test('coalesceKey replaces an unread queued follow-up with the same key while keeping distinct keys and idempotent requestIds', async (t) => {
-  const live = await openLive({
-    dir: dirs.make('quack-live-'),
-    responses: [fauxAssistantMessage(fauxToolCall('escalate', {}), { stopReason: 'toolUse' }), fauxAssistantMessage('A'), fauxAssistantMessage('B')],
-    extensions: [defineExtension({ name: 'demo', tools: [escalateTool(['Pollard'])] })],
-  });
-  t.after(() => live.stop());
+  const { live, invoke } = await openEscalateLive(t, [fauxAssistantMessage(fauxToolCall('escalate', {}), { stopReason: 'toolUse' }), fauxAssistantMessage('A'), fauxAssistantMessage('B')]);
 
   const asked = nextFrame(live.ws, (f) => f.type === 'standing' && f.questions.length === 1);
-  const invoke = (input: string, extra: Record<string, unknown> = {}) =>
-    fetch(`${live.base}/invocations`, { method: 'POST', body: JSON.stringify({ input, whenBusy: 'followUp', ...extra }) }).then((r) => r.json());
   await invoke('go');
   const [question] = (await asked).questions;
 

@@ -208,9 +208,8 @@ export async function openSession(opts: { dir: string; models: MutableModels; ag
     if (gone.length) note('withdraw-approvals', { reason: 'task_ended', approvals: gone });
   }
 
-  // A steer, or a person's follow-up, queued behind a waiting approval withdraws it in the commit that queues it, so a later verdict is refused.
-  // `by` is the principal the distributor named; a service's follow-up names none and queues as before.
-  // When `coalesceKey` is set on a follow-up, any older unread follow-up queued under the same key (from a different requestId) is withdrawn first.
+  // A steer, or a person's follow-up, withdraws any waiting approval in the same commit; `by` is the principal (absent for services).
+  // With `coalesceKey` on a follow-up, an older unread follow-up under the same key (from another requestId) is withdrawn first.
   async function admit(content: UserInput, requestId?: string, whenBusy?: 'steer' | 'followUp', by?: Principal, coalesceKey?: string) {
     if (coalesceKey && whenBusy !== 'steer') {
       const prev = (await harness.snapshot(QueuedCoalesce, root.id, ctx))?.keys[coalesceKey];

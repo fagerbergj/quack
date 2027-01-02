@@ -43,10 +43,9 @@ function QueuedMulti({ queued, unqueue, unqueueAll }: { queued: Queued[]; unqueu
           {queued.map((q) => <QueuedChip key={q.id} text={q.text} failed={q.failed} fullWidth onNow={() => unqueue('steer', q.id)} onRemove={() => unqueue('withdraw', q.id)} />)}
         </div>
       )}
-      <div className="flex items-center gap-1 rounded-2xl border border-line-strong bg-soft py-0.5 pr-0.5 pl-3">
-        <span className={`flex-none text-[12px] font-medium ${failedCount ? 'text-danger' : 'text-muted'}`}>
-          {queued.length} queued{failedCount ? ` · ${failedCount} failed` : ''}
-        </span>
+      <div className="flex items-center gap-1.5 rounded-2xl border border-line-strong bg-soft py-0.5 pr-0.5 pl-3">
+        <span className="flex-none text-[12px] font-medium text-muted">{queued.length} queued</span>
+        {failedCount > 0 && <span className="flex-none text-[12px] font-medium text-danger">{failedCount} failed</span>}
         <span className="min-w-0 flex-1 truncate text-[13.5px]">{queued[0]!.text}</span>
         <button type="button" onClick={() => unqueueAll('steer_all')} className={`${chipBtn} px-2.5 text-link`}>{allFailed ? 'Retry all' : 'Send all'}</button>
         <button type="button" aria-expanded={expanded} onClick={() => setExpanded((v) => !v)} className={`${chipBtn} px-2 text-muted hover:text-ink`}>{expanded ? 'Hide' : 'Show'}</button>

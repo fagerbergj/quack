@@ -36,17 +36,20 @@ const isValidSkills = (v: unknown): v is string[] | undefined =>
 const isValidMeta = (v: unknown): v is Record<string, unknown> | undefined =>
   v === undefined || (isPlainObject(v) && typeof v.id === 'string');
 
+const isOptionalString = (v: unknown): v is string | undefined => v === undefined || typeof v === 'string';
+const isOptionalNonEmpty = (v: unknown): v is string | undefined => v === undefined || (typeof v === 'string' && v.trim().length > 0);
+
 function parseInvocation(body: unknown): Invocation | string {
   if (!isPlainObject(body)) return 'body must be a JSON object';
   const { input, requestId, wait, whenBusy, title, meta, skills, coalesceKey } = body;
   if (typeof input !== 'string' || !input) return 'input must be a non-empty string';
-  if (requestId !== undefined && typeof requestId !== 'string') return 'requestId must be a string';
+  if (!isOptionalString(requestId)) return 'requestId must be a string';
   if (wait !== undefined && typeof wait !== 'boolean') return 'wait must be a boolean';
   if (![undefined, 'followUp', 'steer'].includes(whenBusy as string)) return 'whenBusy must be followUp or steer';
-  if (title !== undefined && typeof title !== 'string') return 'title must be a string';
+  if (!isOptionalString(title)) return 'title must be a string';
   if (!isValidMeta(meta)) return 'meta must be an object with a string id';
   if (!isValidSkills(skills)) return 'skills must be an array of non-empty strings';
-  if (coalesceKey !== undefined && (typeof coalesceKey !== 'string' || !coalesceKey.trim())) return 'coalesceKey must be a non-empty string';
+  if (!isOptionalNonEmpty(coalesceKey)) return 'coalesceKey must be a non-empty string';
   return { input, requestId, wait, whenBusy: whenBusy as Invocation['whenBusy'], title, meta, skills, coalesceKey };
 }
 
