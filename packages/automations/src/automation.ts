@@ -84,13 +84,15 @@ export type Automation = {
   whenBusy?: 'queue' | 'steer' | 'drop';
   /** Optional idempotency key template for event triggers (default: `event.id`). */
   dedupeKey?: string;
+  /** Optional coalescing key template for event triggers; replaces an older unread queued follow-up on the target session with the same key. */
+  coalesceKey?: string;
   /** An occurrence stays useful until the deadline. Default: until the next occurrence, or ONE_SHOT_GRACE_MS past the last of `times`. */
   deadline?: string;
 };
 
 export const AUTOMATION_FIELDS = new Set([
   'enabled', 'agent', 'workflow', 'action', 'params', 'trust', 'cron', 'tz', 'times', 'on',
-  'sessionKey', 'input', 'skills', 'title', 'whenBusy', 'dedupeKey', 'deadline',
+  'sessionKey', 'input', 'skills', 'title', 'whenBusy', 'dedupeKey', 'coalesceKey', 'deadline',
 ]);
 
 const MAX_BACKLOG = 1000;
@@ -125,12 +127,17 @@ function validateEventTrigger(on: EventTrigger) {
   if (on.when !== undefined) validateEventWhen(on.when);
 }
 
+const isNonEmptyString = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
+const TRUST_VALUES = new Set(['public', 'private']);
+const WHEN_BUSY_VALUES = new Set(['queue', 'steer', 'drop']);
+
 function validateOptionalMeta(s: Automation) {
   if (s.enabled !== undefined && typeof s.enabled !== 'boolean') throw new Error('enabled must be boolean');
-  if (s.trust !== undefined && s.trust !== 'public' && s.trust !== 'private') throw new Error('trust must be public or private');
-  if (s.whenBusy !== undefined && s.whenBusy !== 'queue' && s.whenBusy !== 'steer' && s.whenBusy !== 'drop') throw new Error('whenBusy must be queue, steer, or drop');
+  if (s.trust !== undefined && !TRUST_VALUES.has(s.trust)) throw new Error('trust must be public or private');
+  if (s.whenBusy !== undefined && !WHEN_BUSY_VALUES.has(s.whenBusy)) throw new Error('whenBusy must be queue, steer, or drop');
   if (s.title !== undefined && typeof s.title !== 'string') throw new Error('title must be a string');
   if (s.dedupeKey !== undefined && typeof s.dedupeKey !== 'string') throw new Error('dedupeKey must be a string');
+  if (s.coalesceKey !== undefined && !isNonEmptyString(s.coalesceKey)) throw new Error('coalesceKey must be a non-empty string');
 }
 
 function validateWindow(s: Automation) {

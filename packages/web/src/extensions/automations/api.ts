@@ -15,7 +15,7 @@ export type TriggerCatalog = { events: CatalogEvent[]; actions: CatalogAction[] 
 export type AutomationInput = {
   enabled?: boolean; agent?: string; workflow?: string; action?: string;
   params?: Record<string, string | number | boolean>; trust?: 'public' | 'private';
-  sessionKey?: string; input?: string; title?: string; dedupeKey?: string; deadline?: string;
+  sessionKey?: string; input?: string; title?: string; dedupeKey?: string; coalesceKey?: string; deadline?: string;
   cron?: string; tz?: string; times?: string[]; on?: EventTriggerDef; whenBusy?: 'queue' | 'steer' | 'drop';
 };
 export type AutomationItem = AutomationInput & {
@@ -81,7 +81,7 @@ export const getTriggerCatalog = async (): Promise<TriggerCatalog> => {
 
 const WRITABLE_KEYS: ReadonlyArray<keyof AutomationInput> = [
   'enabled', 'agent', 'workflow', 'action', 'params', 'trust', 'cron', 'tz', 'times', 'on',
-  'title', 'dedupeKey', 'deadline', 'whenBusy', 'sessionKey', 'input',
+  'title', 'dedupeKey', 'coalesceKey', 'deadline', 'whenBusy', 'sessionKey', 'input',
 ];
 
 /** Copies every writable AutomationInput field from an existing AutomationItem and applies overrides. */

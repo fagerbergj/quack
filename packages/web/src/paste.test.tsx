@@ -55,7 +55,7 @@ test('cleanTrackingUrl strips universal and host-specific tracking params while 
 
 test('Composer splices short pasted text with tracking URLs cleaned at the caret and drops empty edited blocks', async () => {
   const send = vi.fn(async () => true);
-  render(<Composer sessionKey="ui:test" state="open" busy={false} send={send} queued={[]} unqueue={vi.fn()} onStop={vi.fn(async () => undefined)} />);
+  render(<Composer sessionKey="ui:test" state="open" busy={false} send={send} queued={[]} unqueue={vi.fn()} unqueueAll={vi.fn()} onStop={vi.fn(async () => undefined)} />);
 
   const textarea = screen.getByLabelText('Message') as HTMLTextAreaElement;
   await userEvent.type(textarea, 'Look:  done');
@@ -75,7 +75,7 @@ test('Composer splices short pasted text with tracking URLs cleaned at the caret
 
 test('Composer turns pasted links into cleaned link chips and sends the stripped URL', async () => {
   const send = vi.fn(async () => true);
-  render(<Composer sessionKey="ui:test" state="open" busy={false} send={send} queued={[]} unqueue={vi.fn()} onStop={vi.fn(async () => undefined)} />);
+  render(<Composer sessionKey="ui:test" state="open" busy={false} send={send} queued={[]} unqueue={vi.fn()} unqueueAll={vi.fn()} onStop={vi.fn(async () => undefined)} />);
 
   const textarea = screen.getByLabelText('Message');
   pasteText(textarea, 'https://www.example.com/article?utm_source=x&fbclid=99&page=2');
@@ -94,7 +94,7 @@ test('Composer turns pasted links into cleaned link chips and sends the stripped
 
 test('Composer collapses large text pastes into [x lines pasted], expands/collapses on Ctrl+X or click, and preserves Ctrl+X cut when text is selected', async () => {
   const send = vi.fn(async () => true);
-  render(<Composer sessionKey="ui:test" state="open" busy={false} send={send} queued={[]} unqueue={vi.fn()} onStop={vi.fn(async () => undefined)} />);
+  render(<Composer sessionKey="ui:test" state="open" busy={false} send={send} queued={[]} unqueue={vi.fn()} unqueueAll={vi.fn()} onStop={vi.fn(async () => undefined)} />);
 
   const textarea = screen.getByLabelText('Message') as HTMLTextAreaElement;
   const big = ['line 1', 'line 2', 'line 3', 'line 4', 'line 5', 'line 6'].join('\n');

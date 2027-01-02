@@ -223,6 +223,19 @@ export function createAutomationsService(config: ServiceConfig): App & {
     for (const item of store.pendingForSession(sessionKey)) await deliverPending(item);
   };
 
+  // Replaces an older pending row when coalesced, marking its superseded run dropped so run history never leaves stale `queued` rows.
+  function storePendingTrigger(triggerId: string, sessionKey: string, dedupeKey: string, coalesceKey: string | undefined, payload: PendingPayload, atIso: string, meta?: { sessionKey?: string; title?: string }) {
+    const pendingId = coalesceKey ? `${triggerId}:${sessionKey}:coalesce:${coalesceKey}` : `${triggerId}:${dedupeKey}`;
+    if (coalesceKey) {
+      const prev = store.getPending(pendingId);
+      const prevDedupe = (prev?.payload as { dedupeKey?: string } | undefined)?.dedupeKey;
+      if (prevDedupe && prevDedupe !== dedupeKey) {
+        store.updateRunStatus(triggerId, prevDedupe, 'dropped', atIso, { ...meta, detail: 'superseded by newer coalesced trigger' });
+      }
+    }
+    store.enqueuePending(pendingId, triggerId, sessionKey, payload, atIso, Boolean(coalesceKey));
+  }
+
   async function submitOrQueueTrigger(s: Automation, submission: SessionSubmission, dedupeKey: string, roundKey: string | undefined, out: EventDispatchResult): Promise<'fired' | 'queued' | 'dropped'> {
     const { res, durationMs } = await timedSubmit(submission);
     const atIso = now().toISOString();
@@ -234,8 +247,9 @@ export function createAutomationsService(config: ServiceConfig): App & {
     }
     const busy = !res || res.status >= 500 || (await isRetryableConflict(res));
     if (busy && (s.whenBusy ?? 'queue') === 'queue') {
-      store.enqueuePending(`${s.id}:${dedupeKey}`, s.id, submission.key, { submission, dedupeKey, ...(roundKey && { roundKey }) }, atIso);
-      store.recordRun(s.id, dedupeKey, 'queued', atIso, { sessionKey: submission.key, title: submission.title, detail: 'queued while session busy', durationMs });
+      const meta = { sessionKey: submission.key, title: submission.title };
+      storePendingTrigger(s.id, submission.key, dedupeKey, submission.coalesceKey, { submission, dedupeKey, ...(roundKey && { roundKey }) }, atIso, meta);
+      store.recordRun(s.id, dedupeKey, 'queued', atIso, { ...meta, detail: 'queued while session busy', durationMs });
       out.queued++;
       return 'queued';
     } else if (busy && s.whenBusy === 'drop') {
@@ -275,7 +289,8 @@ export function createAutomationsService(config: ServiceConfig): App & {
 
   function enqueuePausedTrigger(s: Automation, sessionKey: string, dedupeKey: string, payload: PendingPayload, out: EventDispatchResult, meta?: { sessionKey?: string; title?: string }) {
     const atIso = now().toISOString();
-    store.enqueuePending(`${s.id}:${dedupeKey}`, s.id, sessionKey, payload, atIso);
+    const coalesceKey = payload.kind === 'action' ? undefined : payload.submission.coalesceKey;
+    storePendingTrigger(s.id, sessionKey, dedupeKey, coalesceKey, payload, atIso, meta);
     store.recordRun(s.id, dedupeKey, 'queued', atIso, { ...meta, detail: 'queued while automations paused' });
     out.queued++;
   }
@@ -311,10 +326,11 @@ export function createAutomationsService(config: ServiceConfig): App & {
     const effectiveTrust = minTrust(eventTrust, s.trust);
     const vars = effectiveTrust ? { ...scopedVars, trust: effectiveTrust } : scopedVars;
     const title = s.title ? renderTemplate(s.title, vars) : undefined;
+    const coalesceKey = s.coalesceKey ? renderStrictTemplate(s.coalesceKey, vars)?.trim() || undefined : undefined;
     const target = s.workflow ? { workflow: s.workflow } : { agent: renderTemplate(s.agent!, vars).trim() || s.agent! };
     return {
       key: targetKey, ...target, trust: effectiveTrust, input: renderTemplate(s.input!, vars),
-      requestId: `trigger:${s.id}:${dedupeKey}`, ...(title && { title }), ...(s.skills?.length && { skills: s.skills }), ...(s.whenBusy === 'steer' && { whenBusy: 'steer' }),
+      requestId: `trigger:${s.id}:${dedupeKey}`, ...(title && { title }), ...(s.skills?.length && { skills: s.skills }), ...(coalesceKey && { coalesceKey }), ...(s.whenBusy === 'steer' && { whenBusy: 'steer' }),
     };
   }
 

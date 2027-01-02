@@ -16,7 +16,7 @@ const MAX_INPUT = 1 << 20;
 export const MAX_FRAME = 6 * MAX_INPUT + MAX_IMAGES * MAX_IMAGE_CHARS + 1024;
 
 type Gap = Extract<TranscriptItem, { kind: 'gap' }>;
-type ClientInput = { type: 'input'; input: string; images: ImageContent[]; requestId?: string; whenBusy?: 'steer' | 'followUp' } | { type: 'withdraw' | 'steer'; id: string } | { type: 'earlier' } | { type: 'gap'; gap: Gap };
+type ClientInput = { type: 'input'; input: string; images: ImageContent[]; requestId?: string; whenBusy?: 'steer' | 'followUp' } | { type: 'withdraw'; id: string } | { type: 'steer'; id: string } | { type: 'withdraw_all' } | { type: 'steer_all' } | { type: 'earlier' } | { type: 'gap'; gap: Gap };
 
 export function parseClient(data: string): ClientInput | string {
   let msg: unknown;
@@ -27,9 +27,10 @@ export function parseClient(data: string): ClientInput | string {
   }
   const { type, id } = (msg ?? {}) as Record<string, unknown>;
   if (type === 'withdraw' || type === 'steer') return typeof id === 'string' && id ? { type, id } : 'id must be a queued message id';
+  if (type === 'withdraw_all' || type === 'steer_all') return { type };
   if (type === 'earlier') return { type };
   if (type === 'gap') return parseGap(msg as Record<string, unknown>);
-  if (type !== 'input') return 'type must be input, withdraw, steer, earlier or gap';
+  if (type !== 'input') return 'type must be input, withdraw, steer, withdraw_all, steer_all, earlier or gap';
   return parseInput(msg as Record<string, unknown>);
 }
 
@@ -147,7 +148,8 @@ async function stream(session: Session, ws: WebSocket, caller: Caller) {
       try {
         if (input.type === 'earlier') { await render(await transcript.loadEarlier(BACKGROUND_CONTEXT)); return; }
         if (input.type === 'gap') { await render(await transcript.fillGap(input.gap, BACKGROUND_CONTEXT)); return; }
-        if (input.type !== 'input') { await session.withdraw(input.id, input.type === 'steer', caller); return; }
+        if (input.type === 'withdraw_all' || input.type === 'steer_all') { await session.unqueueAll(input.type === 'steer_all', caller); return; }
+        if (input.type === 'withdraw' || input.type === 'steer') { await session.withdraw(input.id, input.type === 'steer', caller); return; }
         const result = await session.submit(input.input, input.requestId, false, input.whenBusy, input.images, typeof caller === 'object' ? caller : undefined);
         ws.send(JSON.stringify({ type: 'accepted', ...result, requestId }));
       } catch (err) {

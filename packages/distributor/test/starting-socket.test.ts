@@ -385,3 +385,40 @@ test('reads sent before the session answers are capped; the oldest go, with one 
     await close();
   }
 });
+
+test('withdraw_all clears queued outbox rows and steer_all retries failed ones', async () => {
+  const dataDir = await stoppedSession();
+  const { page, close } = await serve(sessionHost({ dataDir, defaultAgent: '' }, never));
+  const ws = page();
+  try {
+    await nextFrame(ws, (f) => f.type === 'view');
+    const two = nextFrame(ws, (f) => f.type === 'queued' && f.items.length === 2);
+    ws.send(input('one', 'r-1'));
+    ws.send(input('two', 'r-2'));
+    await two;
+    const empty = nextFrame(ws, (f) => f.type === 'queued' && f.items.length === 0);
+    ws.send(JSON.stringify({ type: 'withdraw_all' }));
+    await empty;
+  } finally {
+    await close();
+  }
+
+  let launches = 0;
+  const uninstalled: Launch = async () => { launches++; throw new AgentError(409, 'agent quack is no longer installed'); };
+  const s2 = await serve(sessionHost({ dataDir, defaultAgent: '' }, uninstalled));
+  const ws2 = s2.page();
+  try {
+    await nextFrame(ws2, (f) => f.type === 'error');
+    const failed = nextFrame(ws2, (f) => f.type === 'queued' && f.items.length === 2 && f.items.every((i) => i.failed));
+    ws2.send(input('retry-1', 'r-3'));
+    ws2.send(input('retry-2', 'r-4'));
+    await failed;
+    const before = launches;
+    const retried = nextFrame(ws2, (f) => f.type === 'queued' && f.items.length === 2 && f.items.every((i) => i.failed));
+    ws2.send(JSON.stringify({ type: 'steer_all' }));
+    await retried;
+    assert.equal(launches, before + 1, 'steer_all retried failed outbox rows');
+  } finally {
+    await s2.close();
+  }
+});
