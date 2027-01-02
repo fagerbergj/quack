@@ -1,17 +1,24 @@
 import type { AppContext, TriggerActionResult } from '@quack/sdk';
 import { GithubError, type GithubApp } from './app.ts';
-import { githubActionError, isPrConflicting, prConflictingEvent, type ConflictPrPayload } from './conflicts.ts';
+import { githubActionError } from './conflicts.ts';
 import { allCheckRuns, allReviews } from './feedback.ts';
+import {
+  emitMergeabilityIfChanged,
+  isPrConflicting,
+  PASSING_CONCLUSIONS,
+  type MergeabilityPrPayload,
+  type MergeabilityStore,
+} from './mergeability.ts';
 import type { AutoMergeSettings, MergeMethod } from './settings.ts';
 
 const SHA_RE = /^[0-9a-f]{40}$/;
 const NAME_RE = /^[\w.-]+$/;
 const CONFLICT_MSG_RE = /not mergeable|merge conflict|conflict/i;
-const PASSING_CONCLUSIONS = new Set(['success', 'neutral', 'skipped']);
 const METHODS = new Set<string>(['squash', 'merge', 'rebase']);
 
+type AutoMergeDeps = { emit?: AppContext['emit']; states?: MergeabilityStore };
 type ParsedMerge = { owner: string; repo: string; number: number; headSha: string; method: MergeMethod };
-type LivePr = ConflictPrPayload & {
+type LivePr = MergeabilityPrPayload & {
   head?: { sha?: string; ref?: string; repo?: { full_name?: string } };
   base?: { sha?: string; ref?: string; repo?: { full_name?: string; private?: boolean } };
 };
@@ -99,10 +106,14 @@ async function cleanupHeadBranch(app: GithubApp, pr: LivePr | undefined, parsed:
   await app.asInstallation(parsed.owner, parsed.repo, 'DELETE', `/repos/${parsed.owner}/${parsed.repo}/git/refs/heads/${encodeURIComponent(headRef)}`).catch(() => {});
 }
 
-function emitConflict(emit: AppContext['emit'] | undefined, parsed: ParsedMerge, pr: LivePr | undefined) {
-  if (!emit || !pr) return;
-  const ev = prConflictingEvent(parsed.owner, parsed.repo, { ...pr, number: pr.number ?? parsed.number });
-  if (ev) emit(ev);
+function emitConflict(deps: AutoMergeDeps | undefined, parsed: ParsedMerge, pr: LivePr | undefined, forceConflicting = false) {
+  if (!deps?.emit || !deps.states || !pr) return;
+  const payload: MergeabilityPrPayload = {
+    ...pr,
+    number: pr.number ?? parsed.number,
+    ...(forceConflicting && { mergeable: false, mergeable_state: 'dirty' }),
+  };
+  emitMergeabilityIfChanged(deps.states, deps.emit, parsed.owner, parsed.repo, payload);
 }
 
 const isConflictFailure = (status: number, message: string) =>
@@ -113,7 +124,7 @@ export async function mergePullRequest(
   app: GithubApp,
   policy: AutoMergeSettings | undefined,
   params: Record<string, unknown>,
-  emit?: AppContext['emit'],
+  deps?: AutoMergeDeps,
 ): Promise<TriggerActionResult> {
   if (!policy?.authors?.length) return fail(403, 'autoMerge is not enabled in github settings');
   const parsed = parseMergeParams(params, policy);
@@ -126,7 +137,7 @@ export async function mergePullRequest(
     const prErr = checkPrEligibility(pr, parsed, policy);
     if (prErr) return prErr;
     if (isPrConflicting(pr)) {
-      emitConflict(emit, parsed, pr);
+      emitConflict(deps, parsed, pr);
       return fail(409, 'pull request is not mergeable due to merge conflicts');
     }
     const guardErr = await verifyReviewAndCi(app, parsed, policy);
@@ -134,13 +145,13 @@ export async function mergePullRequest(
     const merged = await app.asInstallation(parsed.owner, parsed.repo, 'PUT', `/repos/${parsed.owner}/${parsed.repo}/pulls/${parsed.number}/merge`, { sha: parsed.headSha, merge_method: parsed.method });
     if (merged.status < 200 || merged.status >= 300) {
       const msg = typeof (merged.json as { message?: unknown } | undefined)?.message === 'string' ? (merged.json as { message: string }).message : '';
-      if (isConflictFailure(merged.status, msg)) emitConflict(emit, parsed, pr);
+      if (isConflictFailure(merged.status, msg)) emitConflict(deps, parsed, pr, true);
       return fail(merged.status, `GitHub refused merge (${merged.status})`);
     }
     await cleanupHeadBranch(app, pr, parsed, policy);
     return { ok: true, status: 200, data: { merged: true, sha: parsed.headSha, method: parsed.method } };
   } catch (err) {
-    if (err instanceof GithubError && isConflictFailure(err.status, err.message)) emitConflict(emit, parsed, pr);
+    if (err instanceof GithubError && isConflictFailure(err.status, err.message)) emitConflict(deps, parsed, pr, true);
     return githubActionError(err);
   }
 }
