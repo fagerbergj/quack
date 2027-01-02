@@ -402,4 +402,23 @@ test('withdraw_all clears queued outbox rows and steer_all retries failed ones',
   } finally {
     await close();
   }
+
+  let launches = 0;
+  const uninstalled: Launch = async () => { launches++; throw new AgentError(409, 'agent quack is no longer installed'); };
+  const s2 = await serve(sessionHost({ dataDir, defaultAgent: '' }, uninstalled));
+  const ws2 = s2.page();
+  try {
+    await nextFrame(ws2, (f) => f.type === 'error');
+    const failed = nextFrame(ws2, (f) => f.type === 'queued' && f.items.length === 2 && f.items.every((i) => i.failed));
+    ws2.send(input('retry-1', 'r-3'));
+    ws2.send(input('retry-2', 'r-4'));
+    await failed;
+    const before = launches;
+    const retried = nextFrame(ws2, (f) => f.type === 'queued' && f.items.length === 2 && f.items.every((i) => i.failed));
+    ws2.send(JSON.stringify({ type: 'steer_all' }));
+    await retried;
+    assert.equal(launches, before + 1, 'steer_all retried failed outbox rows');
+  } finally {
+    await s2.close();
+  }
 });

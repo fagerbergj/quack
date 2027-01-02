@@ -192,9 +192,14 @@ export function sessionOutbox(d: OutboxDeps) {
         for (const r of rows) if (r.failed !== undefined && d.outbox.retry(key, r.requestId)) retried++;
         if (retried) { changed(key); flush(key); }
       } else {
+        const activeId = inFlight.get(key);
         let removed = 0;
-        for (const r of rows) if (inFlight.get(key) !== r.requestId && d.outbox.remove(key, r.requestId)) removed++;
+        for (const r of rows) if (activeId !== r.requestId && d.outbox.remove(key, r.requestId)) removed++;
         if (removed) changed(key);
+        if (activeId) {
+          send({ type: 'error', error: 'A queued message is already on its way to the session.' });
+          return;
+        }
       }
       if (session) session.send(JSON.stringify({ type: kind }));
       else if (recorded.length) hold(Buffer.from(JSON.stringify({ type: kind })), false);

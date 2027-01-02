@@ -209,26 +209,26 @@ export async function openSession(opts: { dir: string; models: MutableModels; ag
   }
 
   // A steer, or a person's follow-up, withdraws any waiting approval in the same commit; `by` is the principal (absent for services).
-  // With `coalesceKey` on a follow-up, an older unread follow-up under the same key (from another requestId) is withdrawn first.
+  // With `coalesceKey` on a follow-up, an older unread follow-up under the same key (from another requestId) is captured inside the serialized commit and aborted right after.
   async function admit(content: UserInput, requestId?: string, whenBusy?: 'steer' | 'followUp', by?: Principal, coalesceKey?: string) {
-    if (coalesceKey && whenBusy !== 'steer') {
-      const prev = (await harness.snapshot(QueuedCoalesce, root.id, ctx))?.keys[coalesceKey];
-      if (prev && (!requestId || prev.requestId !== requestId) && (await queuedOf(harness, root)).some((q) => q.id === prev.id)) {
-        await (await harness.submission(prev.id as never, ctx))?.abort(ctx);
-      }
-    }
     const at = +(opts.now?.() ?? Date.now());
-    const [id, gone] = await root.commit(async (tx) => {
+    const [id, gone, supersededId] = await root.commit(async (tx) => {
       const sid = await root.admit(tx, { type: 'input', content, requestId, whenBusy });
+      let superseded: string | undefined;
       if (coalesceKey) {
         const inbox = await tx.doc(InboxDoc, root.id);
         const queuedIds = new Set(inbox.items.filter((i) => i.mode === 'followUp').map((i) => String(i.id)));
         const coal = await tx.doc(QueuedCoalesce, root.id);
+        const prev = coal.keys[coalesceKey];
+        if (whenBusy !== 'steer' && prev && prev.id !== String(sid) && (!requestId || prev.requestId !== requestId) && queuedIds.has(prev.id)) {
+          superseded = prev.id;
+        }
         for (const k of Object.keys(coal.keys)) if (!queuedIds.has(coal.keys[k]!.id)) delete coal.keys[k];
         if (queuedIds.has(String(sid))) coal.keys[coalesceKey] = { id: String(sid), ...(requestId && { requestId }) };
       }
-      return [sid, await withdrawForMessages(tx, root.id, await tx.doc(Approvals, root.id), at, { person: by ? String(sid) : undefined })] as const;
+      return [sid, await withdrawForMessages(tx, root.id, await tx.doc(Approvals, root.id), at, { person: by ? String(sid) : undefined }), superseded] as const;
     }, ctx);
+    if (supersededId) await (await harness.submission(supersededId as never, ctx))?.abort(ctx);
     if (gone.length) note('withdraw-approvals', { reason: 'steered', approvals: gone });
     return id;
   }
